@@ -177,6 +177,9 @@ fn validate_named_constructors(context: &Context, typ: &Type) -> Vec<TypRError> 
         .collect()
 }
 
+/// Types a declaration or statement. Like `typing_impl`, every arm is a single
+/// call so that this frame, crossed by every nested `let`, stays small in a
+/// debug build (see the comment on `typing_impl`).
 pub fn eval(context: &Context, expr: &Lang) -> TypeContext {
     match expr {
         Lang::Let {
@@ -188,406 +191,22 @@ pub fn eval(context: &Context, expr: &Lang) -> TypeContext {
             is_export,
             help_data: h,
         } => let_expression(context, name, ty, exp, *is_public, *is_testable, *is_export, h),
-        Lang::Alias {
-            identifier: exp,
-            parameters: params,
-            target_type: typ,
-            help_data: h,
-            ..
-        } => {
-            let var = match Var::try_from(exp) {
-                Ok(v) => v.set_type(Type::Params(params.to_vec(), h.clone())),
-                Err(_) => return TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone()),
-            };
-            // Inside a module body, opaque aliases are transparent so internal
-            // functions can use operators on the underlying type.
-            let effective_var = if context.is_in_module_body() && var.get_opacity() {
-                var.clone().set_opacity(false)
-            } else {
-                var.clone()
-            };
-            let alias_context = context.clone().push_alias(effective_var.get_name(), typ.to_owned());
-            let new_context = context
-                .clone()
-                .push_var_type(effective_var.clone(), typ.clone(), &alias_context);
-
-            let mut errors = Vec::new();
-            let generics_in_type = typ.extract_generics();
-            let params_set: HashSet<String> = params
-                .iter()
-                .filter_map(|p| {
-                    if let Type::Generic(name, _) = p {
-                        Some(name.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let mut missing_generics: Vec<String> = Vec::new();
-
-            for generic in &generics_in_type {
-                if let Type::Generic(name, _) = generic {
-                    if !params_set.contains(name) {
-                        missing_generics.push(name.clone());
-                    }
-                }
-            }
-
-            if !missing_generics.is_empty() {
-                errors.push(TypRError::Type(TypeError::AliasMissingGenerics(
-                    var.get_name().to_string(),
-                    missing_generics,
-                    typ.clone(),
-                )));
-            }
-
-            // An alias-to-alias target that isn't in scope (e.g. `type Distance
-            // <- Meters;` when `Meters` lives in an unimported module) would
-            // otherwise register silently — `Meters` reduces to `Any` wherever
-            // it's later used, with no diagnostic at all. Surface it here.
-            errors.extend(let_expression::collect_undefined_aliases(context, typ));
-
-            errors.extend(validate_named_constructors(context, typ));
-            errors.extend(type_arithmetic::validate_operator_kinds(context, typ));
-
-            let ctx_with_alias = new_context
-                .push_alias(effective_var.get_name(), typ.to_owned())
-                .push_record_alias(effective_var.get_name(), typ.to_owned());
-
-            // For union aliases, register variant types in the subtype graph so that
-            // get_classes() returns the correct hierarchy (e.g. Tag("Red") → Alias("Color"))
-            let final_context = if let Type::Operator(TypeOperator::Union, _, _, _) = typ {
-                let alias_type = Type::Alias(effective_var.get_name(), vec![], false, h.clone());
-                let members = flatten_operator_union(typ);
-                let new_subtypes = members.iter().fold(ctx_with_alias.subtypes.clone(), |graph, member| {
-                    graph.cache_subtype(member.clone(), alias_type.clone(), true)
-                });
-                ctx_with_alias.with_subtypes(new_subtypes)
-            } else {
-                ctx_with_alias
-            };
-
-            // Named type embedding (`embed field: Type`, see `embedding.rs`): for a
-            // record alias with embedded fields, synthesize forwarding functions
-            // for every method discovered on the embedded type(s), and splice them
-            // in right after this declaration via `Lang::Lines`. The `lang` field
-            // returned here must survive unchanged into transpilation — see the
-            // dedicated comment on the `Lang::Alias` arm in `typing()` above.
-            // Deliberately use `typ` as written, not `typ.reduce(...)`: reducing
-            // would resolve an embedded field's alias (e.g. `Position`) down to
-            // its underlying `Type::Record`, which no longer equals the
-            // `Type::Alias("Position", ...)` that candidate methods are keyed on
-            // in `get_functions_from_type`.
-            let (final_lang, final_context) = if let Type::Record(fields, _) = typ {
-                if fields.iter().any(|f| f.is_embedded()) {
-                    let (synthesized, ctx, embed_errors) =
-                        embedding::synthesize_embedding(&final_context, &effective_var.get_name(), fields, h);
-                    errors.extend(embed_errors);
-                    let mut lines = vec![expr.clone()];
-                    lines.extend(synthesized);
-                    (
-                        Lang::Lines {
-                            value: lines,
-                            help_data: h.clone(),
-                        },
-                        ctx,
-                    )
-                } else {
-                    (expr.clone(), final_context)
-                }
-            } else {
-                (expr.clone(), final_context)
-            };
-
-            TypeContext::new(builder::unknown_function_type(), final_lang, final_context).with_errors(errors)
-        }
-        Lang::Assign {
-            identifier: left_expr,
-            expression: right_expr,
-            help_data: h,
-            ..
-        } => {
-            let left_tc = typing(context, left_expr);
-            let right_tc = typing(context, right_expr);
-            let mut errors = left_tc.errors;
-            errors.extend(right_tc.errors);
-
-            let left_type = left_tc.value;
-            let right_type = right_tc.value;
-            let reduced_left_type = reduce_type(context, &left_type);
-            let reduced_right_type = reduce_type(context, &right_type);
-
-            // A reassignment must not pin the variable to the exact literal just
-            // assigned (`x <- 10;` after unannotated `let x <- 0;` infers `x` as
-            // the singleton `0`), and must not keep narrowing it one literal at a
-            // time on every later assignment (`x <- 10;` then `x <- x + 1;`,
-            // cases/0065-reassign-widen-literal). Widen a literal singleton to its
-            // base kind before both the compatibility check and the type stored
-            // back into context — `Type::generalize()`, the same widening
-            // cases/0017-char-if-widening uses for `if` branches — leaving
-            // non-literal types (aliases, records, functions, unions...)
-            // untouched, so occurrence narrowing onto those still works.
-            let widened_left_type = reduced_left_type.clone().generalize();
-            let widened_right_type = right_type.clone().generalize();
-
-            if reduced_right_type.is_subtype(&widened_left_type, context).0 {
-                let Some(var) =
-                    Var::from_language((**left_expr).clone()).map(|v| v.set_type(widened_right_type.clone()))
-                else {
-                    let new_context = match field_write_retype(context, left_expr, &widened_right_type) {
-                        Some((var, record)) => context.clone().push_var_type(var, record, context),
-                        None => context.clone(),
-                    };
-                    return TypeContext::new(widened_right_type, expr.clone(), new_context).with_errors(errors);
-                };
-                TypeContext::new(
-                    widened_right_type.clone(),
-                    expr.clone(),
-                    context.clone().push_var_type(var, widened_right_type, context),
-                )
-                .with_errors(errors)
-            } else {
-                // Report the widened type the check actually used (`bool`,
-                // not the literal `false` an unannotated `let` inferred).
-                errors.push(TypRError::Type(TypeError::Let(
-                    widened_left_type.set_help_data(h.clone()),
-                    right_type.clone(),
-                )));
-                TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-            }
-        }
-        Lang::Library {
-            value: _name,
-            help_data: _h,
-        } => {
-            // Type-checking never installs anything: packages are declared and installed
-            // explicitly (`typr use`, `uvr add`). The package types come from the context.
-            (builder::unknown_function_type(), expr.clone(), context.clone()).into()
-        }
+        Lang::Alias { .. } => eval_alias(context, expr),
+        Lang::Assign { .. } => eval_assign(context, expr),
+        // Type-checking never installs anything: packages are declared and installed
+        // explicitly (`typr use`, `uvr add`). The package types come from the context.
+        Lang::Library { .. } => eval_unknown_function(context, expr),
         Lang::Signature {
             identifier: var,
             target_type: typ,
             externs,
             ..
         } => signature_expression(context, expr, var, typ, externs.get(&Target::R).cloned()),
-        Lang::Attribute { .. } => (builder::unknown_function_type(), expr.clone(), context.clone()).into(),
-        Lang::TypeConstructor {
-            name,
-            parameters,
-            category,
-            ..
-        } => {
-            let new_context = context
-                .clone()
-                .push_type_constructor(name.clone(), parameters.to_vec(), *category);
-            (builder::empty_type(), expr.clone(), new_context).into()
-        }
-        Lang::TestBlock { value: body, .. } => {
-            //Needed to be type checked
-            let tc = typing(context, body);
-            TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone()).with_errors(tc.errors)
-        }
-        Lang::Module {
-            name: module_name,
-            body: members,
-            help_data: h,
-            ..
-        } => {
-            // Cycle detection: if this module is already being type-checked
-            // (modules_in_progress set), a `use Module::*;` inside its body
-            // has created a circular dependency chain.
-            if context.is_module_in_progress(module_name) {
-                return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(vec![
-                    TypRError::Type(TypeError::CircularModuleDependency {
-                        module_name: module_name.clone(),
-                        help_data: h.clone(),
-                    }),
-                ]);
-            }
-
-            // Per-module incremental cache (project builds only; inert
-            // elsewhere — see module_cache.rs). On a hit, the body is not
-            // re-typed: the enclosing context is rebuilt by replaying the
-            // exact same operations as the miss path below, with the cached
-            // module type and restored inner context.
-            let cache_key = module_cache::cache_key_for(module_name, context);
-            if let Some(key) = cache_key {
-                if let Some(entry) = module_cache::get(key) {
-                    let inner = entry.restore_inner(context);
-                    let module_var = Var::from_name(module_name);
-                    let final_context = context
-                        .clone()
-                        .push_var_type(module_var, entry.module_type.clone(), context)
-                        .merge_record_aliases(&inner)
-                        .hoist_aliases(&inner)
-                        .store_module_inner_context(module_name, &inner)
-                        .cache_processed_module(module_name, entry.module_type.clone());
-                    return TypeContext::new(builder::empty_type(), expr.clone(), final_context);
-                }
-            }
-
-            let module_expr = if members.len() > 1 {
-                Lang::Lines {
-                    value: members.to_vec(),
-                    help_data: h.clone(),
-                }
-            } else if let Some(first) = members.iter().next() {
-                first.clone()
-            } else {
-                return TypeContext::new(builder::empty_type(), expr.clone(), context.clone());
-            };
-            // Type-check the module body starting from the *enclosing* context
-            // (so top-level `mod`/`use`/`let` bindings declared earlier in the
-            // same file are visible from inside the module), with opaque
-            // aliases made transparent — module-internal functions see through
-            // them.
-            let internal_context = context
-                .clone()
-                .set_in_module_body()
-                .mark_module_in_progress(module_name);
-            let typing_context = typing(&internal_context, &module_expr);
-
-            // Collect opaque alias names declared in this module so we can
-            // re-opacify them in exported function signatures.
-            let opaque_names: std::collections::HashSet<String> = members
-                .iter()
-                .filter_map(|m| match m {
-                    Lang::Alias { identifier: id, .. } => {
-                        Var::try_from(id).ok().filter(|v| v.get_opacity()).map(|v| v.get_name())
-                    }
-                    _ => None,
-                })
-                .collect();
-
-            // Re-opacify any alias in `ty` whose name is in `opaque_names`.
-            fn reify_opaque(ty: Type, opaque_names: &std::collections::HashSet<String>) -> Type {
-                match ty {
-                    Type::Alias(name, params, _, h) if opaque_names.contains(&name) => {
-                        Type::Alias(name, params, true, h)
-                    }
-                    Type::Function(args, ret, h) => Type::Function(
-                        args.into_iter()
-                            .map(|a| {
-                                ArgumentType::new(&a.get_argument_str(), &reify_opaque(a.get_type(), opaque_names))
-                            })
-                            .collect(),
-                        Box::new(reify_opaque(*ret, opaque_names)),
-                        h,
-                    ),
-                    other => other,
-                }
-            }
-
-            // Build public member types for the module's Type::Module.
-            // For opaque aliases, export the opaque alias type (not the underlying type)
-            // so callers outside the module cannot see through it.
-            let pub_arg_types: Vec<ArgumentType> = members
-                .iter()
-                .filter_map(|member| match member {
-                    Lang::Let {
-                        variable: var,
-                        is_public: true,
-                        ..
-                    } => Var::try_from(var).ok().map(|v| {
-                        let var_type = typing_context
-                            .context
-                            .get_type_from_variable(&v)
-                            .unwrap_or_else(|_| builder::empty_type());
-                        let reified = reify_opaque(var_type, &opaque_names);
-                        let exported = reduce_type(&typing_context.context, &reified);
-                        ArgumentType::new(&v.get_name(), &exported)
-                    }),
-                    Lang::Alias {
-                        identifier: exp,
-                        target_type: typ,
-                        is_public: true,
-                        ..
-                    } => Var::try_from(exp).ok().map(|v| {
-                        let exported_type = if v.get_opacity() {
-                            v.clone().to_alias_type()
-                        } else {
-                            // Resolve the alias against the module's own context
-                            // (where e.g. `Circle` is registered) before exporting:
-                            // otherwise a re-exported alias-to-alias (`type Object <-
-                            // Circle;`) leaks an unresolved reference that importing
-                            // files can't reduce, since they only import `Object`.
-                            reduce_type(&typing_context.context, typ)
-                        };
-                        ArgumentType::new(&v.get_name(), &exported_type)
-                    }),
-                    _ => None,
-                })
-                .collect();
-
-            // Collect names of private members so `use module::Name` on a private member
-            // emits a "private, add @pub" error instead of a generic "undefined" error.
-            let priv_member_names: Vec<String> = members
-                .iter()
-                .filter_map(|member| match member {
-                    Lang::Let {
-                        variable: var,
-                        is_public: false,
-                        ..
-                    } => Var::try_from(var).ok().map(|v| v.get_name()),
-                    Lang::Alias {
-                        identifier: exp,
-                        is_public: false,
-                        ..
-                    } => Var::try_from(exp).ok().map(|v| v.get_name()),
-                    _ => None,
-                })
-                .collect();
-
-            // Register only the module itself — members must be imported explicitly via `use`
-            let module_type = Type::Module(pub_arg_types, priv_member_names, h.clone());
-            let module_var = Var::from_name(module_name);
-            let final_context = context
-                .clone()
-                .push_var_type(module_var, module_type.clone(), context)
-                // The module's internal record aliases are otherwise dropped here
-                // for encapsulation, but R's S3 class system has no such privacy
-                // boundary: the whole-program registry must still see them so
-                // sibling modules' structural supertypes are found at codegen time.
-                .merge_record_aliases(&typing_context.context)
-                // Same whole-program rationale for the auto-generated structural
-                // aliases (`ArrayN`, `FunctionN`, …) registered while typing the
-                // module body: sibling modules dispatch on their class names
-                // (`new_x.Array1`) and `types.R` must emit their `as.ArrayN`
-                // casts. User-declared aliases stay module-scoped.
-                .hoist_aliases(&typing_context.context)
-                // Cache the inner context so transpilation can use it directly
-                // without re-running typing() on the module body.
-                .store_module_inner_context(module_name, &typing_context.context)
-                // Cache the module type so UseModule can resolve it from cache
-                // instead of walking the variable-path chain.
-                .cache_processed_module(module_name, module_type.clone());
-
-            // Persist for the next build — only clean modules are cached.
-            if let Some(key) = cache_key {
-                if typing_context.errors.is_empty() {
-                    module_cache::put(
-                        key,
-                        &module_cache::ModuleCacheEntry::capture(&module_type, &typing_context.context),
-                    );
-                }
-            }
-
-            TypeContext::new(builder::empty_type(), expr.clone(), final_context).with_errors(typing_context.errors)
-        }
-        Lang::ImportFrom {
-            package,
-            functions,
-            help_data: h,
-        } => {
-            let mut new_context = context.clone();
-            for fn_name in functions {
-                let r_name = format!("{}::{}", package, fn_name);
-                if !new_context.import_from_fns.iter().any(|(n, _)| n == fn_name) {
-                    new_context.import_from_fns.push((fn_name.clone(), r_name));
-                }
-            }
-            TypeContext::new(builder::empty_type(), expr.clone(), new_context)
-        }
+        Lang::Attribute { .. } => eval_unknown_function(context, expr),
+        Lang::TypeConstructor { .. } => eval_type_constructor(context, expr),
+        Lang::TestBlock { .. } => eval_test_block(context, expr),
+        Lang::Module { .. } => eval_module(context, expr),
+        Lang::ImportFrom { .. } => eval_import_from(context, expr),
         // `eval()` types *declarations/statements* (see the module doc comment
         // in CLAUDE.md); every other `Lang` variant is an expression that
         // `typing()` dispatches directly and never forwards here — every one
@@ -653,8 +272,428 @@ pub fn eval(context: &Context, expr: &Lang) -> TypeContext {
         | Lang::ArrayConstructorCall { .. }
         | Lang::ValidatingCast { .. }
         | Lang::UnionConstructor { .. }
-        | Lang::PartialApp { .. } => (builder::unknown_function_type(), expr.clone(), context.clone()).into(),
+        | Lang::PartialApp { .. } => eval_unknown_function(context, expr),
     }
+}
+
+#[inline(never)]
+fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Alias {
+        identifier: exp,
+        parameters: params,
+        target_type: typ,
+        help_data: h,
+        ..
+    } = expr
+    else {
+        unreachable!("eval_alias: called on a non-matching expression")
+    };
+    let var = match Var::try_from(exp) {
+        Ok(v) => v.set_type(Type::Params(params.to_vec(), h.clone())),
+        Err(_) => return TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone()),
+    };
+    // Inside a module body, opaque aliases are transparent so internal
+    // functions can use operators on the underlying type.
+    let effective_var = if context.is_in_module_body() && var.get_opacity() {
+        var.clone().set_opacity(false)
+    } else {
+        var.clone()
+    };
+    let alias_context = context.clone().push_alias(effective_var.get_name(), typ.to_owned());
+    let new_context = context
+        .clone()
+        .push_var_type(effective_var.clone(), typ.clone(), &alias_context);
+
+    let mut errors = Vec::new();
+    let generics_in_type = typ.extract_generics();
+    let params_set: HashSet<String> = params
+        .iter()
+        .filter_map(|p| {
+            if let Type::Generic(name, _) = p {
+                Some(name.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut missing_generics: Vec<String> = Vec::new();
+
+    for generic in &generics_in_type {
+        if let Type::Generic(name, _) = generic {
+            if !params_set.contains(name) {
+                missing_generics.push(name.clone());
+            }
+        }
+    }
+
+    if !missing_generics.is_empty() {
+        errors.push(TypRError::Type(TypeError::AliasMissingGenerics(
+            var.get_name().to_string(),
+            missing_generics,
+            typ.clone(),
+        )));
+    }
+
+    // An alias-to-alias target that isn't in scope (e.g. `type Distance
+    // <- Meters;` when `Meters` lives in an unimported module) would
+    // otherwise register silently — `Meters` reduces to `Any` wherever
+    // it's later used, with no diagnostic at all. Surface it here.
+    errors.extend(let_expression::collect_undefined_aliases(context, typ));
+
+    errors.extend(validate_named_constructors(context, typ));
+    errors.extend(type_arithmetic::validate_operator_kinds(context, typ));
+
+    let ctx_with_alias = new_context
+        .push_alias(effective_var.get_name(), typ.to_owned())
+        .push_record_alias(effective_var.get_name(), typ.to_owned());
+
+    // For union aliases, register variant types in the subtype graph so that
+    // get_classes() returns the correct hierarchy (e.g. Tag("Red") → Alias("Color"))
+    let final_context = if let Type::Operator(TypeOperator::Union, _, _, _) = typ {
+        let alias_type = Type::Alias(effective_var.get_name(), vec![], false, h.clone());
+        let members = flatten_operator_union(typ);
+        let new_subtypes = members.iter().fold(ctx_with_alias.subtypes.clone(), |graph, member| {
+            graph.cache_subtype(member.clone(), alias_type.clone(), true)
+        });
+        ctx_with_alias.with_subtypes(new_subtypes)
+    } else {
+        ctx_with_alias
+    };
+
+    // Named type embedding (`embed field: Type`, see `embedding.rs`): for a
+    // record alias with embedded fields, synthesize forwarding functions
+    // for every method discovered on the embedded type(s), and splice them
+    // in right after this declaration via `Lang::Lines`. The `lang` field
+    // returned here must survive unchanged into transpilation — see the
+    // dedicated comment on the `Lang::Alias` arm in `typing()` above.
+    // Deliberately use `typ` as written, not `typ.reduce(...)`: reducing
+    // would resolve an embedded field's alias (e.g. `Position`) down to
+    // its underlying `Type::Record`, which no longer equals the
+    // `Type::Alias("Position", ...)` that candidate methods are keyed on
+    // in `get_functions_from_type`.
+    let (final_lang, final_context) = if let Type::Record(fields, _) = typ {
+        if fields.iter().any(|f| f.is_embedded()) {
+            let (synthesized, ctx, embed_errors) =
+                embedding::synthesize_embedding(&final_context, &effective_var.get_name(), fields, h);
+            errors.extend(embed_errors);
+            let mut lines = vec![expr.clone()];
+            lines.extend(synthesized);
+            (
+                Lang::Lines {
+                    value: lines,
+                    help_data: h.clone(),
+                },
+                ctx,
+            )
+        } else {
+            (expr.clone(), final_context)
+        }
+    } else {
+        (expr.clone(), final_context)
+    };
+
+    TypeContext::new(builder::unknown_function_type(), final_lang, final_context).with_errors(errors)
+}
+
+#[inline(never)]
+fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Assign {
+        identifier: left_expr,
+        expression: right_expr,
+        help_data: h,
+        ..
+    } = expr
+    else {
+        unreachable!("eval_assign: called on a non-matching expression")
+    };
+    let left_tc = typing(context, left_expr);
+    let right_tc = typing(context, right_expr);
+    let mut errors = left_tc.errors;
+    errors.extend(right_tc.errors);
+
+    let left_type = left_tc.value;
+    let right_type = right_tc.value;
+    let reduced_left_type = reduce_type(context, &left_type);
+    let reduced_right_type = reduce_type(context, &right_type);
+
+    // A reassignment must not pin the variable to the exact literal just
+    // assigned (`x <- 10;` after unannotated `let x <- 0;` infers `x` as
+    // the singleton `0`), and must not keep narrowing it one literal at a
+    // time on every later assignment (`x <- 10;` then `x <- x + 1;`,
+    // cases/0065-reassign-widen-literal). Widen a literal singleton to its
+    // base kind before both the compatibility check and the type stored
+    // back into context — `Type::generalize()`, the same widening
+    // cases/0017-char-if-widening uses for `if` branches — leaving
+    // non-literal types (aliases, records, functions, unions...)
+    // untouched, so occurrence narrowing onto those still works.
+    let widened_left_type = reduced_left_type.clone().generalize();
+    let widened_right_type = right_type.clone().generalize();
+
+    if reduced_right_type.is_subtype(&widened_left_type, context).0 {
+        let Some(var) = Var::from_language((**left_expr).clone()).map(|v| v.set_type(widened_right_type.clone()))
+        else {
+            let new_context = match field_write_retype(context, left_expr, &widened_right_type) {
+                Some((var, record)) => context.clone().push_var_type(var, record, context),
+                None => context.clone(),
+            };
+            return TypeContext::new(widened_right_type, expr.clone(), new_context).with_errors(errors);
+        };
+        TypeContext::new(
+            widened_right_type.clone(),
+            expr.clone(),
+            context.clone().push_var_type(var, widened_right_type, context),
+        )
+        .with_errors(errors)
+    } else {
+        // Report the widened type the check actually used (`bool`,
+        // not the literal `false` an unannotated `let` inferred).
+        errors.push(TypRError::Type(TypeError::Let(
+            widened_left_type.set_help_data(h.clone()),
+            right_type.clone(),
+        )));
+        TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+    }
+}
+
+#[inline(never)]
+fn eval_type_constructor(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::TypeConstructor {
+        name,
+        parameters,
+        category,
+        ..
+    } = expr
+    else {
+        unreachable!("eval_type_constructor: called on a non-matching expression")
+    };
+    let new_context = context
+        .clone()
+        .push_type_constructor(name.clone(), parameters.to_vec(), *category);
+    (builder::empty_type(), expr.clone(), new_context).into()
+}
+
+#[inline(never)]
+fn eval_test_block(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::TestBlock { value: body, .. } = expr else {
+        unreachable!("eval_test_block: called on a non-matching expression")
+    };
+    //Needed to be type checked
+    let tc = typing(context, body);
+    TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone()).with_errors(tc.errors)
+}
+
+#[inline(never)]
+fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Module {
+        name: module_name,
+        body: members,
+        help_data: h,
+        ..
+    } = expr
+    else {
+        unreachable!("eval_module: called on a non-matching expression")
+    };
+    // Cycle detection: if this module is already being type-checked
+    // (modules_in_progress set), a `use Module::*;` inside its body
+    // has created a circular dependency chain.
+    if context.is_module_in_progress(module_name) {
+        return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(vec![
+            TypRError::Type(TypeError::CircularModuleDependency {
+                module_name: module_name.clone(),
+                help_data: h.clone(),
+            }),
+        ]);
+    }
+
+    // Per-module incremental cache (project builds only; inert
+    // elsewhere — see module_cache.rs). On a hit, the body is not
+    // re-typed: the enclosing context is rebuilt by replaying the
+    // exact same operations as the miss path below, with the cached
+    // module type and restored inner context.
+    let cache_key = module_cache::cache_key_for(module_name, context);
+    if let Some(key) = cache_key {
+        if let Some(entry) = module_cache::get(key) {
+            let inner = entry.restore_inner(context);
+            let module_var = Var::from_name(module_name);
+            let final_context = context
+                .clone()
+                .push_var_type(module_var, entry.module_type.clone(), context)
+                .merge_record_aliases(&inner)
+                .hoist_aliases(&inner)
+                .store_module_inner_context(module_name, &inner)
+                .cache_processed_module(module_name, entry.module_type.clone());
+            return TypeContext::new(builder::empty_type(), expr.clone(), final_context);
+        }
+    }
+
+    let module_expr = if members.len() > 1 {
+        Lang::Lines {
+            value: members.to_vec(),
+            help_data: h.clone(),
+        }
+    } else if let Some(first) = members.iter().next() {
+        first.clone()
+    } else {
+        return TypeContext::new(builder::empty_type(), expr.clone(), context.clone());
+    };
+    // Type-check the module body starting from the *enclosing* context
+    // (so top-level `mod`/`use`/`let` bindings declared earlier in the
+    // same file are visible from inside the module), with opaque
+    // aliases made transparent — module-internal functions see through
+    // them.
+    let internal_context = context
+        .clone()
+        .set_in_module_body()
+        .mark_module_in_progress(module_name);
+    let typing_context = typing(&internal_context, &module_expr);
+
+    // Collect opaque alias names declared in this module so we can
+    // re-opacify them in exported function signatures.
+    let opaque_names: std::collections::HashSet<String> = members
+        .iter()
+        .filter_map(|m| match m {
+            Lang::Alias { identifier: id, .. } => {
+                Var::try_from(id).ok().filter(|v| v.get_opacity()).map(|v| v.get_name())
+            }
+            _ => None,
+        })
+        .collect();
+
+    // Re-opacify any alias in `ty` whose name is in `opaque_names`.
+    fn reify_opaque(ty: Type, opaque_names: &std::collections::HashSet<String>) -> Type {
+        match ty {
+            Type::Alias(name, params, _, h) if opaque_names.contains(&name) => Type::Alias(name, params, true, h),
+            Type::Function(args, ret, h) => Type::Function(
+                args.into_iter()
+                    .map(|a| ArgumentType::new(&a.get_argument_str(), &reify_opaque(a.get_type(), opaque_names)))
+                    .collect(),
+                Box::new(reify_opaque(*ret, opaque_names)),
+                h,
+            ),
+            other => other,
+        }
+    }
+
+    // Build public member types for the module's Type::Module.
+    // For opaque aliases, export the opaque alias type (not the underlying type)
+    // so callers outside the module cannot see through it.
+    let pub_arg_types: Vec<ArgumentType> = members
+        .iter()
+        .filter_map(|member| match member {
+            Lang::Let {
+                variable: var,
+                is_public: true,
+                ..
+            } => Var::try_from(var).ok().map(|v| {
+                let var_type = typing_context
+                    .context
+                    .get_type_from_variable(&v)
+                    .unwrap_or_else(|_| builder::empty_type());
+                let reified = reify_opaque(var_type, &opaque_names);
+                let exported = reduce_type(&typing_context.context, &reified);
+                ArgumentType::new(&v.get_name(), &exported)
+            }),
+            Lang::Alias {
+                identifier: exp,
+                target_type: typ,
+                is_public: true,
+                ..
+            } => Var::try_from(exp).ok().map(|v| {
+                let exported_type = if v.get_opacity() {
+                    v.clone().to_alias_type()
+                } else {
+                    // Resolve the alias against the module's own context
+                    // (where e.g. `Circle` is registered) before exporting:
+                    // otherwise a re-exported alias-to-alias (`type Object <-
+                    // Circle;`) leaks an unresolved reference that importing
+                    // files can't reduce, since they only import `Object`.
+                    reduce_type(&typing_context.context, typ)
+                };
+                ArgumentType::new(&v.get_name(), &exported_type)
+            }),
+            _ => None,
+        })
+        .collect();
+
+    // Collect names of private members so `use module::Name` on a private member
+    // emits a "private, add @pub" error instead of a generic "undefined" error.
+    let priv_member_names: Vec<String> = members
+        .iter()
+        .filter_map(|member| match member {
+            Lang::Let {
+                variable: var,
+                is_public: false,
+                ..
+            } => Var::try_from(var).ok().map(|v| v.get_name()),
+            Lang::Alias {
+                identifier: exp,
+                is_public: false,
+                ..
+            } => Var::try_from(exp).ok().map(|v| v.get_name()),
+            _ => None,
+        })
+        .collect();
+
+    // Register only the module itself — members must be imported explicitly via `use`
+    let module_type = Type::Module(pub_arg_types, priv_member_names, h.clone());
+    let module_var = Var::from_name(module_name);
+    let final_context = context
+        .clone()
+        .push_var_type(module_var, module_type.clone(), context)
+        // The module's internal record aliases are otherwise dropped here
+        // for encapsulation, but R's S3 class system has no such privacy
+        // boundary: the whole-program registry must still see them so
+        // sibling modules' structural supertypes are found at codegen time.
+        .merge_record_aliases(&typing_context.context)
+        // Same whole-program rationale for the auto-generated structural
+        // aliases (`ArrayN`, `FunctionN`, …) registered while typing the
+        // module body: sibling modules dispatch on their class names
+        // (`new_x.Array1`) and `types.R` must emit their `as.ArrayN`
+        // casts. User-declared aliases stay module-scoped.
+        .hoist_aliases(&typing_context.context)
+        // Cache the inner context so transpilation can use it directly
+        // without re-running typing() on the module body.
+        .store_module_inner_context(module_name, &typing_context.context)
+        // Cache the module type so UseModule can resolve it from cache
+        // instead of walking the variable-path chain.
+        .cache_processed_module(module_name, module_type.clone());
+
+    // Persist for the next build — only clean modules are cached.
+    if let Some(key) = cache_key {
+        if typing_context.errors.is_empty() {
+            module_cache::put(
+                key,
+                &module_cache::ModuleCacheEntry::capture(&module_type, &typing_context.context),
+            );
+        }
+    }
+
+    TypeContext::new(builder::empty_type(), expr.clone(), final_context).with_errors(typing_context.errors)
+}
+
+#[inline(never)]
+fn eval_import_from(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::ImportFrom {
+        package,
+        functions,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("eval_import_from: called on a non-matching expression")
+    };
+    let mut new_context = context.clone();
+    for fn_name in functions {
+        let r_name = format!("{}::{}", package, fn_name);
+        if !new_context.import_from_fns.iter().any(|(n, _)| n == fn_name) {
+            new_context.import_from_fns.push((fn_name.clone(), r_name));
+        }
+    }
+    TypeContext::new(builder::empty_type(), expr.clone(), new_context)
+}
+
+#[inline(never)]
+fn eval_unknown_function(context: &Context, expr: &Lang) -> TypeContext {
+    (builder::unknown_function_type(), expr.clone(), context.clone()).into()
 }
 
 fn get_gen_type(type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
@@ -1199,7 +1238,1457 @@ pub fn typing(context: &Context, expr: &Lang) -> TypeContext {
     result
 }
 
+/// Dispatches `expr` to the function that types its variant.
+///
+/// Every arm is a single call on purpose. Each nested expression adds one
+/// `typing_impl` frame to the stack, and an unoptimized (debug) build gives
+/// every temporary of every arm its own stack slot instead of sharing them
+/// between arms. With the arm bodies written inline, one frame took about
+/// 285 KiB: six nested calls (`let f <- fn(a) { a.g().h() }`) overflowed the
+/// 2 MiB stack of a test thread. Keep new arms as a call to an
+/// `#[inline(never)]` function rather than writing their body here.
 fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
+    match expr {
+        Lang::Number { .. }
+        | Lang::Integer { .. }
+        | Lang::Bool { .. }
+        | Lang::Char { .. }
+        | Lang::Null(_)
+        | Lang::Empty(_)
+        | Lang::NA(_)
+        | Lang::Dots(_)
+        | Lang::VecBlock { .. }
+        | Lang::RBlock { .. }
+        | Lang::Comment { .. }
+        | Lang::ModuleImport { .. }
+        | Lang::Import { .. }
+        | Lang::Test { .. }
+        | Lang::Use { .. }
+        | Lang::GenFunc { .. } => typing_leaf(context, expr),
+        Lang::Break(..) => typing_break(context, expr),
+        Lang::Next(..) => typing_next(context, expr),
+        Lang::Loop { .. } => typing_loop(context, expr),
+        Lang::Operator {
+            operator: Op::And(_) | Op::Or(_),
+            ..
+        } => typing_boolean_operator(context, expr),
+        Lang::Operator {
+            operator: Op::Eq(_) | Op::LesserOrEqual(_) | Op::GreaterOrEqual(_) | Op::GreaterThan(_) | Op::LesserThan(_),
+            ..
+        } => typing_comparison(context, expr),
+        Lang::Operator {
+            operator: Op::Dot(_),
+            rhs: e1,
+            lhs: e2,
+            ..
+        }
+        | Lang::Operator {
+            operator: Op::Pipe(_),
+            rhs: e1,
+            lhs: e2,
+            ..
+        } => dot_pipe_access(context, expr, e1, e2),
+        Lang::Operator {
+            operator: Op::Dollar(hd),
+            rhs: e1,
+            lhs: e2,
+            ..
+        } => dollar_access(context, expr, e1, e2, hd),
+        Lang::Operator { .. } => typing_operator_call(context, expr),
+        Lang::Function {
+            parameters: params,
+            return_type: ret_ty,
+            body,
+            help_data: h,
+        } => function(context, expr, params, ret_ty, body, h),
+        Lang::PartialApp {
+            function: target,
+            arguments,
+            help_data: h,
+        } => partial_application(context, expr, target, arguments, h),
+        Lang::Lines { .. } => typing_lines(context, expr),
+        Lang::FunctionApp {
+            identifier: fn_var_name,
+            arguments: values,
+            help_data: h,
+        } => function_application(context, fn_var_name, values, h),
+        Lang::Tag { .. } => typing_tag(context, expr),
+        Lang::If { .. } => typing_if(context, expr),
+        Lang::Array {
+            value: exprs,
+            help_data: h,
+        } => typing_container(context, expr, exprs, h, "", "Empty", true, true),
+        Lang::Vector {
+            value: exprs,
+            help_data: h,
+        } => typing_vector(context, expr, exprs, h),
+        Lang::Sequence {
+            body: exprs,
+            help_data: h,
+        } => typing_container(context, expr, exprs, h, "Seq", "Empty", false, false),
+        Lang::List { .. } => typing_list(context, expr),
+        Lang::DataFrame { .. } => typing_dataframe(context, expr),
+        Lang::Match {
+            target: match_exp,
+            branches,
+            ..
+        } => match_expression(context, expr, match_exp, branches),
+        Lang::ArrayIndexing { .. } => typing_array_indexing(context, expr),
+        Lang::Variable { .. } => typing_variable(context, expr),
+        Lang::Scope { .. } => typing_scope(context, expr),
+        Lang::Tuple { .. } => typing_tuple(context, expr),
+        Lang::RFunction { .. } => typing_r_function(context, expr),
+        Lang::ExternBlock { .. } => typing_extern_block(context, expr),
+        Lang::ForLoop { .. } => typing_for_loop(context, expr),
+        Lang::Not { .. } => typing_not(context, expr),
+        Lang::JSBlock(..) => typing_js_block(context, expr),
+        Lang::Let { .. } => eval(context, expr),
+        Lang::Assign { .. } => eval(context, expr),
+        // No `.with_lang(expr)` here (unlike the other `eval()`-delegating arms below):
+        // named type embedding (`embed field: Type`) rewrites the returned `lang` into a
+        // `Lang::Lines` that also carries the auto-generated forwarding functions, and
+        // that rewritten value must survive into transpilation. See `embedding.rs`.
+        Lang::Alias { .. } => eval(context, expr),
+        Lang::Library { .. } => eval_keeping_lang(context, expr),
+        Lang::TestBlock { .. } => eval_keeping_lang(context, expr),
+        Lang::Signature { .. } => eval_keeping_lang(context, expr),
+        // Availability bookkeeping only; read by `processes::availability`.
+        Lang::Attribute { .. } => eval_keeping_lang(context, expr),
+        Lang::TypeConstructor { .. } => eval_keeping_lang(context, expr),
+        Lang::Return { .. } => typing_return(context, expr),
+        Lang::Module { .. } => eval_keeping_lang(context, expr),
+        Lang::Lambda { .. } => typing_lambda(context, expr),
+        Lang::UseModule { .. } => typing_use_module(context, expr),
+        Lang::ConstructorCall {
+            type_name,
+            fields,
+            spreads,
+            help_data: h,
+            ..
+        } if type_name == "Self" => typing_self_constructor(context, expr, fields, spreads, h),
+        Lang::ConstructorCall {
+            module_path,
+            type_name,
+            fields,
+            spread,
+            spreads,
+            help_data: h,
+        } => constructor_call(context, expr, module_path, type_name, fields, spread, spreads, h),
+        Lang::ArrayConstructorCall { .. } => typing_array_constructor_call(context, expr),
+        Lang::UnionConstructor { .. } => typing_union_constructor(context, expr),
+        Lang::ValidatingCast { .. } => typing_validating_cast(context, expr),
+        Lang::ImportFrom { .. } => eval(context, expr),
+        Lang::KeyValue { value, .. } => typing(context, value),
+        Lang::WhileLoop { .. } => typing_while_loop(context, expr),
+        // The following variants are never a live input to typing(): each is
+        // synthesized *after* typing already ran, as an AST-rewrite artifact,
+        // rather than something the parser or a user program hands to
+        // typing() directly. Kept as explicit no-op arms (instead of folding
+        // into a wildcard) so adding a genuinely new `Lang` variant elsewhere
+        // forces a compile error here instead of silently typing as `Any`
+        // (see audit_type_checking.md S2).
+        //   - `VecFunctionApp`: built by `build_function_lang` from an
+        //     already-typed `FunctionApp` call, purely to mark vectorized
+        //     codegen for the transpiler.
+        //   - `Exp`: a raw, pre-rendered R-code string leaf produced by
+        //     `lang_substitution`/`function_application2`; nothing left to type.
+        //   - `TypePattern`: a `match` pattern (`x as int`); typed via
+        //     `build_match_branch_context` in match_expression.rs, never
+        //     through this general dispatcher.
+        //   - `Union`: a vestigial tuple variant with no parser construction
+        //     site (superseded by `Type::Operator(Union, ...)` /
+        //     `UnionConstructor`); dead code kept only for exhaustiveness.
+        Lang::VecFunctionApp { .. } | Lang::Exp { .. } | Lang::TypePattern { .. } | Lang::Union(_, _, _) => {
+            typing_leaf(context, expr)
+        }
+    }
+}
+
+#[inline(never)]
+fn typing_break(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Break(h) = expr else {
+        unreachable!("typing_break: called on a non-matching expression")
+    };
+    let mut errors = Vec::new();
+    if !context.is_in_loop() {
+        errors.push(TypRError::Type(TypeError::LoopControlOutsideLoop(
+            "break".to_string(),
+            h.clone(),
+        )));
+    }
+    TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_next(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Next(h) = expr else {
+        unreachable!("typing_next: called on a non-matching expression")
+    };
+    let mut errors = Vec::new();
+    if !context.is_in_loop() {
+        errors.push(TypRError::Type(TypeError::LoopControlOutsideLoop(
+            "next".to_string(),
+            h.clone(),
+        )));
+    }
+    TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_loop(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Loop { body, help_data: h, .. } = expr else {
+        unreachable!("typing_loop: called on a non-matching expression")
+    };
+    let tc = typing(&context.clone().set_in_loop(true), body);
+    TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(tc.errors)
+}
+
+#[inline(never)]
+fn typing_boolean_operator(context: &Context, expr: &Lang) -> TypeContext {
+    let (Lang::Operator {
+        operator: Op::And(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }
+    | Lang::Operator {
+        operator: Op::Or(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }) = expr
+    else {
+        unreachable!("typing_boolean_operator: called on a non-matching expression")
+    };
+    let tc1 = typing(context, e1);
+    let tc2 = typing(context, e2);
+    let mut errors = tc1.errors;
+    errors.extend(tc2.errors);
+
+    // O2 (audit_type_checking.md): reduce before checking booleanness so
+    // an alias to `bool` (`type Flag <- bool;`) is accepted.
+    if reduce_type(context, &tc1.value).is_boolean() && reduce_type(context, &tc2.value).is_boolean() {
+        TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
+    } else {
+        errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
+        TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+    }
+}
+
+#[inline(never)]
+fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
+    let (Lang::Operator {
+        operator: Op::Eq(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }
+    | Lang::Operator {
+        operator: Op::LesserOrEqual(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }
+    | Lang::Operator {
+        operator: Op::GreaterOrEqual(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }
+    | Lang::Operator {
+        operator: Op::GreaterThan(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }
+    | Lang::Operator {
+        operator: Op::LesserThan(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }) = expr
+    else {
+        unreachable!("typing_comparison: called on a non-matching expression")
+    };
+    let tc1 = typing(context, e1);
+    let tc2 = typing(context, e2);
+    let mut errors = tc1.errors;
+    errors.extend(tc2.errors);
+
+    // O1 (audit_type_checking.md): raw `Type` equality is too strict for
+    // a comparison operator — an alias compared to its own underlying
+    // type (`type Meters <- int; m == 5`) or an int compared to a num
+    // (`1 < 1.5`) are both legitimate comparisons, not type errors.
+    // Reduce both sides first, then accept exact (reduced) equality, a
+    // numeric int/num mix, or either side being a subtype of the other
+    // (covers e.g. a record alias vs. its structural literal).
+    let reduced1 = reduce_type(context, &tc1.value);
+    let reduced2 = reduce_type(context, &tc2.value);
+    // R compares element-wise: `v > 2` is a vector of booleans as long
+    // as `v`, and a vector may be compared to a scalar of its element
+    // type (refined_types_plan.md, phase 7 — `v[v > 2]`).
+    if let Some(shape) = vectorized_comparison(context, &reduced1, &reduced2) {
+        return TypeContext::new(shape, expr.clone(), context.clone()).with_errors(errors);
+    }
+    let both_numeric = matches!(reduced1, Type::Integer(_, _) | Type::Number(_, _))
+        && matches!(reduced2, Type::Integer(_, _) | Type::Number(_, _));
+    let comparable = reduced1 == reduced2
+        || both_numeric
+        || reduced1.is_subtype(&reduced2, context).0
+        || reduced2.is_subtype(&reduced1, context).0;
+
+    if comparable {
+        TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
+    } else {
+        errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
+        TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
+    }
+}
+
+#[inline(never)]
+fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Operator {
+        operator: op,
+        rhs: e1,
+        lhs: e2,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_operator_call: called on a non-matching expression")
+    };
+    let var_exp = Var::from_name(&format!("`{}`", op))
+        .set_help_data(e1.get_help_data())
+        .to_language();
+    let fun_app = Lang::FunctionApp {
+        identifier: Box::new(var_exp),
+        arguments: vec![(**e1).clone(), (**e2).clone()],
+        help_data: h.clone(),
+    };
+    typing(context, &fun_app)
+}
+
+#[inline(never)]
+fn typing_lines(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Lines {
+        value: exprs,
+        help_data: _h,
+    } = expr
+    else {
+        unreachable!("typing_lines: called on a non-matching expression")
+    };
+    if exprs.len() == 1 {
+        let res = exprs.clone().pop().unwrap();
+        let tc = typing(context, &res);
+        let (typ, langs, errors) = (tc.value, tc.lang, tc.errors);
+        TypeContext::new(
+            typ.clone(),
+            langs.clone(),
+            tc.context
+                .clone()
+                .push_var_type(Var::from("_out"), typ.clone(), &tc.context),
+        )
+        .with_errors(errors)
+    } else if exprs.is_empty() {
+        TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone())
+    } else {
+        let context2 = context.clone();
+        let mut exprs2 = exprs.clone();
+        let exp = exprs2.pop().unwrap();
+        let mut all_errors = Vec::new();
+        // `exprs2` (not `exprs`): the last statement was already
+        // popped off into `exp` and is typed separately below via
+        // `final_tc` — folding over the un-popped `exprs` here used
+        // to type it a *second* time too, silently duplicating every
+        // error it raised (found via audit_type_checking.md Phase 6
+        // diagnostic-wording snapshots: `.Blue`-variant match errors
+        // came out twice for a two-statement program).
+        let in_return_position = context2.is_return_position();
+        let new_context = exprs2.iter().fold(context2.set_return_position(false), |ctx, expr| {
+            let tc = typing(&ctx, expr);
+            all_errors.extend(tc.errors);
+            tc.context
+        });
+        let final_tc = typing(&new_context.set_return_position(in_return_position), &exp);
+        all_errors.extend(final_tc.errors);
+        TypeContext::new(final_tc.value, final_tc.lang, final_tc.context).with_errors(all_errors)
+    }
+}
+
+#[inline(never)]
+fn typing_tag(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Tag {
+        name,
+        value: tag_expr,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_tag: called on a non-matching expression")
+    };
+    let tc = typing(context, tag_expr);
+    TypeContext::new(
+        Type::Tag(name.clone(), Box::new(tc.value.clone()), h.clone()),
+        expr.clone(),
+        tc.context,
+    )
+    .with_errors(tc.errors)
+}
+
+#[inline(never)]
+fn typing_if(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::If {
+        condition: cond,
+        if_block: true_branch,
+        else_block: false_branch,
+        help_data: _h,
+    } = expr
+    else {
+        unreachable!("typing_if: called on a non-matching expression")
+    };
+    let cond_tc = typing(&context.clone().set_return_position(false), cond);
+    let mut errors = cond_tc.errors;
+
+    if reduce_type(context, &cond_tc.value).is_boolean() {
+        let true_tc = typing(&narrowing::narrow(context, cond, true), true_branch);
+        let false_tc = typing(&narrowing::narrow(context, cond, false), false_branch);
+        errors.extend(true_tc.errors);
+        errors.extend(false_tc.errors);
+
+        // C4 (audit_type_checking.md): raw `Type` equality collapsed
+        // an if/else union only when both branches were the exact
+        // same `Type` value — a record alias (`Point`) and its own
+        // structural literal (`list{x:int,y:int}`) are equal *after*
+        // reduction but not before, so they used to produce a
+        // spurious `Point | Record` instead of collapsing to one
+        // type. Reduce both sides first and also collapse when
+        // either is a subtype of the other (covers e.g. returning
+        // either a narrower record or its wider structural form).
+        let reduced_true = reduce_type(context, &true_tc.value);
+        let reduced_false = reduce_type(context, &false_tc.value);
+        let collapses = reduced_true == reduced_false
+            || reduced_false.is_subtype(&reduced_true, context).0
+            || reduced_true.is_subtype(&reduced_false, context).0;
+        let result_type = if false_tc.value.is_empty() || collapses {
+            true_tc.value
+        } else {
+            builder::union_type(&[true_tc.value, false_tc.value])
+        };
+        let context = context
+            .clone()
+            .absorb_obligations(&true_tc.context)
+            .absorb_obligations(&false_tc.context);
+        TypeContext::new(result_type, expr.clone(), context).with_errors(errors)
+    } else {
+        errors.push(TypRError::Type(TypeError::WrongExpression(cond.get_help_data())));
+        TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+    }
+}
+
+#[inline(never)]
+fn typing_list(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::List {
+        value: fields,
+        spreads,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_list: called on a non-matching expression")
+    };
+    let type_contexts: Vec<_> = fields
+        .iter()
+        .map(|arg_val: &ArgumentValue| typing(context, &arg_val.get_value()))
+        .collect();
+    let mut errors: Vec<TypRError> = type_contexts.iter().flat_map(|tc| tc.errors.clone()).collect();
+    let field_types: Vec<ArgumentType> = fields
+        .iter()
+        .zip(type_contexts.iter())
+        .map(|(arg_val, tc)| (arg_val.get_argument(), tc.value.clone()).into())
+        .collect();
+
+    if spreads.is_empty() {
+        return TypeContext::new(
+            Type::Record(field_types.into_iter().collect(), h.clone()),
+            expr.clone(),
+            context.clone(),
+        )
+        .with_errors(errors);
+    }
+
+    // A single bare spread with no override (`{ ...x }`) keeps x's
+    // exact type (alias included): see spread_operator2.md §4.1, and
+    // it lets the transpiler emit `x` directly (§6.3).
+    if spreads.len() == 1 && fields.is_empty() {
+        let tc = typing(context, &spreads[0]);
+        errors.extend(tc.errors);
+        return TypeContext::new(tc.value, expr.clone(), context.clone()).with_errors(errors);
+    }
+
+    // Several spreads merge sequentially (later wins on overlap, §4.3),
+    // then explicit fields are applied as the final override (§3.1/§4.2).
+    // A spread source whose type is a record-kinded generic (`%T`)
+    // can't be expanded field-by-field (its fields aren't known
+    // statically) but is guaranteed record-shaped by its kind
+    // constraint, so it's folded into the result as an `Intersection`
+    // component instead of being rejected as a type error.
+    let mut merged: Vec<ArgumentType> = Vec::new();
+    let mut unresolved: Vec<Type> = Vec::new();
+    // `list(...x, f = v)` with `x: A`, `A` a rigid bounded by a record
+    // (record_bound_generics RFC): the copy is still an `A` when every
+    // override stays inside the bound.
+    let mut rigid_spread: Option<(Type, Vec<ArgumentType>)> = None;
+    for spread_expr in spreads {
+        let tc = typing(context, spread_expr);
+        errors.extend(tc.errors);
+        if let Type::Generic(name, _) = &tc.value {
+            if context.is_rigid_constrained(name) {
+                if let Some(bound_fields) = facets::record_facet(context, &tc.value) {
+                    let bound_fields: Vec<ArgumentType> = bound_fields.into_iter().collect();
+                    merged = merge_record_fields_override(&merged, &bound_fields);
+                    rigid_spread = Some((tc.value.clone(), bound_fields));
+                    continue;
+                }
+            }
+        }
+        match tc.value.reduce(context) {
+            Type::Record(spread_fields, _) => {
+                merged = merge_record_fields_override(&merged, &spread_fields.into_iter().collect::<Vec<_>>());
+            }
+            kinded @ Type::KindedGen(Kind::Record, _, _) => {
+                unresolved.push(kinded);
+            }
+            _ => {
+                errors.push(TypRError::Type(TypeError::SpreadNonRecord(
+                    field_access::display_with_reduction(context, &tc.value),
+                    spread_expr.get_help_data(),
+                )));
+            }
+        }
+    }
+    merged = merge_record_fields_override(&merged, &field_types);
+
+    if let (Some((rigid, bound_fields)), 1, true) = (&rigid_spread, spreads.len(), unresolved.is_empty()) {
+        let stays_in_bound = field_types.iter().all(|ft| {
+            bound_fields.iter().any(|bf| {
+                bf.get_argument_str() == ft.get_argument_str()
+                    && ft.get_type().reduce_and_subtype(&bf.get_type(), context).0
+            })
+        });
+        if stays_in_bound {
+            return TypeContext::new(rigid.clone(), expr.clone(), context.clone()).with_errors(errors);
+        }
+    }
+
+    let result_type = if unresolved.is_empty() {
+        Type::Record(merged.into_iter().collect(), h.clone())
+    } else {
+        let mut parts = unresolved.into_iter();
+        let mut combined = parts.next().expect("checked non-empty above");
+        for t in parts {
+            combined = Type::Operator(TypeOperator::Intersection, Box::new(combined), Box::new(t), h.clone());
+        }
+        if !merged.is_empty() {
+            combined = Type::Operator(
+                TypeOperator::Intersection,
+                Box::new(combined),
+                Box::new(Type::Record(merged.into_iter().collect(), h.clone())),
+                h.clone(),
+            );
+        }
+        combined
+    };
+
+    TypeContext::new(result_type, expr.clone(), context.clone()).with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_dataframe(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::DataFrame {
+        value: fields,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_dataframe: called on a non-matching expression")
+    };
+    let type_contexts: Vec<_> = fields
+        .iter()
+        .map(|arg_val: &ArgumentValue| typing(context, &arg_val.get_value()))
+        .collect();
+    let mut errors: Vec<TypRError> = type_contexts.iter().flat_map(|tc| tc.errors.clone()).collect();
+    // A column is stored by its element type, as `df[N]{a: int}`
+    // writes it: the row count lives once, in the dataframe's index.
+    // Storing the column's `[N, int]` made a constructed dataframe
+    // unassignable to its own annotation (case 0089).
+    let field_types = fields
+        .iter()
+        .zip(type_contexts.iter())
+        .map(|(arg_val, tc)| (arg_val.get_argument(), field_access::column_element_type(&tc.value)).into())
+        .collect();
+
+    // D1 (audit_type_checking.md): every column must be vector-shaped,
+    // and columns with a statically known length must all agree.
+    let mut known_length: Option<(String, i32)> = None;
+    let mut index = builder::any_type();
+    for (arg_val, tc) in fields.iter().zip(type_contexts.iter()) {
+        let name = arg_val.get_argument();
+        match &tc.value {
+            col @ Type::Vec(..) => {
+                let idx = col.vec_length().unwrap_or_else(builder::any_type);
+                if fields.first().map(|f| f.get_argument()) == Some(name.clone()) {
+                    index = idx.clone();
+                }
+                if let Type::Integer(Tint::Val(len), _) = &idx {
+                    match &known_length {
+                        None => known_length = Some((name.clone(), *len)),
+                        Some((first_name, first_len)) if first_len != len => {
+                            errors.push(TypRError::Type(TypeError::DataFrameColumnLengthMismatch(
+                                first_name.clone(),
+                                *first_len,
+                                name.clone(),
+                                *len,
+                                h.clone(),
+                            )));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            other => {
+                errors.push(TypRError::Type(TypeError::DataFrameColumnNotVector(
+                    name,
+                    other.clone(),
+                    h.clone(),
+                )));
+            }
+        }
+    }
+
+    TypeContext::new(
+        Type::vec(
+            VecType::DataFrame,
+            index,
+            Type::Record(field_types, h.clone()),
+            h.clone(),
+        ),
+        expr.clone(),
+        context.clone(),
+    )
+    .with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::ArrayIndexing {
+        identifier: arr_exp,
+        indexing: index,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_array_indexing: called on a non-matching expression")
+    };
+    let tc = typing(context, arr_exp);
+    let mut errors = tc.errors;
+    // `[T] & length(> 0)` is indexed like `[T]`: a refinement only
+    // constrains the value, it does not change its shape.
+    let typ1 = match reduce_type(context, &tc.value) {
+        refined @ Type::Refined(..) => refined.unrefined().clone(),
+        // Same for a folded `length(> 0)`: a property, not a shape.
+        ranged @ Type::Vec(_, _, _, _) if matches!(&ranged, Type::Vec(_, l, _, _) if l.as_proper_range().is_some()) => {
+            ranged.without_length_range()
+        }
+        _ => tc.value,
+    };
+
+    // Scalar indexing on a Tuple: list(a, b, c)[2] → element type at position 2
+    if let Type::Tuple(types, _) = &typ1 {
+        let scalar_idx = index.get_members_if_array().and_then(|members| {
+            if members.len() == 1 {
+                if let Lang::Integer { value: i, .. } = &members[0] {
+                    Some(*i)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        });
+        if let Some(i) = scalar_idx {
+            let i = i as usize;
+            return if i >= 1 && i <= types.len() {
+                TypeContext::new(types[i - 1].clone(), expr.clone(), context.clone()).with_errors(errors)
+            } else {
+                errors.push(TypRError::Type(TypeError::WrongIndexing(
+                    typ1.clone(),
+                    builder::integer_type(i as i32),
+                )));
+                TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+            };
+        }
+    }
+
+    // v[-n] means "count from the end": v[-1] = last, v[-2] = second-to-last, etc.
+    let negative_idx = index.get_members_if_array().and_then(|members| {
+        if members.len() == 1 {
+            if let Lang::Integer { value: i, .. } = &members[0] {
+                if *i < 0 {
+                    Some(*i)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    });
+    if negative_idx.is_some() {
+        let element_type = match &typ1 {
+            Type::Vec(_, _, t2, _) => *t2.clone(),
+            _ => builder::any_type(),
+        };
+        return TypeContext::new(element_type, expr.clone(), context.clone()).with_errors(errors);
+    }
+
+    // `v[1:3]` / `v[mask]` on a one-dimensional vector selects a
+    // sub-vector, not an element (refined_types_plan.md, phase 7). The
+    // result keeps the element type; its length is known only when the
+    // index is a literal range (`a:b`) — `mask` selections give `[int]`.
+    if let (Type::Vec(_, _, elem, _), Some([member])) = (&typ1, index.get_members_if_array().as_deref()) {
+        let dynamic = !matches!(member, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. });
+        if dynamic && !matches!(**elem, Type::Vec(..)) {
+            let idx_tc = typing(context, member);
+            let idx_type = reduce_type(context, &idx_tc.value);
+            if let (Type::Vec(_, _, ie, _), Some(n)) = (&idx_type, idx_type.vec_length()) {
+                let len = match reduce_type(context, ie) {
+                    Type::Integer(..) => {
+                        Some(literal_range_len(member).map_or_else(|| n.clone(), builder::integer_type))
+                    }
+                    Type::Boolean(..) => Some(builder::any_type()),
+                    _ => None,
+                };
+                if let Some(len) = len {
+                    let len = if matches!(len, Type::Integer(Tint::Val(_), _) | Type::Any(_)) {
+                        len
+                    } else {
+                        builder::any_type()
+                    };
+                    errors.extend(idx_tc.errors);
+                    let typ2 = typ1.with_vec_length(len);
+                    return TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors);
+                }
+            }
+        }
+    }
+
+    let args_target = typ1.clone().linearize();
+
+    match index.get_members_if_array() {
+        Some(members) => {
+            // I2 (audit_type_checking.md): `Lang::len()` only knows
+            // Integer/Array/Vector shapes and panics on anything else
+            // — a dynamic index (`v[i]`, `v[f(x)]`, …) used to crash
+            // the whole compiler here instead of being type-checked.
+            // Type-check non-literal members and require `int`; the
+            // size-probe machinery below only needs *some*
+            // `Type::Integer`, so a dynamic index degrades to
+            // `Tint::Unknown` (skipping the static bounds check for
+            // that dimension, since its value isn't known at
+            // compile time) rather than a concrete `Val`.
+            let args_index: Vec<_> = members
+                .iter()
+                .map(|x| match x {
+                    Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. } => {
+                        builder::integer_type(x.len()).set_help_data(x.clone().into())
+                    }
+                    _ => {
+                        let idx_tc = typing(context, x);
+                        errors.extend(idx_tc.errors);
+                        if !matches!(reduce_type(context, &idx_tc.value), Type::Integer(_, _)) {
+                            errors.push(TypRError::Type(TypeError::WrongIndexing(
+                                typ1.clone(),
+                                idx_tc.value.clone(),
+                            )));
+                        }
+                        builder::integer_type_default().set_help_data(x.clone().into())
+                    }
+                })
+                .collect();
+            let is_indexable = args_target
+                .iter()
+                .zip(args_index.iter())
+                .all(|(target, idx)| idx <= target);
+            // I3 (audit_type_checking.md): `Type::to_array2(args_index)`
+            // rebuilt the result type from the *index* values (always
+            // ending in a hardcoded `int`), never from `typ1`'s real
+            // element type. `args_target` is `[dim1, .., dimN, base]`
+            // (via `linearize`); once the index covers every real
+            // dimension, the result is that real `base`, not a shape
+            // derived from how the index was written. A partial index
+            // (fewer members than dimensions) still yields a sub-array
+            // over the untouched trailing dimensions.
+            let typ2 = if args_index.len() >= args_target.len().saturating_sub(1) {
+                args_target.last().cloned().unwrap_or_else(builder::any_type)
+            } else {
+                Type::from_linear(args_target[args_index.len()..].to_vec())
+            }
+            .set_help_data((**arr_exp).clone().into());
+
+            if is_indexable {
+                TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
+            } else {
+                errors.push(TypRError::Type(TypeError::WrongIndexing(typ1, typ2.clone())));
+                TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
+            }
+        }
+        None => {
+            errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
+            TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+        }
+    }
+}
+
+#[inline(never)]
+fn typing_variable(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Variable { .. } = expr else {
+        unreachable!("typing_variable: called on a non-matching expression")
+    };
+    let old_var = Var::try_from(expr.clone()).unwrap();
+    let var = context.get_true_variable(&old_var);
+    let tc: TypeContext = context
+        .get_type_from_existing_variable(var)
+        .with_lang(expr, context)
+        .into();
+    if context.get_type_from_variable(&old_var).is_err() {
+        // Resolvable to a member of a module in scope that was never
+        // `use`d: point the error at the fix instead of letting it
+        // surface later as a confusing downstream type mismatch (see
+        // AliasNotImported for the same idea applied to type aliases).
+        if let Some((module_name, is_public)) = context.find_variable_source_module(&old_var.get_name()) {
+            return tc.with_errors(vec![TypRError::Type(TypeError::VariableNotImported(
+                old_var.get_name(),
+                module_name,
+                is_public,
+                old_var.get_help_data(),
+            ))]);
+        }
+        // Genuinely undefined (S1/audit_type_checking.md): no
+        // declaration anywhere in scope, and not an unimported module
+        // member either. `get_type_from_variable` already accounts
+        // for the preloaded untyped-R/JS-builtin placeholders (they
+        // sit in `variables` too), so this only fires for names that
+        // were never registered at all.
+        return tc.with_errors(vec![TypRError::Type(TypeError::UndefinedVariable(expr.clone()))]);
+    }
+    match validate_forced_dispatch(context, &old_var) {
+        Some(err) => tc.with_errors(vec![err]),
+        None => tc,
+    }
+}
+
+#[inline(never)]
+fn typing_tuple(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Tuple {
+        value: elements,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_tuple: called on a non-matching expression")
+    };
+    let tcs: Vec<_> = elements.iter().map(|x| typing(context, x)).collect();
+    let errors: Vec<TypRError> = tcs.iter().flat_map(|tc| tc.errors.clone()).collect();
+    let types: Vec<_> = tcs.iter().map(|tc| tc.value.clone()).collect();
+    TypeContext::new(Type::Tuple(types, h.clone()), expr.clone(), context.clone()).with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_r_function(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::RFunction {
+        parameters,
+        help_data: h,
+        ..
+    } = expr
+    else {
+        unreachable!("typing_r_function: called on a non-matching expression")
+    };
+    // RFC 0028: an untyped R function is callable, checked on arity
+    // only. `parameters.len()` is the literal count of parsed bare
+    // names — `Lang::RFunction` has no default values and no `...`
+    // today, so there is nothing else to special-case here.
+    let params: Vec<ArgumentType> = parameters
+        .iter()
+        .enumerate()
+        .map(|(i, _)| ArgumentType::new(&format!("_{}", i), &builder::any_type()))
+        .collect();
+    let func_type = Type::Function(params, Box::new(builder::any_type()), h.clone());
+    TypeContext::new(func_type, expr.clone(), context.clone())
+}
+
+#[inline(never)]
+fn typing_extern_block(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::ExternBlock {
+        parameters: params,
+        return_type: ret_ty,
+        help_data: h,
+        ..
+    } = expr
+    else {
+        unreachable!("typing_extern_block: called on a non-matching expression")
+    };
+    let func_type = Type::Function(params.clone(), Box::new(ret_ty.clone()), h.clone());
+    TypeContext::new(func_type, expr.clone(), context.clone())
+}
+
+#[inline(never)]
+fn typing_for_loop(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::ForLoop {
+        identifier: var,
+        expression: iter,
+        body,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_for_loop: called on a non-matching expression")
+    };
+    let iter_tc = typing(context, iter);
+    let mut errors = iter_tc.errors;
+
+    // A type is *iterable* if it can be materialised into an array `[T]`.
+    // Three cases:
+    //   - concrete array (`τ.to_array()` succeeds): iterate natively, the
+    //     iterable expression is emitted as-is (`as_vec` elision).
+    //   - any other type: it is iterable iff `as_vec(it)` type-checks to an
+    //     array `[T]`. The loop is then desugared to `for (x in as_vec(it))`.
+    //   - Record (named or anonymous): iterate natively; element type is the
+    //     union of all field types. R's list is natively iterable, no conversion.
+    let resolved = match iter_tc.value.to_array() {
+        Some(arr) => Some((arr.base_type, (**iter).clone())),
+        None => {
+            let as_vec_call = Lang::FunctionApp {
+                identifier: Box::new(Var::from_name("as_vec").set_help_data(h.clone()).to_language()),
+                arguments: vec![iter_tc.lang.clone()],
+                help_data: h.clone(),
+            };
+            typing(context, &as_vec_call)
+                .value
+                .to_array()
+                .map(|arr| (arr.base_type, as_vec_call))
+                .or_else(|| {
+                    let record_fields = match &iter_tc.value {
+                        Type::Record(fields, _) => Some(fields.clone()),
+                        Type::Alias(name, _, _, _) => {
+                            context.aliases().find(|(var, _)| &var.name == name).and_then(|(_, t)| {
+                                if let Type::Record(fields, _) = t {
+                                    Some(fields.clone())
+                                } else {
+                                    None
+                                }
+                            })
+                        }
+                        _ => None,
+                    };
+                    record_fields.map(|fields| {
+                        let types: Vec<Type> = fields.iter().map(|f| f.get_type()).collect();
+                        let element_type = builder::union_type(&types);
+                        (element_type, iter_tc.lang.clone())
+                    })
+                })
+        }
+    };
+
+    match resolved {
+        Some((base_type, iter_expr)) => {
+            // The iterable implements `Iterable<T>`: bind `x : T` in the
+            // block scope (T = element type) and type-check the body.
+            let body_context = context
+                .clone()
+                .push_var_type(var.clone().set_type(base_type.clone()), base_type.clone(), context)
+                .set_in_loop(true);
+            let body_tc = typing(&body_context, body);
+            errors.extend(body_tc.errors);
+            let new_for = Lang::ForLoop {
+                identifier: var.clone(),
+                expression: Box::new(iter_expr),
+                body: body.clone(),
+                help_data: h.clone(),
+            };
+            TypeContext::new(Type::Empty(h.clone()), new_for, context.clone()).with_errors(errors)
+        }
+        None => {
+            // `it` is not of a type implementing `Iterable<T>`: typing error,
+            // no coercion.
+            errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
+            TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
+        }
+    }
+}
+
+#[inline(never)]
+fn typing_not(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Not {
+        value: not_exp,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_not: called on a non-matching expression")
+    };
+    let tc = typing(context, not_exp);
+    let mut errors = tc.errors;
+
+    match reduce_type(context, &tc.value) {
+        Type::Boolean(_, _) => TypeContext::new(
+            Type::Boolean(crate::components::r#type::tbool::Tbool::Unknown, h.clone()),
+            expr.clone(),
+            context.clone(),
+        )
+        .with_errors(errors),
+        _ => {
+            errors.push(TypRError::Type(TypeError::WrongExpression(not_exp.get_help_data())));
+            TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+        }
+    }
+}
+
+#[inline(never)]
+fn typing_js_block(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::JSBlock(body, _, h) = expr else {
+        unreachable!("typing_js_block: called on a non-matching expression")
+    };
+    let js_context = Context::default().set_target_language(Target::JS);
+    let _ = typing(&js_context, body).context;
+    //TODO add js subcontext
+    let (new_context, id) = (context.clone(), 0); //.add_js_subcontext(js_context);
+    let new_expr = Lang::JSBlock(body.clone(), id, h.clone());
+    builder::character_type_default()
+        .with_lang(&new_expr, &new_context)
+        .into()
+}
+
+#[inline(never)]
+fn typing_return(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Return { value: exp, .. } = expr else {
+        unreachable!("typing_return: called on a non-matching expression")
+    };
+    let tc = typing(&context.clone().set_return_position(true), exp);
+    // C1 (audit_type_checking.md): an early `return` used to be typed
+    // but never unified with the enclosing function's declared return
+    // type — only the trailing expression was checked in `function()`.
+    // `expected_return_type` is only `Some` while typing a function
+    // body (set in `function()`), so a `return` used outside of one
+    // (parse-error territory already, but defensive) is left alone.
+    let mut errors = tc.errors;
+    if let Some(expected) = context.get_expected_return_type() {
+        let written = match &expected {
+            Type::Generic(name, _) => context
+                .get_interface_constraint(name)
+                .cloned()
+                .unwrap_or(expected.clone()),
+            other => other.clone(),
+        };
+        if let Some(error) = check_return(exp, &tc.value, &expected, &written, context) {
+            errors.push(error);
+        }
+    }
+    TypeContext::new(tc.value, tc.lang, tc.context).with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_lambda(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Lambda {
+        parameters: params,
+        body,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_lambda: called on a non-matching expression")
+    };
+    let fresh_param_types: Vec<Type> = params
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Type::Generic(format!("T{}", i), HelpData::default()))
+        .collect();
+    let sub_context = params.iter().zip(fresh_param_types.iter()).fold(
+        context.clone(),
+        |ctx: Context, (param, typ): (&Lang, &Type)| match Var::from_language(param.clone()) {
+            Some(var) => ctx.clone().push_var_type(var, typ.clone(), &ctx),
+            None => ctx,
+        },
+    );
+    // `Self:{ ... }` (generic_constructor.md §4.1): bind `Self` to
+    // the lambda's first parameter type for the duration of typing
+    // its body.
+    let sub_context = match fresh_param_types.first() {
+        Some(first_type) => sub_context.set_self_type(Some(first_type.clone())),
+        None => sub_context,
+    };
+    let body_tc = typing(&sub_context, body);
+    let fresh_arg_types: Vec<ArgumentType> = fresh_param_types
+        .iter()
+        .enumerate()
+        .map(|(i, typ)| {
+            let arg_name = crate::components::r#type::generate_arg(i);
+            ArgumentType::new(&arg_name, typ)
+        })
+        .collect();
+    let func_type = Type::Function(fresh_arg_types, Box::new(body_tc.value.clone()), h.clone());
+    // Don't propagate errors from the initial lambda typing:
+    // the body will be re-typed after specialization in apply_from_variable
+    // with concrete types substituted for the fresh type variables.
+    TypeContext::new(func_type, expr.clone(), context.clone())
+}
+
+#[inline(never)]
+fn typing_use_module(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::UseModule {
+        module_path,
+        selector,
+        help_data,
+    } = expr
+    else {
+        unreachable!("typing_use_module: called on a non-matching expression")
+    };
+    use crate::components::language::use_lang::UseSelector;
+    let mut errors = Vec::new();
+    let mut new_context = context.clone();
+
+    if module_path.is_empty() {
+        return TypeContext::new(builder::empty_type(), expr.clone(), context.clone());
+    }
+
+    // Cycle detection: prevent importing from a module whose body is
+    // currently being type-checked (i.e. is on the call stack).
+    let root_module_name = &module_path[0];
+    if context.is_module_in_progress(root_module_name) {
+        errors.push(TypRError::Type(TypeError::CircularModuleDependency {
+            module_name: root_module_name.clone(),
+            help_data: help_data.clone(),
+        }));
+        return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
+    }
+
+    // Resolve first segment of path in context.
+    // Check the processed-module cache first for a fast path.
+    let module_var = Var::from_name(&module_path[0]);
+    let root_type = if let Some(cached) = context.get_processed_module(root_module_name) {
+        cached.clone()
+    } else {
+        match context.get_type_from_variable(&module_var) {
+            Ok(t) => t,
+            Err(_) => {
+                errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
+                    name: module_path[0].clone(),
+                    is_opaque: false,
+                    related_type: builder::any_type(),
+                    help_data: help_data.clone(),
+                })));
+                return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
+            }
+        }
+    };
+    // Navigate nested path segments
+    let mut current_type = root_type;
+    for segment in module_path.iter().skip(1) {
+        match current_type.clone().to_module_type() {
+            Ok(mt) => match mt.get_type_from_name(segment) {
+                Ok(t) => current_type = t,
+                Err(_) => {
+                    errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
+                        name: segment.clone(),
+                        is_opaque: false,
+                        related_type: builder::any_type(),
+                        help_data: help_data.clone(),
+                    })));
+                    return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
+                }
+            },
+            Err(_) => {
+                errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
+                    name: segment.clone(),
+                    is_opaque: false,
+                    related_type: builder::any_type(),
+                    help_data: help_data.clone(),
+                })));
+                return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
+            }
+        }
+    }
+
+    let mod_type = match current_type.to_module_type() {
+        Ok(mt) => mt,
+        Err(_) => {
+            errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
+                name: module_path.last().cloned().unwrap_or_default(),
+                is_opaque: false,
+                related_type: builder::any_type(),
+                help_data: help_data.clone(),
+            })));
+            return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
+        }
+    };
+
+    // Track names imported in this directive to detect intra-directive conflicts
+    let mut imported_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    match selector {
+        UseSelector::Wildcard => {
+            for member in mod_type.get_public_members() {
+                let local_name = member.get_argument_str();
+                let member_type = member.get_type();
+                // Conflict with local declaration. Untyped stdlib placeholders
+                // (e.g. R's base `Position`/`Reduce`/...) are preloaded as
+                // `(Any, UnknownFunction)` in every context so calling them never
+                // errors as undefined; they must not count as a real conflict when
+                // a user type/function happens to share that name. Same-named
+                // function overloads dispatching on different first-parameter
+                // types are also not a real conflict (see `has_real_conflict`).
+                if has_real_conflict(context, &local_name, &member_type) {
+                    errors.push(TypRError::Type(TypeError::ImmutableVariable(
+                        Var::from_name(&local_name),
+                        Var::from_name(&local_name),
+                    )));
+                } else {
+                    new_context = new_context.clone().push_var_type(
+                        Var::from_name(&local_name),
+                        member_type.clone(),
+                        &new_context,
+                    );
+                    // Record types imported from a module must also be registered as
+                    // aliases so that ConstructorCall (TypeName:{...}) can find them.
+                    if !matches!(member_type, Type::Function(..)) {
+                        let (alias_var, alias_type) =
+                            resolve_imported_alias(context, module_path, &local_name, &local_name, &member_type);
+                        new_context = new_context.clone().push_var_type(alias_var, alias_type, &new_context);
+                    }
+                }
+            }
+        }
+        UseSelector::Items(items) => {
+            use crate::components::language::use_lang::UseItem;
+            for item in items {
+                let local_name = item.alias.as_ref().unwrap_or(&item.name).clone();
+
+                let member_type = match mod_type.get_type_from_name(&item.name) {
+                    Ok(member_type) => member_type,
+                    Err(_) => {
+                        if mod_type.has_private_member(&item.name) {
+                            errors.push(TypRError::Type(TypeError::PrivateImport(
+                                item.name.clone(),
+                                module_path.join("::"),
+                                help_data.clone(),
+                            )));
+                        } else {
+                            errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
+                                name: item.name.clone(),
+                                is_opaque: false,
+                                related_type: builder::any_type(),
+                                help_data: help_data.clone(),
+                            })));
+                        }
+                        continue;
+                    }
+                };
+
+                // Conflict with another import in this directive
+                if imported_names.contains(&local_name) {
+                    errors.push(TypRError::Type(TypeError::ImmutableVariable(
+                        Var::from_name(&local_name),
+                        Var::from_name(&local_name),
+                    )));
+                    continue;
+                }
+
+                // Conflict with existing local (see Wildcard branch above for why
+                // stdlib placeholders / overloadable functions are excluded from
+                // this check).
+                if has_real_conflict(context, &local_name, &member_type) {
+                    errors.push(TypRError::Type(TypeError::ImmutableVariable(
+                        Var::from_name(&local_name),
+                        Var::from_name(&local_name),
+                    )));
+                    continue;
+                }
+
+                imported_names.insert(local_name.clone());
+                new_context =
+                    new_context
+                        .clone()
+                        .push_var_type(Var::from_name(&local_name), member_type.clone(), &new_context);
+                // Record types imported from a module must also be registered
+                // as aliases so that ConstructorCall (TypeName:{...}) can find them.
+                if !matches!(member_type, Type::Function(..)) {
+                    let (alias_var, alias_type) =
+                        resolve_imported_alias(context, module_path, &item.name, &local_name, &member_type);
+                    new_context = new_context.clone().push_var_type(alias_var, alias_type, &new_context);
+                }
+            }
+        }
+    }
+
+    TypeContext::new(builder::empty_type(), expr.clone(), new_context).with_errors(errors)
+}
+
+#[inline(never)]
+fn typing_array_constructor_call(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::ArrayConstructorCall {
+        type_name,
+        elements,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_array_constructor_call: called on a non-matching expression")
+    };
+    let resolved_alias = context.get_type_from_aliases(&Var::from_name(type_name));
+    match resolved_alias.as_ref().map(|t| t.reduce(context)) {
+        // Vector alias (`type V <- Vec[#N, T]`): every element must be a
+        // subtype of `T`. Unlike the multi-dimensional `Array[N, T]` case
+        // below, this carries no shape, so it is checked element-wise here
+        // rather than deferred to the transpiler; a literal size mismatch
+        // is left to the generated runtime `validate_{name}` (length check).
+        Some(Type::Vec(VecType::Vector, _size, elem_type, _)) => {
+            let mut errors: Vec<TypRError> = Vec::new();
+            for el in elements {
+                let el_tc = typing(context, el);
+                errors.extend(el_tc.errors);
+                if !el_tc.value.is_subtype(&elem_type, context).0 {
+                    errors.push(TypRError::Type(TypeError::Param((*elem_type).clone(), el_tc.value)));
+                }
+            }
+            TypeContext::new(
+                Type::Alias(type_name.clone(), vec![], false, h.clone()),
+                expr.clone(),
+                context.clone(),
+            )
+            .with_errors(errors)
+        }
+        Some(_) => TypeContext::new(
+            Type::Alias(type_name.clone(), vec![], false, h.clone()),
+            expr.clone(),
+            context.clone(),
+        ),
+        None => TypeContext::new(builder::any_type(), expr.clone(), context.clone()),
+    }
+}
+
+#[inline(never)]
+fn typing_union_constructor(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::UnionConstructor {
+        union_name,
+        variant_name,
+        fields,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_union_constructor: called on a non-matching expression")
+    };
+    let union_target = context
+        .get_matching_alias_signature(&Var::from_name(union_name))
+        .map(|(target, _)| target);
+    let Some(union_target) = union_target else {
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
+            TypRError::Type(TypeError::AliasNotFound(Type::Alias(
+                union_name.clone(),
+                vec![],
+                false,
+                h.clone(),
+            ))),
+        ]);
+    };
+    let members = flatten_operator_union(&union_target);
+    let tag_member = members.iter().find_map(|m| match m {
+        Type::Tag(name, inner, _) if name == variant_name => Some((**inner).clone()),
+        _ => None,
+    });
+    let alias_member = members
+        .iter()
+        .any(|m| matches!(m, Type::Alias(name, ..) if name == variant_name));
+    if let Some(inner) = tag_member {
+        // Tag member (declared as `.Variant(...)` in the union): the
+        // generated R constructor is always `Variant <- function(x)
+        // { ... }` — one positional payload, never named fields —
+        // whether that payload is scalar or itself record-shaped.
+        // Only a genuinely empty payload with no fields at all is a
+        // legitimate use of this qualified syntax (a bare reference
+        // to a zero-arg tag, e.g. `Color.Red`); everything else must
+        // go through `.Variant(value)` instead.
+        if matches!(inner, Type::Empty(_)) && fields.is_empty() {
+            TypeContext::new(
+                Type::Alias(union_name.clone(), vec![], false, h.clone()),
+                expr.clone(),
+                context.clone(),
+            )
+        } else {
+            TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![TypRError::Type(
+                TypeError::TagFieldConstructorNotSupported(variant_name.clone(), union_name.clone(), h.clone()),
+            )])
+        }
+    } else if alias_member {
+        // Record-alias union member (e.g. `type Color <- .Red | Rgb;`
+        // with `type Rgb <- list{...}`): `Rgb` is itself a real
+        // top-level alias with a proper named-field constructor, so
+        // delegate to the exact same validation `Rgb:{...}` would get
+        // as a standalone constructor call.
+        constructor_call(context, expr, &[], variant_name, fields, &None, &[], h)
+    } else {
+        TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![TypRError::Type(
+            TypeError::UnknownUnionVariant(variant_name.clone(), union_name.clone(), h.clone()),
+        )])
+    }
+}
+
+#[inline(never)]
+fn typing_validating_cast(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::ValidatingCast {
+        expression,
+        type_name,
+        literal_type,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_validating_cast: called on a non-matching expression")
+    };
+    let expr_tc = typing(context, expression);
+    match literal_type {
+        // `expr as! [Any, int]` / `Vec[N, T]` / `Array[N, T]`: no
+        // declared alias exists, so the type is registered on the
+        // fly (like an anonymous array/record type appearing in a
+        // signature) so a `validate_<name>`/`as.<name>` cast gets
+        // emitted for the transpiler to call.
+        Some(t) => TypeContext::new(
+            t.clone(),
+            expr.clone(),
+            context.clone().push_types(std::slice::from_ref(t)),
+        )
+        .with_errors(expr_tc.errors),
+        None => {
+            let alias_type = Type::Alias(type_name.clone(), vec![], false, h.clone());
+            TypeContext::new(alias_type, expr.clone(), context.clone()).with_errors(expr_tc.errors)
+        }
+    }
+}
+
+#[inline(never)]
+fn typing_while_loop(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::WhileLoop {
+        condition,
+        body,
+        help_data: h,
+    } = expr
+    else {
+        unreachable!("typing_while_loop: called on a non-matching expression")
+    };
+    let cond_tc = typing(context, condition);
+    let mut errors = cond_tc.errors;
+    if !reduce_type(context, &cond_tc.value).is_boolean() {
+        errors.push(TypRError::Type(TypeError::WrongExpression(condition.get_help_data())));
+    }
+    let body_tc = typing(&context.clone().set_in_loop(true), body);
+    errors.extend(body_tc.errors);
+    TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
+}
+
+/// Literals and the other leaves whose type comes straight from the node, with
+/// no sub-expression to type. Grouped in one function so that `typing_impl`
+/// keeps none of their temporaries in its own frame.
+#[inline(never)]
+fn typing_leaf(context: &Context, expr: &Lang) -> TypeContext {
     match expr {
         Lang::Number { value: n, help_data: h } => (
             Type::Number(crate::components::r#type::tnumber::Tnum::Val(*n), h.clone()),
@@ -1227,1276 +2716,46 @@ fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
             .into(),
         Lang::Null(h) => (Type::Null(h.clone()), expr.clone(), context.clone()).into(),
         Lang::Empty(h) => (Type::Empty(h.clone()), expr.clone(), context.clone()).into(),
-        Lang::Break(h) => {
-            let mut errors = Vec::new();
-            if !context.is_in_loop() {
-                errors.push(TypRError::Type(TypeError::LoopControlOutsideLoop(
-                    "break".to_string(),
-                    h.clone(),
-                )));
-            }
-            TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
-        }
-        Lang::Next(h) => {
-            let mut errors = Vec::new();
-            if !context.is_in_loop() {
-                errors.push(TypRError::Type(TypeError::LoopControlOutsideLoop(
-                    "next".to_string(),
-                    h.clone(),
-                )));
-            }
-            TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
-        }
-        Lang::Loop { body, help_data: h, .. } => {
-            let tc = typing(&context.clone().set_in_loop(true), body);
-            TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(tc.errors)
-        }
-        Lang::Operator {
-            operator: Op::And(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        }
-        | Lang::Operator {
-            operator: Op::Or(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        } => {
-            let tc1 = typing(context, e1);
-            let tc2 = typing(context, e2);
-            let mut errors = tc1.errors;
-            errors.extend(tc2.errors);
-
-            // O2 (audit_type_checking.md): reduce before checking booleanness so
-            // an alias to `bool` (`type Flag <- bool;`) is accepted.
-            if reduce_type(context, &tc1.value).is_boolean() && reduce_type(context, &tc2.value).is_boolean() {
-                TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
-            } else {
-                errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
-                TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-            }
-        }
-        Lang::Operator {
-            operator: Op::Eq(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        }
-        | Lang::Operator {
-            operator: Op::LesserOrEqual(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        }
-        | Lang::Operator {
-            operator: Op::GreaterOrEqual(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        }
-        | Lang::Operator {
-            operator: Op::GreaterThan(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        }
-        | Lang::Operator {
-            operator: Op::LesserThan(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        } => {
-            let tc1 = typing(context, e1);
-            let tc2 = typing(context, e2);
-            let mut errors = tc1.errors;
-            errors.extend(tc2.errors);
-
-            // O1 (audit_type_checking.md): raw `Type` equality is too strict for
-            // a comparison operator — an alias compared to its own underlying
-            // type (`type Meters <- int; m == 5`) or an int compared to a num
-            // (`1 < 1.5`) are both legitimate comparisons, not type errors.
-            // Reduce both sides first, then accept exact (reduced) equality, a
-            // numeric int/num mix, or either side being a subtype of the other
-            // (covers e.g. a record alias vs. its structural literal).
-            let reduced1 = reduce_type(context, &tc1.value);
-            let reduced2 = reduce_type(context, &tc2.value);
-            // R compares element-wise: `v > 2` is a vector of booleans as long
-            // as `v`, and a vector may be compared to a scalar of its element
-            // type (refined_types_plan.md, phase 7 — `v[v > 2]`).
-            if let Some(shape) = vectorized_comparison(context, &reduced1, &reduced2) {
-                return TypeContext::new(shape, expr.clone(), context.clone()).with_errors(errors);
-            }
-            let both_numeric = matches!(reduced1, Type::Integer(_, _) | Type::Number(_, _))
-                && matches!(reduced2, Type::Integer(_, _) | Type::Number(_, _));
-            let comparable = reduced1 == reduced2
-                || both_numeric
-                || reduced1.is_subtype(&reduced2, context).0
-                || reduced2.is_subtype(&reduced1, context).0;
-
-            if comparable {
-                TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
-            } else {
-                errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
-                TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
-            }
-        }
-        Lang::Operator {
-            operator: Op::Dot(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        }
-        | Lang::Operator {
-            operator: Op::Pipe(_),
-            rhs: e1,
-            lhs: e2,
-            ..
-        } => dot_pipe_access(context, expr, e1, e2),
-        Lang::Operator {
-            operator: Op::Dollar(hd),
-            rhs: e1,
-            lhs: e2,
-            ..
-        } => dollar_access(context, expr, e1, e2, hd),
-        Lang::Operator {
-            operator: op,
-            rhs: e1,
-            lhs: e2,
-            help_data: h,
-        } => {
-            let var_exp = Var::from_name(&format!("`{}`", op))
-                .set_help_data(e1.get_help_data())
-                .to_language();
-            let fun_app = Lang::FunctionApp {
-                identifier: Box::new(var_exp),
-                arguments: vec![(**e1).clone(), (**e2).clone()],
-                help_data: h.clone(),
-            };
-            typing(context, &fun_app)
-        }
-        Lang::Function {
-            parameters: params,
-            return_type: ret_ty,
-            body,
-            help_data: h,
-        } => function(context, expr, params, ret_ty, body, h),
-        Lang::PartialApp {
-            function: target,
-            arguments,
-            help_data: h,
-        } => partial_application(context, expr, target, arguments, h),
-        Lang::Lines {
-            value: exprs,
-            help_data: _h,
-        } => {
-            if exprs.len() == 1 {
-                let res = exprs.clone().pop().unwrap();
-                let tc = typing(context, &res);
-                let (typ, langs, errors) = (tc.value, tc.lang, tc.errors);
-                TypeContext::new(
-                    typ.clone(),
-                    langs.clone(),
-                    tc.context
-                        .clone()
-                        .push_var_type(Var::from("_out"), typ.clone(), &tc.context),
-                )
-                .with_errors(errors)
-            } else if exprs.is_empty() {
-                TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone())
-            } else {
-                let context2 = context.clone();
-                let mut exprs2 = exprs.clone();
-                let exp = exprs2.pop().unwrap();
-                let mut all_errors = Vec::new();
-                // `exprs2` (not `exprs`): the last statement was already
-                // popped off into `exp` and is typed separately below via
-                // `final_tc` — folding over the un-popped `exprs` here used
-                // to type it a *second* time too, silently duplicating every
-                // error it raised (found via audit_type_checking.md Phase 6
-                // diagnostic-wording snapshots: `.Blue`-variant match errors
-                // came out twice for a two-statement program).
-                let in_return_position = context2.is_return_position();
-                let new_context = exprs2.iter().fold(context2.set_return_position(false), |ctx, expr| {
-                    let tc = typing(&ctx, expr);
-                    all_errors.extend(tc.errors);
-                    tc.context
-                });
-                let final_tc = typing(&new_context.set_return_position(in_return_position), &exp);
-                all_errors.extend(final_tc.errors);
-                TypeContext::new(final_tc.value, final_tc.lang, final_tc.context).with_errors(all_errors)
-            }
-        }
-        Lang::FunctionApp {
-            identifier: fn_var_name,
-            arguments: values,
-            help_data: h,
-        } => function_application(context, fn_var_name, values, h),
-        Lang::Tag {
-            name,
-            value: tag_expr,
-            help_data: h,
-        } => {
-            let tc = typing(context, tag_expr);
-            TypeContext::new(
-                Type::Tag(name.clone(), Box::new(tc.value.clone()), h.clone()),
-                expr.clone(),
-                tc.context,
-            )
-            .with_errors(tc.errors)
-        }
-        Lang::If {
-            condition: cond,
-            if_block: true_branch,
-            else_block: false_branch,
-            help_data: _h,
-        } => {
-            let cond_tc = typing(&context.clone().set_return_position(false), cond);
-            let mut errors = cond_tc.errors;
-
-            if reduce_type(context, &cond_tc.value).is_boolean() {
-                let true_tc = typing(&narrowing::narrow(context, cond, true), true_branch);
-                let false_tc = typing(&narrowing::narrow(context, cond, false), false_branch);
-                errors.extend(true_tc.errors);
-                errors.extend(false_tc.errors);
-
-                // C4 (audit_type_checking.md): raw `Type` equality collapsed
-                // an if/else union only when both branches were the exact
-                // same `Type` value — a record alias (`Point`) and its own
-                // structural literal (`list{x:int,y:int}`) are equal *after*
-                // reduction but not before, so they used to produce a
-                // spurious `Point | Record` instead of collapsing to one
-                // type. Reduce both sides first and also collapse when
-                // either is a subtype of the other (covers e.g. returning
-                // either a narrower record or its wider structural form).
-                let reduced_true = reduce_type(context, &true_tc.value);
-                let reduced_false = reduce_type(context, &false_tc.value);
-                let collapses = reduced_true == reduced_false
-                    || reduced_false.is_subtype(&reduced_true, context).0
-                    || reduced_true.is_subtype(&reduced_false, context).0;
-                let result_type = if false_tc.value.is_empty() || collapses {
-                    true_tc.value
-                } else {
-                    builder::union_type(&[true_tc.value, false_tc.value])
-                };
-                let context = context
-                    .clone()
-                    .absorb_obligations(&true_tc.context)
-                    .absorb_obligations(&false_tc.context);
-                TypeContext::new(result_type, expr.clone(), context).with_errors(errors)
-            } else {
-                errors.push(TypRError::Type(TypeError::WrongExpression(cond.get_help_data())));
-                TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-            }
-        }
-        Lang::Array {
-            value: exprs,
-            help_data: h,
-        } => typing_container(context, expr, exprs, h, "", "Empty", true, true),
-        Lang::Vector {
-            value: exprs,
-            help_data: h,
-        } => typing_vector(context, expr, exprs, h),
-        Lang::Sequence {
-            body: exprs,
-            help_data: h,
-        } => typing_container(context, expr, exprs, h, "Seq", "Empty", false, false),
-        Lang::List {
-            value: fields,
-            spreads,
-            help_data: h,
-        } => {
-            let type_contexts: Vec<_> = fields
-                .iter()
-                .map(|arg_val: &ArgumentValue| typing(context, &arg_val.get_value()))
-                .collect();
-            let mut errors: Vec<TypRError> = type_contexts.iter().flat_map(|tc| tc.errors.clone()).collect();
-            let field_types: Vec<ArgumentType> = fields
-                .iter()
-                .zip(type_contexts.iter())
-                .map(|(arg_val, tc)| (arg_val.get_argument(), tc.value.clone()).into())
-                .collect();
-
-            if spreads.is_empty() {
-                return TypeContext::new(
-                    Type::Record(field_types.into_iter().collect(), h.clone()),
-                    expr.clone(),
-                    context.clone(),
-                )
-                .with_errors(errors);
-            }
-
-            // A single bare spread with no override (`{ ...x }`) keeps x's
-            // exact type (alias included): see spread_operator2.md §4.1, and
-            // it lets the transpiler emit `x` directly (§6.3).
-            if spreads.len() == 1 && fields.is_empty() {
-                let tc = typing(context, &spreads[0]);
-                errors.extend(tc.errors);
-                return TypeContext::new(tc.value, expr.clone(), context.clone()).with_errors(errors);
-            }
-
-            // Several spreads merge sequentially (later wins on overlap, §4.3),
-            // then explicit fields are applied as the final override (§3.1/§4.2).
-            // A spread source whose type is a record-kinded generic (`%T`)
-            // can't be expanded field-by-field (its fields aren't known
-            // statically) but is guaranteed record-shaped by its kind
-            // constraint, so it's folded into the result as an `Intersection`
-            // component instead of being rejected as a type error.
-            let mut merged: Vec<ArgumentType> = Vec::new();
-            let mut unresolved: Vec<Type> = Vec::new();
-            // `list(...x, f = v)` with `x: A`, `A` a rigid bounded by a record
-            // (record_bound_generics RFC): the copy is still an `A` when every
-            // override stays inside the bound.
-            let mut rigid_spread: Option<(Type, Vec<ArgumentType>)> = None;
-            for spread_expr in spreads {
-                let tc = typing(context, spread_expr);
-                errors.extend(tc.errors);
-                if let Type::Generic(name, _) = &tc.value {
-                    if context.is_rigid_constrained(name) {
-                        if let Some(bound_fields) = facets::record_facet(context, &tc.value) {
-                            let bound_fields: Vec<ArgumentType> = bound_fields.into_iter().collect();
-                            merged = merge_record_fields_override(&merged, &bound_fields);
-                            rigid_spread = Some((tc.value.clone(), bound_fields));
-                            continue;
-                        }
-                    }
-                }
-                match tc.value.reduce(context) {
-                    Type::Record(spread_fields, _) => {
-                        merged = merge_record_fields_override(&merged, &spread_fields.into_iter().collect::<Vec<_>>());
-                    }
-                    kinded @ Type::KindedGen(Kind::Record, _, _) => {
-                        unresolved.push(kinded);
-                    }
-                    _ => {
-                        errors.push(TypRError::Type(TypeError::SpreadNonRecord(
-                            field_access::display_with_reduction(context, &tc.value),
-                            spread_expr.get_help_data(),
-                        )));
-                    }
-                }
-            }
-            merged = merge_record_fields_override(&merged, &field_types);
-
-            if let (Some((rigid, bound_fields)), 1, true) = (&rigid_spread, spreads.len(), unresolved.is_empty()) {
-                let stays_in_bound = field_types.iter().all(|ft| {
-                    bound_fields.iter().any(|bf| {
-                        bf.get_argument_str() == ft.get_argument_str()
-                            && ft.get_type().reduce_and_subtype(&bf.get_type(), context).0
-                    })
-                });
-                if stays_in_bound {
-                    return TypeContext::new(rigid.clone(), expr.clone(), context.clone()).with_errors(errors);
-                }
-            }
-
-            let result_type = if unresolved.is_empty() {
-                Type::Record(merged.into_iter().collect(), h.clone())
-            } else {
-                let mut parts = unresolved.into_iter();
-                let mut combined = parts.next().expect("checked non-empty above");
-                for t in parts {
-                    combined = Type::Operator(TypeOperator::Intersection, Box::new(combined), Box::new(t), h.clone());
-                }
-                if !merged.is_empty() {
-                    combined = Type::Operator(
-                        TypeOperator::Intersection,
-                        Box::new(combined),
-                        Box::new(Type::Record(merged.into_iter().collect(), h.clone())),
-                        h.clone(),
-                    );
-                }
-                combined
-            };
-
-            TypeContext::new(result_type, expr.clone(), context.clone()).with_errors(errors)
-        }
-        Lang::DataFrame {
-            value: fields,
-            help_data: h,
-        } => {
-            let type_contexts: Vec<_> = fields
-                .iter()
-                .map(|arg_val: &ArgumentValue| typing(context, &arg_val.get_value()))
-                .collect();
-            let mut errors: Vec<TypRError> = type_contexts.iter().flat_map(|tc| tc.errors.clone()).collect();
-            // A column is stored by its element type, as `df[N]{a: int}`
-            // writes it: the row count lives once, in the dataframe's index.
-            // Storing the column's `[N, int]` made a constructed dataframe
-            // unassignable to its own annotation (case 0089).
-            let field_types = fields
-                .iter()
-                .zip(type_contexts.iter())
-                .map(|(arg_val, tc)| (arg_val.get_argument(), field_access::column_element_type(&tc.value)).into())
-                .collect();
-
-            // D1 (audit_type_checking.md): every column must be vector-shaped,
-            // and columns with a statically known length must all agree.
-            let mut known_length: Option<(String, i32)> = None;
-            let mut index = builder::any_type();
-            for (arg_val, tc) in fields.iter().zip(type_contexts.iter()) {
-                let name = arg_val.get_argument();
-                match &tc.value {
-                    col @ Type::Vec(..) => {
-                        let idx = col.vec_length().unwrap_or_else(builder::any_type);
-                        if fields.first().map(|f| f.get_argument()) == Some(name.clone()) {
-                            index = idx.clone();
-                        }
-                        if let Type::Integer(Tint::Val(len), _) = &idx {
-                            match &known_length {
-                                None => known_length = Some((name.clone(), *len)),
-                                Some((first_name, first_len)) if first_len != len => {
-                                    errors.push(TypRError::Type(TypeError::DataFrameColumnLengthMismatch(
-                                        first_name.clone(),
-                                        *first_len,
-                                        name.clone(),
-                                        *len,
-                                        h.clone(),
-                                    )));
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    other => {
-                        errors.push(TypRError::Type(TypeError::DataFrameColumnNotVector(
-                            name,
-                            other.clone(),
-                            h.clone(),
-                        )));
-                    }
-                }
-            }
-
-            TypeContext::new(
-                Type::vec(
-                    VecType::DataFrame,
-                    index,
-                    Type::Record(field_types, h.clone()),
-                    h.clone(),
-                ),
-                expr.clone(),
-                context.clone(),
-            )
-            .with_errors(errors)
-        }
-        Lang::Match {
-            target: match_exp,
-            branches,
-            ..
-        } => match_expression(context, expr, match_exp, branches),
-        Lang::ArrayIndexing {
-            identifier: arr_exp,
-            indexing: index,
-            help_data: h,
-        } => {
-            let tc = typing(context, arr_exp);
-            let mut errors = tc.errors;
-            // `[T] & length(> 0)` is indexed like `[T]`: a refinement only
-            // constrains the value, it does not change its shape.
-            let typ1 = match reduce_type(context, &tc.value) {
-                refined @ Type::Refined(..) => refined.unrefined().clone(),
-                // Same for a folded `length(> 0)`: a property, not a shape.
-                ranged @ Type::Vec(_, _, _, _) if matches!(&ranged, Type::Vec(_, l, _, _) if l.as_proper_range().is_some()) => {
-                    ranged.without_length_range()
-                }
-                _ => tc.value,
-            };
-
-            // Scalar indexing on a Tuple: list(a, b, c)[2] → element type at position 2
-            if let Type::Tuple(types, _) = &typ1 {
-                let scalar_idx = index.get_members_if_array().and_then(|members| {
-                    if members.len() == 1 {
-                        if let Lang::Integer { value: i, .. } = &members[0] {
-                            Some(*i)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                });
-                if let Some(i) = scalar_idx {
-                    let i = i as usize;
-                    return if i >= 1 && i <= types.len() {
-                        TypeContext::new(types[i - 1].clone(), expr.clone(), context.clone()).with_errors(errors)
-                    } else {
-                        errors.push(TypRError::Type(TypeError::WrongIndexing(
-                            typ1.clone(),
-                            builder::integer_type(i as i32),
-                        )));
-                        TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-                    };
-                }
-            }
-
-            // v[-n] means "count from the end": v[-1] = last, v[-2] = second-to-last, etc.
-            let negative_idx = index.get_members_if_array().and_then(|members| {
-                if members.len() == 1 {
-                    if let Lang::Integer { value: i, .. } = &members[0] {
-                        if *i < 0 {
-                            Some(*i)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            });
-            if negative_idx.is_some() {
-                let element_type = match &typ1 {
-                    Type::Vec(_, _, t2, _) => *t2.clone(),
-                    _ => builder::any_type(),
-                };
-                return TypeContext::new(element_type, expr.clone(), context.clone()).with_errors(errors);
-            }
-
-            // `v[1:3]` / `v[mask]` on a one-dimensional vector selects a
-            // sub-vector, not an element (refined_types_plan.md, phase 7). The
-            // result keeps the element type; its length is known only when the
-            // index is a literal range (`a:b`) — `mask` selections give `[int]`.
-            if let (Type::Vec(_, _, elem, _), Some([member])) = (&typ1, index.get_members_if_array().as_deref()) {
-                let dynamic = !matches!(member, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. });
-                if dynamic && !matches!(**elem, Type::Vec(..)) {
-                    let idx_tc = typing(context, member);
-                    let idx_type = reduce_type(context, &idx_tc.value);
-                    if let (Type::Vec(_, _, ie, _), Some(n)) = (&idx_type, idx_type.vec_length()) {
-                        let len = match reduce_type(context, ie) {
-                            Type::Integer(..) => {
-                                Some(literal_range_len(member).map_or_else(|| n.clone(), builder::integer_type))
-                            }
-                            Type::Boolean(..) => Some(builder::any_type()),
-                            _ => None,
-                        };
-                        if let Some(len) = len {
-                            let len = if matches!(len, Type::Integer(Tint::Val(_), _) | Type::Any(_)) {
-                                len
-                            } else {
-                                builder::any_type()
-                            };
-                            errors.extend(idx_tc.errors);
-                            let typ2 = typ1.with_vec_length(len);
-                            return TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors);
-                        }
-                    }
-                }
-            }
-
-            let args_target = typ1.clone().linearize();
-
-            match index.get_members_if_array() {
-                Some(members) => {
-                    // I2 (audit_type_checking.md): `Lang::len()` only knows
-                    // Integer/Array/Vector shapes and panics on anything else
-                    // — a dynamic index (`v[i]`, `v[f(x)]`, …) used to crash
-                    // the whole compiler here instead of being type-checked.
-                    // Type-check non-literal members and require `int`; the
-                    // size-probe machinery below only needs *some*
-                    // `Type::Integer`, so a dynamic index degrades to
-                    // `Tint::Unknown` (skipping the static bounds check for
-                    // that dimension, since its value isn't known at
-                    // compile time) rather than a concrete `Val`.
-                    let args_index: Vec<_> = members
-                        .iter()
-                        .map(|x| match x {
-                            Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. } => {
-                                builder::integer_type(x.len()).set_help_data(x.clone().into())
-                            }
-                            _ => {
-                                let idx_tc = typing(context, x);
-                                errors.extend(idx_tc.errors);
-                                if !matches!(reduce_type(context, &idx_tc.value), Type::Integer(_, _)) {
-                                    errors.push(TypRError::Type(TypeError::WrongIndexing(
-                                        typ1.clone(),
-                                        idx_tc.value.clone(),
-                                    )));
-                                }
-                                builder::integer_type_default().set_help_data(x.clone().into())
-                            }
-                        })
-                        .collect();
-                    let is_indexable = args_target
-                        .iter()
-                        .zip(args_index.iter())
-                        .all(|(target, idx)| idx <= target);
-                    // I3 (audit_type_checking.md): `Type::to_array2(args_index)`
-                    // rebuilt the result type from the *index* values (always
-                    // ending in a hardcoded `int`), never from `typ1`'s real
-                    // element type. `args_target` is `[dim1, .., dimN, base]`
-                    // (via `linearize`); once the index covers every real
-                    // dimension, the result is that real `base`, not a shape
-                    // derived from how the index was written. A partial index
-                    // (fewer members than dimensions) still yields a sub-array
-                    // over the untouched trailing dimensions.
-                    let typ2 = if args_index.len() >= args_target.len().saturating_sub(1) {
-                        args_target.last().cloned().unwrap_or_else(builder::any_type)
-                    } else {
-                        Type::from_linear(args_target[args_index.len()..].to_vec())
-                    }
-                    .set_help_data((**arr_exp).clone().into());
-
-                    if is_indexable {
-                        TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
-                    } else {
-                        errors.push(TypRError::Type(TypeError::WrongIndexing(typ1, typ2.clone())));
-                        TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
-                    }
-                }
-                None => {
-                    errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
-                    TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-                }
-            }
-        }
-        Lang::Variable { .. } => {
-            let old_var = Var::try_from(expr.clone()).unwrap();
-            let var = context.get_true_variable(&old_var);
-            let tc: TypeContext = context
-                .get_type_from_existing_variable(var)
-                .with_lang(expr, context)
-                .into();
-            if context.get_type_from_variable(&old_var).is_err() {
-                // Resolvable to a member of a module in scope that was never
-                // `use`d: point the error at the fix instead of letting it
-                // surface later as a confusing downstream type mismatch (see
-                // AliasNotImported for the same idea applied to type aliases).
-                if let Some((module_name, is_public)) = context.find_variable_source_module(&old_var.get_name()) {
-                    return tc.with_errors(vec![TypRError::Type(TypeError::VariableNotImported(
-                        old_var.get_name(),
-                        module_name,
-                        is_public,
-                        old_var.get_help_data(),
-                    ))]);
-                }
-                // Genuinely undefined (S1/audit_type_checking.md): no
-                // declaration anywhere in scope, and not an unimported module
-                // member either. `get_type_from_variable` already accounts
-                // for the preloaded untyped-R/JS-builtin placeholders (they
-                // sit in `variables` too), so this only fires for names that
-                // were never registered at all.
-                return tc.with_errors(vec![TypRError::Type(TypeError::UndefinedVariable(expr.clone()))]);
-            }
-            match validate_forced_dispatch(context, &old_var) {
-                Some(err) => tc.with_errors(vec![err]),
-                None => tc,
-            }
-        }
-        Lang::Scope { body: expr, .. } if expr.len() == 1 => typing(context, &expr[0]),
-        Lang::Scope {
-            body: expr,
-            help_data: h,
-        } => typing(
-            context,
-            &Lang::Lines {
-                value: expr.to_vec(),
-                help_data: h.clone(),
-            },
-        ),
-        Lang::Tuple {
-            value: elements,
-            help_data: h,
-        } => {
-            let tcs: Vec<_> = elements.iter().map(|x| typing(context, x)).collect();
-            let errors: Vec<TypRError> = tcs.iter().flat_map(|tc| tc.errors.clone()).collect();
-            let types: Vec<_> = tcs.iter().map(|tc| tc.value.clone()).collect();
-            TypeContext::new(Type::Tuple(types, h.clone()), expr.clone(), context.clone()).with_errors(errors)
-        }
-        Lang::VecBlock { help_data: h, .. } => TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()),
-        Lang::RBlock { help_data: h, .. } => TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()),
-        Lang::RFunction {
-            parameters,
-            help_data: h,
-            ..
-        } => {
-            // RFC 0028: an untyped R function is callable, checked on arity
-            // only. `parameters.len()` is the literal count of parsed bare
-            // names — `Lang::RFunction` has no default values and no `...`
-            // today, so there is nothing else to special-case here.
-            let params: Vec<ArgumentType> = parameters
-                .iter()
-                .enumerate()
-                .map(|(i, _)| ArgumentType::new(&format!("_{}", i), &builder::any_type()))
-                .collect();
-            let func_type = Type::Function(params, Box::new(builder::any_type()), h.clone());
-            TypeContext::new(func_type, expr.clone(), context.clone())
-        }
-        Lang::ExternBlock {
-            parameters: params,
-            return_type: ret_ty,
-            help_data: h,
-            ..
-        } => {
-            let func_type = Type::Function(params.clone(), Box::new(ret_ty.clone()), h.clone());
-            TypeContext::new(func_type, expr.clone(), context.clone())
-        }
-        Lang::ForLoop {
-            identifier: var,
-            expression: iter,
-            body,
-            help_data: h,
-        } => {
-            let iter_tc = typing(context, iter);
-            let mut errors = iter_tc.errors;
-
-            // A type is *iterable* if it can be materialised into an array `[T]`.
-            // Three cases:
-            //   - concrete array (`τ.to_array()` succeeds): iterate natively, the
-            //     iterable expression is emitted as-is (`as_vec` elision).
-            //   - any other type: it is iterable iff `as_vec(it)` type-checks to an
-            //     array `[T]`. The loop is then desugared to `for (x in as_vec(it))`.
-            //   - Record (named or anonymous): iterate natively; element type is the
-            //     union of all field types. R's list is natively iterable, no conversion.
-            let resolved = match iter_tc.value.to_array() {
-                Some(arr) => Some((arr.base_type, (**iter).clone())),
-                None => {
-                    let as_vec_call = Lang::FunctionApp {
-                        identifier: Box::new(Var::from_name("as_vec").set_help_data(h.clone()).to_language()),
-                        arguments: vec![iter_tc.lang.clone()],
-                        help_data: h.clone(),
-                    };
-                    typing(context, &as_vec_call)
-                        .value
-                        .to_array()
-                        .map(|arr| (arr.base_type, as_vec_call))
-                        .or_else(|| {
-                            let record_fields = match &iter_tc.value {
-                                Type::Record(fields, _) => Some(fields.clone()),
-                                Type::Alias(name, _, _, _) => {
-                                    context.aliases().find(|(var, _)| &var.name == name).and_then(|(_, t)| {
-                                        if let Type::Record(fields, _) = t {
-                                            Some(fields.clone())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                }
-                                _ => None,
-                            };
-                            record_fields.map(|fields| {
-                                let types: Vec<Type> = fields.iter().map(|f| f.get_type()).collect();
-                                let element_type = builder::union_type(&types);
-                                (element_type, iter_tc.lang.clone())
-                            })
-                        })
-                }
-            };
-
-            match resolved {
-                Some((base_type, iter_expr)) => {
-                    // The iterable implements `Iterable<T>`: bind `x : T` in the
-                    // block scope (T = element type) and type-check the body.
-                    let body_context = context
-                        .clone()
-                        .push_var_type(var.clone().set_type(base_type.clone()), base_type.clone(), context)
-                        .set_in_loop(true);
-                    let body_tc = typing(&body_context, body);
-                    errors.extend(body_tc.errors);
-                    let new_for = Lang::ForLoop {
-                        identifier: var.clone(),
-                        expression: Box::new(iter_expr),
-                        body: body.clone(),
-                        help_data: h.clone(),
-                    };
-                    TypeContext::new(Type::Empty(h.clone()), new_for, context.clone()).with_errors(errors)
-                }
-                None => {
-                    // `it` is not of a type implementing `Iterable<T>`: typing error,
-                    // no coercion.
-                    errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
-                    TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
-                }
-            }
-        }
-        Lang::Not {
-            value: not_exp,
-            help_data: h,
-        } => {
-            let tc = typing(context, not_exp);
-            let mut errors = tc.errors;
-
-            match reduce_type(context, &tc.value) {
-                Type::Boolean(_, _) => TypeContext::new(
-                    Type::Boolean(crate::components::r#type::tbool::Tbool::Unknown, h.clone()),
-                    expr.clone(),
-                    context.clone(),
-                )
-                .with_errors(errors),
-                _ => {
-                    errors.push(TypRError::Type(TypeError::WrongExpression(not_exp.get_help_data())));
-                    TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-                }
-            }
-        }
-        Lang::JSBlock(body, _, h) => {
-            let js_context = Context::default().set_target_language(Target::JS);
-            let _ = typing(&js_context, body).context;
-            //TODO add js subcontext
-            let (new_context, id) = (context.clone(), 0); //.add_js_subcontext(js_context);
-            let new_expr = Lang::JSBlock(body.clone(), id, h.clone());
-            builder::character_type_default()
-                .with_lang(&new_expr, &new_context)
-                .into()
-        }
-        Lang::Let { .. } => eval(context, expr),
-        Lang::Assign { .. } => eval(context, expr),
-        // No `.with_lang(expr)` here (unlike the other `eval()`-delegating arms below):
-        // named type embedding (`embed field: Type`) rewrites the returned `lang` into a
-        // `Lang::Lines` that also carries the auto-generated forwarding functions, and
-        // that rewritten value must survive into transpilation. See `embedding.rs`.
-        Lang::Alias { .. } => eval(context, expr),
-        Lang::Library { .. } => eval(context, expr).with_lang(expr),
-        Lang::TestBlock { .. } => eval(context, expr).with_lang(expr),
-        Lang::Signature { .. } => eval(context, expr).with_lang(expr),
-        // Availability bookkeeping only; read by `processes::availability`.
-        Lang::Attribute { .. } => eval(context, expr).with_lang(expr),
-        Lang::TypeConstructor { .. } => eval(context, expr).with_lang(expr),
-        Lang::Return { value: exp, .. } => {
-            let tc = typing(&context.clone().set_return_position(true), exp);
-            // C1 (audit_type_checking.md): an early `return` used to be typed
-            // but never unified with the enclosing function's declared return
-            // type — only the trailing expression was checked in `function()`.
-            // `expected_return_type` is only `Some` while typing a function
-            // body (set in `function()`), so a `return` used outside of one
-            // (parse-error territory already, but defensive) is left alone.
-            let mut errors = tc.errors;
-            if let Some(expected) = context.get_expected_return_type() {
-                let written = match &expected {
-                    Type::Generic(name, _) => context
-                        .get_interface_constraint(name)
-                        .cloned()
-                        .unwrap_or(expected.clone()),
-                    other => other.clone(),
-                };
-                if let Some(error) = check_return(exp, &tc.value, &expected, &written, context) {
-                    errors.push(error);
-                }
-            }
-            TypeContext::new(tc.value, tc.lang, tc.context).with_errors(errors)
-        }
-        Lang::Module { .. } => eval(context, expr).with_lang(expr),
-        Lang::Lambda {
-            parameters: params,
-            body,
-            help_data: h,
-        } => {
-            let fresh_param_types: Vec<Type> = params
-                .iter()
-                .enumerate()
-                .map(|(i, _)| Type::Generic(format!("T{}", i), HelpData::default()))
-                .collect();
-            let sub_context = params.iter().zip(fresh_param_types.iter()).fold(
-                context.clone(),
-                |ctx: Context, (param, typ): (&Lang, &Type)| match Var::from_language(param.clone()) {
-                    Some(var) => ctx.clone().push_var_type(var, typ.clone(), &ctx),
-                    None => ctx,
-                },
-            );
-            // `Self:{ ... }` (generic_constructor.md §4.1): bind `Self` to
-            // the lambda's first parameter type for the duration of typing
-            // its body.
-            let sub_context = match fresh_param_types.first() {
-                Some(first_type) => sub_context.set_self_type(Some(first_type.clone())),
-                None => sub_context,
-            };
-            let body_tc = typing(&sub_context, body);
-            let fresh_arg_types: Vec<ArgumentType> = fresh_param_types
-                .iter()
-                .enumerate()
-                .map(|(i, typ)| {
-                    let arg_name = crate::components::r#type::generate_arg(i);
-                    ArgumentType::new(&arg_name, typ)
-                })
-                .collect();
-            let func_type = Type::Function(fresh_arg_types, Box::new(body_tc.value.clone()), h.clone());
-            // Don't propagate errors from the initial lambda typing:
-            // the body will be re-typed after specialization in apply_from_variable
-            // with concrete types substituted for the fresh type variables.
-            TypeContext::new(func_type, expr.clone(), context.clone())
-        }
+        Lang::NA(h) => (Type::NA(h.clone()), expr.clone(), context.clone()).into(),
         Lang::Dots(h) => Type::Any(h.clone()).with_lang(expr, context).into(),
-        Lang::UseModule {
-            module_path,
-            selector,
-            help_data,
-        } => {
-            use crate::components::language::use_lang::UseSelector;
-            let mut errors = Vec::new();
-            let mut new_context = context.clone();
-
-            if module_path.is_empty() {
-                return TypeContext::new(builder::empty_type(), expr.clone(), context.clone());
-            }
-
-            // Cycle detection: prevent importing from a module whose body is
-            // currently being type-checked (i.e. is on the call stack).
-            let root_module_name = &module_path[0];
-            if context.is_module_in_progress(root_module_name) {
-                errors.push(TypRError::Type(TypeError::CircularModuleDependency {
-                    module_name: root_module_name.clone(),
-                    help_data: help_data.clone(),
-                }));
-                return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
-            }
-
-            // Resolve first segment of path in context.
-            // Check the processed-module cache first for a fast path.
-            let module_var = Var::from_name(&module_path[0]);
-            let root_type = if let Some(cached) = context.get_processed_module(root_module_name) {
-                cached.clone()
-            } else {
-                match context.get_type_from_variable(&module_var) {
-                    Ok(t) => t,
-                    Err(_) => {
-                        errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
-                            name: module_path[0].clone(),
-                            is_opaque: false,
-                            related_type: builder::any_type(),
-                            help_data: help_data.clone(),
-                        })));
-                        return TypeContext::new(builder::empty_type(), expr.clone(), context.clone())
-                            .with_errors(errors);
-                    }
-                }
-            };
-            // Navigate nested path segments
-            let mut current_type = root_type;
-            for segment in module_path.iter().skip(1) {
-                match current_type.clone().to_module_type() {
-                    Ok(mt) => match mt.get_type_from_name(segment) {
-                        Ok(t) => current_type = t,
-                        Err(_) => {
-                            errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
-                                name: segment.clone(),
-                                is_opaque: false,
-                                related_type: builder::any_type(),
-                                help_data: help_data.clone(),
-                            })));
-                            return TypeContext::new(builder::empty_type(), expr.clone(), context.clone())
-                                .with_errors(errors);
-                        }
-                    },
-                    Err(_) => {
-                        errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
-                            name: segment.clone(),
-                            is_opaque: false,
-                            related_type: builder::any_type(),
-                            help_data: help_data.clone(),
-                        })));
-                        return TypeContext::new(builder::empty_type(), expr.clone(), context.clone())
-                            .with_errors(errors);
-                    }
-                }
-            }
-
-            let mod_type = match current_type.to_module_type() {
-                Ok(mt) => mt,
-                Err(_) => {
-                    errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
-                        name: module_path.last().cloned().unwrap_or_default(),
-                        is_opaque: false,
-                        related_type: builder::any_type(),
-                        help_data: help_data.clone(),
-                    })));
-                    return TypeContext::new(builder::empty_type(), expr.clone(), context.clone()).with_errors(errors);
-                }
-            };
-
-            // Track names imported in this directive to detect intra-directive conflicts
-            let mut imported_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-            match selector {
-                UseSelector::Wildcard => {
-                    for member in mod_type.get_public_members() {
-                        let local_name = member.get_argument_str();
-                        let member_type = member.get_type();
-                        // Conflict with local declaration. Untyped stdlib placeholders
-                        // (e.g. R's base `Position`/`Reduce`/...) are preloaded as
-                        // `(Any, UnknownFunction)` in every context so calling them never
-                        // errors as undefined; they must not count as a real conflict when
-                        // a user type/function happens to share that name. Same-named
-                        // function overloads dispatching on different first-parameter
-                        // types are also not a real conflict (see `has_real_conflict`).
-                        if has_real_conflict(context, &local_name, &member_type) {
-                            errors.push(TypRError::Type(TypeError::ImmutableVariable(
-                                Var::from_name(&local_name),
-                                Var::from_name(&local_name),
-                            )));
-                        } else {
-                            new_context = new_context.clone().push_var_type(
-                                Var::from_name(&local_name),
-                                member_type.clone(),
-                                &new_context,
-                            );
-                            // Record types imported from a module must also be registered as
-                            // aliases so that ConstructorCall (TypeName:{...}) can find them.
-                            if !matches!(member_type, Type::Function(..)) {
-                                let (alias_var, alias_type) = resolve_imported_alias(
-                                    context,
-                                    module_path,
-                                    &local_name,
-                                    &local_name,
-                                    &member_type,
-                                );
-                                new_context = new_context.clone().push_var_type(alias_var, alias_type, &new_context);
-                            }
-                        }
-                    }
-                }
-                UseSelector::Items(items) => {
-                    use crate::components::language::use_lang::UseItem;
-                    for item in items {
-                        let local_name = item.alias.as_ref().unwrap_or(&item.name).clone();
-
-                        let member_type = match mod_type.get_type_from_name(&item.name) {
-                            Ok(member_type) => member_type,
-                            Err(_) => {
-                                if mod_type.has_private_member(&item.name) {
-                                    errors.push(TypRError::Type(TypeError::PrivateImport(
-                                        item.name.clone(),
-                                        module_path.join("::"),
-                                        help_data.clone(),
-                                    )));
-                                } else {
-                                    errors.push(TypRError::Type(TypeError::UndefinedVariable(Lang::Variable {
-                                        name: item.name.clone(),
-                                        is_opaque: false,
-                                        related_type: builder::any_type(),
-                                        help_data: help_data.clone(),
-                                    })));
-                                }
-                                continue;
-                            }
-                        };
-
-                        // Conflict with another import in this directive
-                        if imported_names.contains(&local_name) {
-                            errors.push(TypRError::Type(TypeError::ImmutableVariable(
-                                Var::from_name(&local_name),
-                                Var::from_name(&local_name),
-                            )));
-                            continue;
-                        }
-
-                        // Conflict with existing local (see Wildcard branch above for why
-                        // stdlib placeholders / overloadable functions are excluded from
-                        // this check).
-                        if has_real_conflict(context, &local_name, &member_type) {
-                            errors.push(TypRError::Type(TypeError::ImmutableVariable(
-                                Var::from_name(&local_name),
-                                Var::from_name(&local_name),
-                            )));
-                            continue;
-                        }
-
-                        imported_names.insert(local_name.clone());
-                        new_context = new_context.clone().push_var_type(
-                            Var::from_name(&local_name),
-                            member_type.clone(),
-                            &new_context,
-                        );
-                        // Record types imported from a module must also be registered
-                        // as aliases so that ConstructorCall (TypeName:{...}) can find them.
-                        if !matches!(member_type, Type::Function(..)) {
-                            let (alias_var, alias_type) =
-                                resolve_imported_alias(context, module_path, &item.name, &local_name, &member_type);
-                            new_context = new_context.clone().push_var_type(alias_var, alias_type, &new_context);
-                        }
-                    }
-                }
-            }
-
-            TypeContext::new(builder::empty_type(), expr.clone(), new_context).with_errors(errors)
+        Lang::VecBlock { help_data: h, .. } | Lang::RBlock { help_data: h, .. } => {
+            TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone())
         }
-        Lang::ConstructorCall {
-            type_name,
-            fields,
-            spreads,
-            help_data: h,
-            ..
-        } if type_name == "Self" => typing_self_constructor(context, expr, fields, spreads, h),
-        Lang::ConstructorCall {
-            module_path,
-            type_name,
-            fields,
-            spread,
-            spreads,
-            help_data: h,
-        } => constructor_call(context, expr, module_path, type_name, fields, spread, spreads, h),
-        Lang::ArrayConstructorCall {
-            type_name,
-            elements,
-            help_data: h,
-        } => {
-            let resolved_alias = context.get_type_from_aliases(&Var::from_name(type_name));
-            match resolved_alias.as_ref().map(|t| t.reduce(context)) {
-                // Vector alias (`type V <- Vec[#N, T]`): every element must be a
-                // subtype of `T`. Unlike the multi-dimensional `Array[N, T]` case
-                // below, this carries no shape, so it is checked element-wise here
-                // rather than deferred to the transpiler; a literal size mismatch
-                // is left to the generated runtime `validate_{name}` (length check).
-                Some(Type::Vec(VecType::Vector, _size, elem_type, _)) => {
-                    let mut errors: Vec<TypRError> = Vec::new();
-                    for el in elements {
-                        let el_tc = typing(context, el);
-                        errors.extend(el_tc.errors);
-                        if !el_tc.value.is_subtype(&elem_type, context).0 {
-                            errors.push(TypRError::Type(TypeError::Param((*elem_type).clone(), el_tc.value)));
-                        }
-                    }
-                    TypeContext::new(
-                        Type::Alias(type_name.clone(), vec![], false, h.clone()),
-                        expr.clone(),
-                        context.clone(),
-                    )
-                    .with_errors(errors)
-                }
-                Some(_) => TypeContext::new(
-                    Type::Alias(type_name.clone(), vec![], false, h.clone()),
-                    expr.clone(),
-                    context.clone(),
-                ),
-                None => TypeContext::new(builder::any_type(), expr.clone(), context.clone()),
-            }
-        }
-        Lang::UnionConstructor {
-            union_name,
-            variant_name,
-            fields,
-            help_data: h,
-        } => {
-            let union_target = context
-                .get_matching_alias_signature(&Var::from_name(union_name))
-                .map(|(target, _)| target);
-            let Some(union_target) = union_target else {
-                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
-                    TypRError::Type(TypeError::AliasNotFound(Type::Alias(
-                        union_name.clone(),
-                        vec![],
-                        false,
-                        h.clone(),
-                    ))),
-                ]);
-            };
-            let members = flatten_operator_union(&union_target);
-            let tag_member = members.iter().find_map(|m| match m {
-                Type::Tag(name, inner, _) if name == variant_name => Some((**inner).clone()),
-                _ => None,
-            });
-            let alias_member = members
-                .iter()
-                .any(|m| matches!(m, Type::Alias(name, ..) if name == variant_name));
-            if let Some(inner) = tag_member {
-                // Tag member (declared as `.Variant(...)` in the union): the
-                // generated R constructor is always `Variant <- function(x)
-                // { ... }` — one positional payload, never named fields —
-                // whether that payload is scalar or itself record-shaped.
-                // Only a genuinely empty payload with no fields at all is a
-                // legitimate use of this qualified syntax (a bare reference
-                // to a zero-arg tag, e.g. `Color.Red`); everything else must
-                // go through `.Variant(value)` instead.
-                if matches!(inner, Type::Empty(_)) && fields.is_empty() {
-                    TypeContext::new(
-                        Type::Alias(union_name.clone(), vec![], false, h.clone()),
-                        expr.clone(),
-                        context.clone(),
-                    )
-                } else {
-                    TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
-                        TypRError::Type(TypeError::TagFieldConstructorNotSupported(
-                            variant_name.clone(),
-                            union_name.clone(),
-                            h.clone(),
-                        )),
-                    ])
-                }
-            } else if alias_member {
-                // Record-alias union member (e.g. `type Color <- .Red | Rgb;`
-                // with `type Rgb <- list{...}`): `Rgb` is itself a real
-                // top-level alias with a proper named-field constructor, so
-                // delegate to the exact same validation `Rgb:{...}` would get
-                // as a standalone constructor call.
-                constructor_call(context, expr, &[], variant_name, fields, &None, &[], h)
-            } else {
-                TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![TypRError::Type(
-                    TypeError::UnknownUnionVariant(variant_name.clone(), union_name.clone(), h.clone()),
-                )])
-            }
-        }
-        Lang::ValidatingCast {
-            expression,
-            type_name,
-            literal_type,
-            help_data: h,
-        } => {
-            let expr_tc = typing(context, expression);
-            match literal_type {
-                // `expr as! [Any, int]` / `Vec[N, T]` / `Array[N, T]`: no
-                // declared alias exists, so the type is registered on the
-                // fly (like an anonymous array/record type appearing in a
-                // signature) so a `validate_<name>`/`as.<name>` cast gets
-                // emitted for the transpiler to call.
-                Some(t) => TypeContext::new(
-                    t.clone(),
-                    expr.clone(),
-                    context.clone().push_types(std::slice::from_ref(t)),
-                )
-                .with_errors(expr_tc.errors),
-                None => {
-                    let alias_type = Type::Alias(type_name.clone(), vec![], false, h.clone());
-                    TypeContext::new(alias_type, expr.clone(), context.clone()).with_errors(expr_tc.errors)
-                }
-            }
-        }
-        Lang::ImportFrom { .. } => eval(context, expr),
         Lang::Comment { help_data: h, .. }
         | Lang::ModuleImport { help_data: h, .. }
         | Lang::Import { help_data: h, .. }
         | Lang::Test { help_data: h, .. }
         | Lang::Use { help_data: h, .. } => TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()),
-        Lang::GenFunc { help_data: h, .. } => {
-            TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone())
-        }
-        Lang::KeyValue { value, .. } => typing(context, value),
-        Lang::NA(h) => (Type::NA(h.clone()), expr.clone(), context.clone()).into(),
-        Lang::WhileLoop {
-            condition,
-            body,
-            help_data: h,
-        } => {
-            let cond_tc = typing(context, condition);
-            let mut errors = cond_tc.errors;
-            if !reduce_type(context, &cond_tc.value).is_boolean() {
-                errors.push(TypRError::Type(TypeError::WrongExpression(condition.get_help_data())));
-            }
-            let body_tc = typing(&context.clone().set_in_loop(true), body);
-            errors.extend(body_tc.errors);
-            TypeContext::new(Type::Empty(h.clone()), expr.clone(), context.clone()).with_errors(errors)
-        }
-        // The following variants are never a live input to typing(): each is
-        // synthesized *after* typing already ran, as an AST-rewrite artifact,
-        // rather than something the parser or a user program hands to
-        // typing() directly. Kept as explicit no-op arms (instead of folding
-        // into a wildcard) so adding a genuinely new `Lang` variant elsewhere
-        // forces a compile error here instead of silently typing as `Any`
-        // (see audit_type_checking.md S2).
-        //   - `VecFunctionApp`: built by `build_function_lang` from an
-        //     already-typed `FunctionApp` call, purely to mark vectorized
-        //     codegen for the transpiler.
-        //   - `Exp`: a raw, pre-rendered R-code string leaf produced by
-        //     `lang_substitution`/`function_application2`; nothing left to type.
-        //   - `TypePattern`: a `match` pattern (`x as int`); typed via
-        //     `build_match_branch_context` in match_expression.rs, never
-        //     through this general dispatcher.
-        //   - `Union`: a vestigial tuple variant with no parser construction
-        //     site (superseded by `Type::Operator(Union, ...)` /
-        //     `UnionConstructor`); dead code kept only for exhaustiveness.
+        Lang::GenFunc { .. } => TypeContext::new(builder::unknown_function_type(), expr.clone(), context.clone()),
         Lang::VecFunctionApp { .. } | Lang::Exp { .. } | Lang::TypePattern { .. } | Lang::Union(_, _, _) => {
             builder::any_type().with_lang(expr, context).into()
         }
+        _ => unreachable!("typing_leaf: called on a non-leaf expression"),
     }
+}
+
+#[inline(never)]
+fn typing_scope(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Scope { body, help_data: h } = expr else {
+        unreachable!("typing_scope: called on a non-matching expression")
+    };
+    if body.len() == 1 {
+        typing(context, &body[0])
+    } else {
+        typing(
+            context,
+            &Lang::Lines {
+                value: body.to_vec(),
+                help_data: h.clone(),
+            },
+        )
+    }
+}
+
+/// `eval()` for a declaration whose `lang` must come back unchanged.
+#[inline(never)]
+fn eval_keeping_lang(context: &Context, expr: &Lang) -> TypeContext {
+    eval(context, expr).with_lang(expr)
 }
 
 /// True if `name` is already bound in `context` to something that genuinely
