@@ -113,3 +113,25 @@ editors/vim/doc/tags
 
 # Binaire injecté dans le contexte de build Docker
 docker/bin/
+
+# Notes personnelles de session (non versionnées)
+decisions.md
+problem_github.md
+diagramme_pipeline.md
+bugs.md
+settings.vim
+
+# Artefacts générés en lançant typr / cargo test à la racine du dépôt
+# (le test `test_external_module_project_generates_include` écrit R/MyModule.R
+# dans le répertoire courant ; `typr repl`, `typr test`, `typr document` écrivent
+# .repl.R, tests/testthat/, vignettes/, .typr_cache/)
+/R/
+/crates/*/R/
+/.repl.R
+/.typr_cache/
+/vignettes/
+/tests/testthat/
+
+# Hook shell zoxide généré, sans rapport avec le projet
+zoxide.nu
+!cases/**/zoxide.nu
