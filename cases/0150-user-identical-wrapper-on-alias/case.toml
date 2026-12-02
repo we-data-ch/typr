@@ -1,0 +1,8 @@
+title = "RFC erasure: a user wrapper around a native identical sees plain shapes"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-02"
+origin = "perso"
+checked = false
+test = false

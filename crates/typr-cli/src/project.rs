@@ -20,6 +20,7 @@ use std::process::Command;
 use typr_core::components::context::config::Environment;
 use typr_core::components::context::config::Target;
 use typr_core::components::context::Context;
+use typr_core::components::error_message::help_data::HelpData;
 use typr_core::components::error_message::help_message::ErrorMsg;
 use typr_core::components::error_message::syntax_error::SyntaxError;
 use typr_core::components::language::var::Var;
@@ -808,7 +809,7 @@ pub fn new(name: &str, uvr: bool) {
 }
 
 /// The targets a project builds for: `[project] targets` in `typr.toml`
-/// (rfcs/0000-compilation-targets.md §7), `["r"]` when absent so an existing
+/// (rfcs/0032-compilation-targets.md §7), `["r"]` when absent so an existing
 /// project is unchanged. An unknown name stops the command.
 pub fn project_targets(root: &Path) -> Vec<Target> {
     let declared = fs::read_to_string(root.join(crate::type_registry::PROJECT_CONFIG_NAME))
@@ -967,7 +968,7 @@ pub fn build_target(file: Option<&Path>, requested: Option<&str>) -> Target {
         .unwrap_or(Target::R)
 }
 
-/// `typr build|run --target rust` (rfcs/0000-compilation-targets.md §7, Step 3): type-check,
+/// `typr build|run --target rust` (rfcs/0032-compilation-targets.md §7, Step 3): type-check,
 /// check availability on `rust`, lower to the typed IR, write a Cargo project under
 /// `target/rust/` and build it. `file` is a single source file; without it the project's
 /// `TypR/main.ty` is used. Returns the path of the generated manifest.
@@ -1397,6 +1398,73 @@ pub fn build_project(test_mode: bool, no_incremental: bool, checked_mode: bool, 
     );
 }
 
+fn contains_test_block(lang: &Lang) -> bool {
+    match lang {
+        Lang::TestBlock { .. } => true,
+        Lang::Lines { value, .. } | Lang::Scope { body: value, .. } | Lang::Module { body: value, .. } => {
+            value.iter().any(contains_test_block)
+        }
+        _ => false,
+    }
+}
+
+fn discover_test_modules(typ_r_dir: &Path) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(typ_r_dir).map_err(|error| format!("Cannot read {}: {error}", typ_r_dir.display()))?;
+    let mut modules = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Cannot read an entry in {}: {error}", typ_r_dir.display()))?;
+        if !entry
+            .file_type()
+            .map_err(|error| format!("Cannot inspect {}: {error}", entry.path().display()))?
+            .is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("ty") {
+            continue;
+        }
+        let module = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| format!("Invalid TypR source filename: {}", path.display()))?;
+        if module == "main" {
+            continue;
+        }
+
+        let source = fs::read_to_string(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        let parsed = typr_core::processes::parsing::parse_from_string_with_errors(&source, &path.to_string_lossy());
+        if contains_test_block(&parsed.ast) {
+            modules.push(module.to_string());
+        }
+    }
+
+    modules.sort();
+    Ok(modules)
+}
+
+fn append_test_module_imports(lang: Lang, modules: &[String]) -> Lang {
+    if modules.is_empty() {
+        return lang;
+    }
+
+    let imports = modules.iter().map(|module| Lang::ModuleImport {
+        value: module.clone(),
+        help_data: HelpData::at("TypR/main.ty", 0, 0),
+    });
+    match lang {
+        Lang::Lines { mut value, help_data } => {
+            value.extend(imports);
+            Lang::Lines { value, help_data }
+        }
+        other => Lang::Lines {
+            value: std::iter::once(other).chain(imports).collect(),
+            help_data: HelpData::at("TypR/main.ty", 0, 0),
+        },
+    }
+}
+
 fn build_project_impl(
     test_mode: bool,
     checked_mode: bool,
@@ -1408,6 +1476,17 @@ fn build_project_impl(
 ) {
     enforce_r_constraint();
     let dir = PathBuf::from(".");
+    let test_modules = if test_mode {
+        match discover_test_modules(&dir.join("TypR")) {
+            Ok(modules) => modules,
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        Vec::new()
+    };
 
     // Whole-project short-circuit: when every source and generated file
     // still matches the manifest of the last successful build, there is
@@ -1416,7 +1495,9 @@ fn build_project_impl(
     // only ever built via `typr run` still gets its NAMESPACE updated.
     // The manifest says nothing of an edge file still to be created.
     let edge_missing = edge && !is_generated_edge_file(&dir.join("R").join(EDGE_FILE));
-    if incremental && !edge_missing {
+    // Test builds must rediscover unimported modules containing `Test`
+    // blocks, including files added since the previous build.
+    if incremental && !test_mode && !edge_missing {
         if let Some(manifest) = cache::load_manifest(&dir) {
             let document_done = skip_document || manifest.devtools_input_hash.is_some();
             if manifest.is_compatible(test_mode, checked_mode) && document_done && manifest.is_up_to_date(&dir) {
@@ -1437,7 +1518,26 @@ fn build_project_impl(
     );
 
     let step = Step::new("Parsing");
-    let (lang, mut expansion_info) = parse_code_with_info(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let (mut lang, mut expansion_info) =
+        parse_code_with_info(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    if test_mode {
+        let extra_modules = test_modules
+            .into_iter()
+            .filter(|module| !expansion_info.module_hashes.contains_key(module))
+            .collect::<Vec<_>>();
+        if !extra_modules.is_empty() {
+            lang = append_test_module_imports(lang, &extra_modules);
+            let (expanded, extra_info) =
+                crate::metaprogramming::metaprogrammation_with_info(lang, context.get_environment());
+            lang = expanded;
+            expansion_info.files.extend(extra_info.files);
+            expansion_info.module_hashes.extend(extra_info.module_hashes);
+            for (module, dependencies) in extra_info.deps {
+                expansion_info.deps.entry(module).or_default().extend(dependencies);
+            }
+            expansion_info.syntax_errors.extend(extra_info.syntax_errors);
+        }
+    }
     if report_syntax_errors(std::mem::take(&mut expansion_info.syntax_errors)) {
         step.fail();
         std::process::exit(1);
@@ -1537,8 +1637,31 @@ fn build_project_impl(
     }
 }
 
+/// A single-file test build compiles the file outside any module, so its
+/// `Test` blocks get no `M$.test_<name>` preamble. Inside a project, the
+/// resulting `tests/testthat/test-<file>.R` would overwrite the project build's
+/// and `devtools::test()` (which loads the package from `R/`) would then not
+/// find the module's non-method members (`default()`, `right`, …).
+fn refuse_file_test_build_in_project(dir: &Path, path: &Path) -> Result<(), String> {
+    if dir.join("TypR").join("main.ty").is_file() && dir.join("DESCRIPTION").is_file() {
+        return Err(format!(
+            "`typr build --test {}` compiles a single file outside the project's modules and would \
+             overwrite tests/testthat/ with test files that cannot see the module's members.\n\
+             In a project, run `typr test` (or `typr build --test` with no file) instead.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 pub fn build_file(path: &Path, test_mode: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
     let dir = PathBuf::from(".");
+    if test_mode {
+        if let Err(message) = refuse_file_test_build_in_project(&dir, path) {
+            eprintln!("error: {message}");
+            std::process::exit(1);
+        }
+    }
     write_std_for_type_checking(&dir);
 
     let step = Step::new("Parsing");

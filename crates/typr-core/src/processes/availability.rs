@@ -1,4 +1,4 @@
-//! Target availability (rfcs/0000-compilation-targets.md §4).
+//! Target availability (rfcs/0032-compilation-targets.md §4).
 //!
 //! Every top-level definition gets an *availability set*: the targets it can be
 //! compiled to. It is inferred from what the definition uses, never written by

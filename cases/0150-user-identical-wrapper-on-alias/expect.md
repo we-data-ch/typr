@@ -1,0 +1,1 @@
+RFC erasure, rule 1. `same(a, [1, 1])` wraps an `@extern base::identical` in a generic `fn(x: T, y: T)`. Inside the body `T` is abstract, so only the native call can erase. The emitted R must call `identical` on `erase(x)`/`erase(y)` and print `TRUE`. Today it prints `FALSE`.

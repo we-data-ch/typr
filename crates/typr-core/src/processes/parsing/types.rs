@@ -1283,7 +1283,7 @@ fn composite_vec_type(s: Span) -> IResult<Span, Type> {
 }
 
 /// A written-out record or data-frame type: the only structural types that can
-/// carry an `@Id` suffix or an `exact` prefix (rfcs/0000-record-bound-generics.md).
+/// carry an `@Id` suffix or an `exact` prefix (rfcs/0035-record-bound-generics.md).
 fn is_record_like(t: &Type) -> bool {
     matches!(t, Type::Record(..) | Type::Vec(VecType::DataFrame, ..))
 }

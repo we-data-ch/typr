@@ -1,5 +1,5 @@
 - **Status:** implemented (branch `develop`, not yet merged)
-- **RFC PR:** we-data-ch/typr#0000
+- **RFC PR:** we-data-ch/typr#0034
 - **Tracking issue:** —
 - **Implemented in:** not yet released
 - **Start date:** 2026-09-30

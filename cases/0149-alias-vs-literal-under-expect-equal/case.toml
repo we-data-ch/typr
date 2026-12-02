@@ -1,0 +1,8 @@
+title = "RFC erasure: an alias value compares equal to its literal under expect_equal"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-02"
+origin = "perso"
+checked = false
+test = false

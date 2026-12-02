@@ -869,7 +869,7 @@ impl Context {
     }
 
     pub fn get_type_anotations(&self) -> String {
-        self.aliases()
+        let mut casts = self.aliases()
             .chain(
                 [
                     (Var::from_name("Integer"), builder::integer_type_default()),
@@ -914,8 +914,37 @@ impl Context {
                     self.get_classes(&typ).unwrap()
                 )
             })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect::<Vec<_>>();
+        let mut tags: std::collections::BTreeSet<String> = Self::typr_tags_of(&casts).into_iter().collect();
+        // Inline constructors (records, arrays, unions) also put alias names that have no
+        // `as.T` cast here (generic or user-named records, `ArrayN` supertypes) in the class
+        // vector. Every alias name is a tag.
+        for (var, _) in self.aliases().chain(self.module_aliases().iter()) {
+            tags.insert(format!("\"{}\"", var.get_name()));
+        }
+        let tags: Vec<String> = tags.into_iter().collect();
+        if tags.is_empty() {
+            return casts.join("\n");
+        }
+        // Registers the project's own S3 tags for `erase()` (std.R).
+        casts.push(format!(".typr_register_tags(c({}))", tags.join(", ")));
+        casts.join("\n")
+    }
+
+    /// Every class name written by the `as.T` casts, quoted for R and sorted. These are the tags
+    /// TypR adds to values, so `erase()` can remove them; R's implicit classes are not tags.
+    fn typr_tags_of(casts: &[String]) -> Vec<String> {
+        const IMPLICIT: [&str; 7] = ["integer", "numeric", "character", "logical", "list", "double", "function"];
+        let mut tags = std::collections::BTreeSet::new();
+        for line in casts {
+            let Some(body) = line.split_once("struct(c(").map(|(_, b)| b) else { continue };
+            for (i, part) in body.split('\'').enumerate() {
+                if i % 2 == 1 && !part.is_empty() && !IMPLICIT.contains(&part) {
+                    tags.insert(format!("\"{}\"", part));
+                }
+            }
+        }
+        tags.into_iter().collect()
     }
 
     pub fn get_type_anotation(&self, t: &Type) -> String {

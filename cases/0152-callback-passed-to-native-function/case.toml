@@ -1,0 +1,8 @@
+title = "RFC erasure: a TypR callback passed to a native function is wrapped (rule 3)"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-02"
+origin = "perso"
+checked = false
+test = false

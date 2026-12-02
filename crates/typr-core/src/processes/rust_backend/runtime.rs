@@ -1,4 +1,4 @@
-// The TypR runtime for the `rust` target (rfcs/0000-compilation-targets.md §2, Step 4): vectors
+// The TypR runtime for the `rust` target (rfcs/0032-compilation-targets.md §2, Step 4): vectors
 // with R's recycling rule, R-style printing, `State<T>`. It has no dependency, so a generated
 // project builds offline; the backend inlines this file into `main.rs` as `mod typr_rt`.
 // (The RFC plans a `typr_rt` crate. Nothing here depends on being inlined, so the move is
@@ -458,7 +458,7 @@ pub fn version<T>(s: State<T>) -> i32 {
 
 // ---- integers ---------------------------------------------------------------------------------
 
-// Integer overflow is a runtime error, never `NA` (rfcs/0000-compilation-targets.md §2).
+// Integer overflow is a runtime error, never `NA` (rfcs/0032-compilation-targets.md §2).
 pub fn add_i(a: i32, b: i32) -> i32 {
     a.checked_add(b).unwrap_or_else(|| panic!("integer overflow"))
 }

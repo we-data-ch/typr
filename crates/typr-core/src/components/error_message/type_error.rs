@@ -180,17 +180,17 @@ pub enum TypeError {
     SpreadNonRecord(String, HelpData),
     /// A root (`main`, a `@pub` member, the top level) can't be built for `target`
     /// because something it uses isn't available there
-    /// (rfcs/0000-compilation-targets.md §4).
+    /// (rfcs/0032-compilation-targets.md §4).
     NotAvailableOnTarget(Box<TargetUnavailable>),
     /// `@target(...)` promises more targets than the definition's body and
     /// externals can serve.
     TargetDeclarationViolated(Box<TargetViolation>),
     /// An exported function's signature has a type that doesn't cross the R <-> Rust boundary
-    /// (`--platform extendr`, rfcs/0000-compilation-targets.md §6).
+    /// (`--platform extendr`, rfcs/0032-compilation-targets.md §6).
     NotExportable(Box<BoundaryViolation>),
     /// A function whose return type is tied to a record parameter
     /// (`fn(x: list{a: int}): list{a: int}`) returned something that is not the
-    /// caller's record: `(declared, found)` (rfcs/0000-record-bound-generics.md).
+    /// caller's record: `(declared, found)` (rfcs/0035-record-bound-generics.md).
     RecordReturnNotCaller(Type, Type),
     /// A value that may carry other fields flows into an `exact` slot:
     /// `(expected, found)`.

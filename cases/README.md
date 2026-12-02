@@ -67,6 +67,12 @@ particulier à gérer. `@run` n'est **jamais** diffé en golden (le texte captur
 timings de la barre de progression CLI, qui varient à chaque run) — reste du grep pur, golden/
 continue de ne cibler que des fichiers `R/*.R` déterministes.
 
+## Build de test (`test = true`)
+
+`case.toml` accepte `test = true` (avec `cmd = "build"`) : le repro est rejoué par
+`typr build --test`, qui écrit aussi `tests/testthat/test-*.R`. Les règles peuvent alors cibler
+ces fichiers de test sans R ni devtools. Exemple : `0148`.
+
 ## Contrôler le R trouvé (`fake_r`)
 
 `case.toml` accepte `fake_r = "none"` (aucun R) ou `fake_r = "4.1.2"` (un `R` factice qui annonce

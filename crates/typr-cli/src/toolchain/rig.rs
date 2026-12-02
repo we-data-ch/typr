@@ -1,5 +1,5 @@
 //! Finding R, and saying so when it is not there. R itself is provisioned by
-//! [rig](https://rig.r-lib.org/) (see `rfcs/0000-rig-r-provisioning.md`); this
+//! [rig](https://rig.r-lib.org/) (see `rfcs/0036-rig-r-provisioning.md`); this
 //! file holds the detection half. Nothing here installs anything.
 
 use super::cmd::Cmd;

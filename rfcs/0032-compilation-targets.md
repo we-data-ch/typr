@@ -1,5 +1,5 @@
 - **Status:** draft
-- **RFC PR:** we-data-ch/typr#0000
+- **RFC PR:** we-data-ch/typr#0032
 - **Tracking issue:** —
 - **Implemented in:** Steps 1 to 6, refinement obligations and integer overflow on branch `rust-target` (not released)
 - **Start date:** 2026-10-12

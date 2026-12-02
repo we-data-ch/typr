@@ -1,5 +1,5 @@
 //! `typr setup-r`: the one place `typr` installs anything on the machine, and
-//! only when the user typed the command (see `rfcs/0000-rig-r-provisioning.md`).
+//! only when the user typed the command (see `rfcs/0036-rig-r-provisioning.md`).
 //!
 //! It fetches the [rig](https://rig.r-lib.org/) binary when absent (checksum
 //! verified against the `digest` GitHub publishes for each release asset), then
@@ -10,11 +10,13 @@
 
 use super::rig::{self, Version, VersionReq};
 use super::Cmd;
+use crate::download::{confirm, curl, digest_matches, sha256_file, unpack};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+
+/// Printed when `curl` itself cannot be run.
+const CURL_HINT: &str = "install curl, or install rig yourself: https://rig.r-lib.org/";
 
 const RELEASE_API: &str = "https://api.github.com/repos/r-lib/rig/releases/latest";
 
@@ -78,19 +80,6 @@ fn pick_asset(json: &str, asset_name_of: impl Fn(&str) -> Option<String>) -> Res
     Ok((version, asset))
 }
 
-/// Does the file's SHA-256 equal GitHub's `sha256:<hex>` digest?
-pub fn digest_matches(file_hex: &str, digest: &str) -> bool {
-    digest
-        .strip_prefix("sha256:")
-        .is_some_and(|d| d.eq_ignore_ascii_case(file_hex))
-}
-
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// One entry of `rig list --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct InstalledR {
@@ -152,55 +141,6 @@ fn with_program(mut cmd: Cmd, program: &str) -> Cmd {
     cmd
 }
 
-fn confirm(question: &str, yes: bool) -> Result<bool, String> {
-    if yes {
-        return Ok(true);
-    }
-    if !std::io::stdin().is_terminal() {
-        return Err("refusing to install without asking: run in a terminal, or pass --yes.".to_string());
-    }
-    print!("{question} [y/N] ");
-    std::io::stdout().flush().ok();
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-}
-
-fn curl(args: &[&str]) -> Result<std::process::Output, String> {
-    std::process::Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location"])
-        .args(args)
-        .output()
-        .map_err(|e| format!("could not run curl ({e}); install curl, or install rig yourself: https://rig.r-lib.org/"))
-        .and_then(|o| {
-            if o.status.success() {
-                Ok(o)
-            } else {
-                Err(format!(
-                    "download failed: {}",
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ))
-            }
-        })
-}
-
-/// The `tar` to unpack `asset` with, and its flags. A `.zip` (Windows) goes to
-/// the `tar.exe` Windows ships in `System32` (bsdtar, which reads zip): a
-/// GNU tar earlier on the `PATH`, as Git Bash puts there, cannot.
-fn unpacker(asset: &str, system_root: Option<PathBuf>) -> (PathBuf, &'static str) {
-    if asset.ends_with(".zip") {
-        let tar = system_root
-            .map(|r| r.join("System32").join("tar.exe"))
-            .unwrap_or_else(|| PathBuf::from("tar"));
-        (tar, "-xf")
-    } else {
-        (PathBuf::from("tar"), "-xzf")
-    }
-}
-
 /// Download rig into `~/.local` (binary in `bin/`), verified against GitHub's digest.
 fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
     let digest = asset
@@ -211,7 +151,7 @@ fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let result = (|| {
         let archive = dir.join(&asset.name);
-        curl(&["--output", &archive.to_string_lossy(), &asset.url])?;
+        curl(&["--output", &archive.to_string_lossy(), &asset.url], CURL_HINT)?;
         let got = sha256_file(&archive).map_err(|e| e.to_string())?;
         if !digest_matches(&got, digest) {
             return Err(format!(
@@ -220,18 +160,13 @@ fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
             ));
         }
         std::fs::create_dir_all(prefix).map_err(|e| e.to_string())?;
-        let (program, flags) = unpacker(&asset.name, std::env::var_os("SystemRoot").map(PathBuf::from));
-        let status = std::process::Command::new(&program)
-            .arg(flags)
-            .arg(&archive)
-            .arg("-C")
-            .arg(prefix)
-            .status()
-            .map_err(|e| format!("could not run {}: {e}", program.display()))?;
-        status
-            .success()
-            .then_some(())
-            .ok_or_else(|| "could not unpack the rig archive".to_string())
+        unpack(&archive, prefix).map_err(|e| {
+            if e.starts_with("could not run") {
+                e
+            } else {
+                "could not unpack the rig archive".to_string()
+            }
+        })
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -280,7 +215,11 @@ fn run(opts: &Options) -> Result<(), String> {
             let layout = rig::RigLayout::current().ok_or("cannot find your home directory")?;
             let target = layout.bin.parent().unwrap_or(&layout.bin).to_path_buf();
             let json = String::from_utf8_lossy(
-                &curl(&["--header", "Accept: application/vnd.github+json", RELEASE_API])?.stdout,
+                &curl(
+                    &["--header", "Accept: application/vnd.github+json", RELEASE_API],
+                    CURL_HINT,
+                )?
+                .stdout,
             )
             .into_owned();
             let (version, asset) = pick_asset(&json, |v| rig_asset(std::env::consts::OS, std::env::consts::ARCH, v))?;
@@ -390,18 +329,6 @@ mod tests {
         assert_eq!(rig_asset("windows", "x86", "0.11.0"), None);
     }
 
-    #[test]
-    fn zip_archives_use_the_windows_tar() {
-        let (tar, flags) = unpacker("rig-windows-x86_64-0.11.1.zip", Some(PathBuf::from(r"C:\Windows")));
-        assert_eq!(tar, PathBuf::from(r"C:\Windows").join("System32").join("tar.exe"));
-        assert_eq!(flags, "-xf");
-        assert_eq!(unpacker("rig-windows-x86_64-0.11.1.zip", None).0, PathBuf::from("tar"));
-        assert_eq!(
-            unpacker("rig-linux-x86_64-0.11.1.tar.gz", Some(PathBuf::from(r"C:\Windows"))),
-            (PathBuf::from("tar"), "-xzf")
-        );
-    }
-
     const RELEASE: &str = r#"{"tag_name":"v0.11.0","assets":[
         {"name":"rig-linux-x86_64-0.11.0.tar.gz","browser_download_url":"https://example/rig.tgz","digest":"sha256:ABCD"},
         {"name":"rig-linux-aarch64-0.11.0.tar.gz","browser_download_url":"https://example/arm.tgz","digest":null}]}"#;
@@ -412,27 +339,12 @@ mod tests {
         assert_eq!(v, "0.11.0");
         assert_eq!(a.url, "https://example/rig.tgz");
         assert_eq!(a.digest.as_deref(), Some("sha256:ABCD"));
-        assert!(pick_asset(RELEASE, |_| None).unwrap_err().contains("cannot install rig"));
+        assert!(pick_asset(RELEASE, |_| None)
+            .unwrap_err()
+            .contains("cannot install rig"));
         assert!(pick_asset(RELEASE, |v| rig_asset("macos", "x86_64", v))
             .unwrap_err()
             .contains("no asset named"));
-    }
-
-    #[test]
-    fn digest_comparison_ignores_case_and_requires_sha256() {
-        assert!(digest_matches("abcd", "sha256:ABCD"));
-        assert!(!digest_matches("abcd", "sha256:abce"));
-        assert!(!digest_matches("abcd", "md5:abcd"));
-        assert!(!digest_matches("abcd", "abcd"));
-    }
-
-    #[test]
-    fn sha256_of_a_file() {
-        let p = std::env::temp_dir().join(format!("typr-sha-{}", std::process::id()));
-        std::fs::write(&p, "abc").unwrap();
-        let got = sha256_file(&p).unwrap();
-        let _ = std::fs::remove_file(&p);
-        assert_eq!(got, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     const LIST: &str = r#"[

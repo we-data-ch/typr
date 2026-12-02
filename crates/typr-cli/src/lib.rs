@@ -43,6 +43,7 @@ pub mod cache;
 pub mod cases;
 pub mod cli;
 pub mod decisions;
+pub mod download;
 pub mod engine;
 pub mod format_r;
 pub mod fuzz;
@@ -68,6 +69,7 @@ pub mod toolchain;
 pub mod tutor;
 pub mod type_definition;
 pub mod type_registry;
+pub mod upgrade;
 pub mod vignette_renderer;
 
 // Re-export commonly used items

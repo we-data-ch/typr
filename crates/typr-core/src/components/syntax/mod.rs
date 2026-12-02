@@ -447,7 +447,7 @@ impl SyntaxManifest {
             ),
             Rule::new("types.modifier", "storage.modifier.typr", words(&["exact"])).with_note(
                 "Prefix of a record or data-frame type (`exact list{a: int}`): a closed record \
-                 (`parsing/types.rs::exact_type`, rfcs/0000-record-bound-generics.md).",
+                 (`parsing/types.rs::exact_type`, rfcs/0035-record-bound-generics.md).",
             ),
             Rule::new(
                 "types.refinement",

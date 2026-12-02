@@ -33,8 +33,6 @@ cvec <- function(x, ...) UseMethod('cvec', x)
 #' @export
 derive <- function(x, ...) UseMethod('derive', x)
 #' @export
-dim <- function(x, ...) UseMethod('dim', x)
-#' @export
 dir <- function(x, ...) UseMethod('dir', x)
 #' @export
 dir__create <- function(x, ...) UseMethod('dir__create', x)
@@ -102,8 +100,6 @@ minus <- function(x, ...) UseMethod('minus', x)
 mul <- function(x, ...) UseMethod('mul', x)
 #' @export
 mul <- function(x, ...) UseMethod('mul', x)
-#' @export
-names <- function(x, ...) UseMethod('names', x)
 #' @export
 ncol <- function(x, ...) UseMethod('ncol', x)
 #' @export
@@ -190,9 +186,3 @@ rowSums.default <- function(...) base::rowSums(...)
 # `rownames` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'rownames'").
 rownames.default <- function(...) base::rownames(...)
-# `dim` is a primitive that dispatches internally: the stub above would
-# strand every class without a `dim.<class>` method, so restore it.
-dim <- base::dim
-# `names` is a primitive that dispatches internally: the stub above would
-# strand every class without a `names.<class>` method, so restore it.
-names <- base::names

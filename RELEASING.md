@@ -112,6 +112,10 @@ tag vX.Y.Z
 The branches are independent: if the Marketplace fails, the binaries and
 crates.io are still published.
 
+`typr upgrade` reads the published release (`/releases/latest`, the asset
+`typr-vX.Y.Z-<triple>.<ext>` and `checksums.txt`): nothing changes in this
+process, but renaming an asset or dropping `checksums.txt` breaks it.
+
 ### Replaying a branch that failed
 
 ```bash

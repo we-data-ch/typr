@@ -62,17 +62,19 @@
       },
       {
         "command": "typr.run",
-        "title": "typR: Run Project",
+        "title": "TypR: Run",
+        "enablement": "editorLangId == typr",
+        "category": "typR"
+      },
+      {
+        "command": "typr.runProject",
+        "title": "TypR: Run Project",
+        "enablement": "typr.projectAvailable",
         "category": "typR"
       },
       {
         "command": "typr.checkFile",
         "title": "typR: Check Current File",
-        "category": "typR"
-      },
-      {
-        "command": "typr.runFile",
-        "title": "typR: Run Current File",
         "category": "typR"
       },
       {
@@ -92,7 +94,7 @@
       },
       {
         "command": "typr.restartLsp",
-        "title": "typR: Restart Language Server",
+        "title": "TypR: Restart Language Server",
         "category": "typR"
       },
       {
@@ -157,11 +159,11 @@
       ],
       "typr.runSubmenu": [
         {
-          "command": "typr.run",
+          "command": "typr.runProject",
           "group": "1_project"
         },
         {
-          "command": "typr.runFile",
+          "command": "typr.run",
           "group": "2_file"
         }
       ],
@@ -173,6 +175,13 @@
         {
           "command": "typr.testFile",
           "group": "2_file"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "typr.run",
+          "when": "editorLangId == typr",
+          "group": "navigation"
         }
       ]
     },
@@ -220,6 +229,15 @@
           "type": "boolean",
           "default": true,
           "description": "Show typR toolset buttons (Check, Build, Run, Test) in the status bar."
+        },
+        "typr.run.standaloneMode": {
+          "type": "string",
+          "enum": [
+            "temporary",
+            "persistent"
+          ],
+          "default": "temporary",
+          "description": "Whether standalone TypR runs keep the generated R files. Project runs always keep project outputs."
         }
       }
     },
@@ -246,6 +264,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
     "watch": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --watch",
+    "test": "esbuild test/execution.test.ts --bundle --outfile=out/execution.test.cjs --platform=node --format=cjs && node --test out/execution.test.cjs",
     "package": "vsce package",
     "publish": "vsce publish",
     "test:grammar": "vscode-tmgrammar-snap -g syntaxes/typr.tmLanguage.json -s source.typr \"test/grammar/*.ty\"",

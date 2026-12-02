@@ -9,7 +9,7 @@
 //!   status = "accepted"     # proposed | accepted | rejected | deprecated | superseded
 //!   date = "2026-10-19"
 //!   tags = ["toolchain"]
-//!   docs = ["rfcs/0000-rig-r-provisioning.md", "../ai_context/uvr.md"]
+//!   docs = ["rfcs/0036-rig-r-provisioning.md", "../ai_context/uvr.md"]
 //!   supersedes = ["0003"]   # optional
 //!   superseded_by = "0009"  # optional, written by `typr decision supersede`
 //!   +++

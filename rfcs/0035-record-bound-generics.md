@@ -1,5 +1,5 @@
 - **Status:** draft
-- **RFC PR:** we-data-ch/typr#0000
+- **RFC PR:** we-data-ch/typr#0035
 - **Tracking issue:** —
 - **Implemented in:** not yet
 - **Start date:** 2026-10-24
@@ -12,7 +12,7 @@ A function written `fn(x: list{a: int}): list{a: int}` accepts any record that h
 field `a: int`, and returns **the caller's own record type**: `f(list(a = 1, b = true))` is a
 `list{a: int, b: bool}`, not a `list{a: int}`. The record type written in the signature becomes
 the *bound* of a hidden type variable, exactly as an interface does since
-`0000-interface-bound-generics.md`. The body may read and update the bound's fields, and may copy
+`0034-interface-bound-generics.md`. The body may read and update the bound's fields, and may copy
 the parameter (`list(...x, a = 2)`, `Self:{ a = 2, ...x }`), but it may not return a freshly built
 record in its place. The same holds for data frames (`df[#N]{a: int}`), whose columns are kept. A
 new type form `exact list{...}` names a closed record: exactly these fields, with exactly these
@@ -428,7 +428,7 @@ The original reports:
 
 ## Implementation plan (for the session that implements this)
 
-Read first: `typR/ai_context/CLAUDE.md`, `rfcs/0000-interface-bound-generics.md` (same machinery),
+Read first: `typR/ai_context/CLAUDE.md`, `rfcs/0034-interface-bound-generics.md` (same machinery),
 `typR/ai_context/generic_constructor.md` (`Self:{...}`), `typR/ai_context/spread_operator3.md`.
 Pitfalls from the interface work: use `parse_from_string` in tests, not `parse2`. Do not build
 tests on records where one extends the other. `npm run check:examples` needs

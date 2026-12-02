@@ -29,6 +29,7 @@ use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
 use std::ops::ControlFlow;
+use std::path::Path;
 use translatable::RTranslatable;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -95,6 +96,15 @@ fn r_symbol(name: String) -> String {
     } else {
         name
     }
+}
+
+fn test_file_name_from_source(source_path: &str) -> String {
+    let source_name = Path::new(source_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unknown");
+    let source_stem = source_name.strip_suffix(".ty").unwrap_or(source_name);
+    format!("test-{}.R", source_stem)
 }
 
 fn atomic_array_literal(array: &Lang, cont: &Context, elem: &Type) -> String {
@@ -340,6 +350,103 @@ fn extern_lift_fn(typ: &Type) -> Option<&'static str> {
         Type::Alias(name, _, _, _) if name == "Option" => Some("from_nullable"),
         _ => None,
     }
+}
+
+/// Is `typ`, as declared in the signature of a native R function, polymorphic: `Any`, a type
+/// variable, an interface, or a composite type holding one of these? Only such parameters can
+/// receive a value whose TypR tags differ from its static type (RFC erasure-at-the-native-boundary,
+/// rule 1); a concrete parameter (`int`, `[#N, num]`) already fixes the R shape.
+fn is_polymorphic_param(typ: &Type, cont: &Context) -> bool {
+    match typ {
+        Type::Any(_) | Type::Interface(_, _) => true,
+        Type::Vec(_, _, elem, _) => is_polymorphic_param(elem, cont),
+        Type::Record(fields, _) => fields.iter().any(|f| is_polymorphic_param(&f.get_type(), cont)),
+        Type::Function(_, _, _) => false,
+        _ if typ.has_generic()
+            || crate::processes::type_checking::signature_normalization::has_bounded(typ) =>
+        {
+            true
+        }
+        Type::Alias(_, _, _, _) => {
+            let reduced = typ.reduce(cont);
+            !matches!(reduced, Type::Alias(_, _, _, _)) && reduced != *typ && is_polymorphic_param(&reduced, cont)
+        }
+        _ => false,
+    }
+}
+
+/// `as.T` (no parentheses) re-tagging a value with `typ`, or `None` when TypR attaches no S3 tag
+/// to it (generics, foreign values, atomic arrays).
+fn retag_fn(typ: &Type, cont: &Context) -> Option<String> {
+    let annotation = cont.get_type_anotation(typ);
+    let name = annotation.strip_suffix("()")?;
+    (name != "identity" && name != "as.Generic").then(|| name.to_string())
+}
+
+/// Rule 2: the R function returns a value typed by a type variable of its signature that this call
+/// site instantiates with a tagged type (an alias): put the tag, and so the validator, back.
+fn retag_native_result(call: String, declared: &Type, instantiated: &Type, cont: &Context) -> String {
+    if !is_polymorphic_param(declared, cont) || !matches!(instantiated, Type::Alias(_, _, _, _)) {
+        return call;
+    }
+    match retag_fn(instantiated, cont) {
+        Some(f) => format!("{} |> {}()", call, f),
+        None => call,
+    }
+}
+
+/// Rule 3: a TypR function handed to a native R function. R calls it with bare values and keeps
+/// what it returns, so the wrapper re-tags each parameter with its declared type (dispatch and
+/// validators need the tags) and erases the result.
+fn wrap_callback_for_native(val: &Lang, cont: &Context) -> Option<String> {
+    let fn_t = FunctionType::try_from(val.typing(cont).value).ok()?;
+    let params = fn_t.get_param_types();
+    if params.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = if params.len() == 1 {
+        vec!["x".to_string()]
+    } else {
+        (1..=params.len()).map(|i| format!("x{}", i)).collect()
+    };
+    // A named function is called through its generic (`move`), not the method the argument was
+    // resolved to (`move.Coords`): the wrapper re-tags, so S3 dispatch finds the method again.
+    let callee = match Var::from_language(val.clone()) {
+        Some(var) if matches!(val, Lang::Variable { .. }) => r_symbol(var.get_name().replace("__", ".")),
+        _ => format!("({})", val.to_r(cont).0),
+    };
+    let call_args = names
+        .iter()
+        .zip(params.iter())
+        .map(|(n, t)| match retag_fn(t, cont) {
+            Some(f) => format!("{}({})", f, n),
+            None => n.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "function({}) erase({}({}))",
+        names.join(", "),
+        callee,
+        call_args
+    ))
+}
+
+/// Native-call argument: rule 3 for a function, rule 1 for a polymorphic parameter, otherwise as is.
+fn native_argument(
+    original: &Lang,
+    prepared: &Lang,
+    declared: Option<&Type>,
+    lower: bool,
+    cont: &Context,
+) -> (String, Context) {
+    if let Some(wrapper) = wrap_callback_for_native(original, cont) {
+        return (wrapper, cont.clone());
+    }
+    let (code, c2) = prepared.to_r(cont);
+    let code = if lower { format!("to_native({})", code) } else { code };
+    let erased = declared.map(|t| is_polymorphic_param(t, cont)).unwrap_or(false);
+    (if erased { format!("erase({})", code) } else { code }, c2)
 }
 
 fn type_to_r_check(typ: &Type) -> Option<&'static str> {
@@ -1158,7 +1265,9 @@ impl Lang {
             // as the Module arm's PartialApp desugaring — and transpile
             // the lifted node instead (no recursion back here: we only
             // delegate when the variant changed).
-            let retyped = typing(cont, self).lang;
+            let retyped_typing = typing(cont, self);
+            let retyped_value = retyped_typing.value.clone();
+            let retyped = retyped_typing.lang;
             if matches!(retyped, Lang::VecFunctionApp { .. }) {
                 return ControlFlow::Break(retyped.to_r(cont));
             }
@@ -1211,23 +1320,41 @@ impl Lang {
                             .map(|ft| ft.get_return_type())
                             .expect("extern function application identifier should have a function type");
                         let lift_fn = extern_lift_fn(&return_type);
-                        let (args_vec, current_cont): (Vec<String>, Context) =
-                            new_vals.iter().fold((Vec::new(), cont1.clone()), |(mut v, c), val| {
-                                let (s, c2) = val.to_r(&c);
-                                v.push(format!("to_native({})", s));
+                        let declared = fn_t_opt.as_ref().map(|ft| ft.get_param_types()).unwrap_or_default();
+                        let (args_vec, current_cont): (Vec<String>, Context) = vals
+                            .iter()
+                            .zip(new_vals.iter())
+                            .enumerate()
+                            .fold((Vec::new(), cont1.clone()), |(mut v, c), (i, (orig, val))| {
+                                let (s, c2) = native_argument(orig, val, declared.get(i), true, &c);
+                                v.push(s);
                                 (v, c2)
                             });
                         let args = args_vec.join(", ");
                         let call = format!("{}({})", r_name, args);
                         let result = match lift_fn {
                             Some(f) => format!("{}({})", f, call),
-                            None => call,
+                            None => retag_native_result(call, &return_type, &retyped_value, &current_cont),
                         };
                         (result, current_cont)
                     } else if cont1.is_import_from_fn(&name) {
                         let r_name = cont1.get_import_from_r_name(&name).unwrap_or_else(|| new_name.clone());
-                        let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
-                        (format!("{}({})", r_name, args), current_cont)
+                        let declared = fn_t_opt.as_ref().map(|ft| ft.get_param_types()).unwrap_or_default();
+                        let (args_vec, current_cont): (Vec<String>, Context) = vals
+                            .iter()
+                            .zip(new_vals.iter())
+                            .enumerate()
+                            .fold((Vec::new(), cont1.clone()), |(mut v, c), (i, (orig, val))| {
+                                let (s, c2) = native_argument(orig, val, declared.get(i), false, &c);
+                                v.push(s);
+                                (v, c2)
+                            });
+                        let call = format!("{}({})", r_name, args_vec.join(", "));
+                        let result = match fn_t_opt.as_ref() {
+                            Some(ft) => retag_native_result(call, &ft.get_return_type(), &retyped_value, &current_cont),
+                            None => call,
+                        };
+                        (result, current_cont)
                     } else {
                         // `name<Type>(...)` (turbofish-style forced dispatch):
                         // the callee's `related_type` is only ever non-Empty
@@ -2510,12 +2637,7 @@ impl Lang {
         else {
             unreachable!("to_r_test_block: called on a non-matching expression")
         };
-        let file_name = h
-            .get_file_data()
-            .map(|(name, _)| format!("test-{}", name))
-            .unwrap_or_else(|| "test-unknown".to_string())
-            .replace("TypR/", "")
-            .replace(".ty", ".R");
+        let file_name = test_file_name_from_source(&h.get_file_name());
 
         let file_path = format!("tests/testthat/{}", file_name);
         let body_str = body.to_r(cont).0;
@@ -3239,12 +3361,22 @@ impl Lang {
 
 #[cfg(test)]
 mod tests {
+    use super::test_file_name_from_source;
     use crate::components::context::config::{Config, Environment};
     use crate::components::context::Context;
     use crate::components::error_message::help_data::HelpData;
     use crate::components::language::{Lang, ModulePosition};
     use crate::processes::transpiling::translatable::RTranslatable;
     use crate::utils::fluent_parser::FluentParser;
+
+    #[test]
+    fn test_block_output_uses_source_basename_for_test_file() {
+        assert_eq!(test_file_name_from_source("TypR/coords.ty"), "test-coords.R");
+        assert_eq!(
+            test_file_name_from_source("/home/user/project/TypR/coords.ty"),
+            "test-coords.R"
+        );
+    }
 
     #[test]
     fn test_escape_r_string() {

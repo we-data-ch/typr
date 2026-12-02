@@ -133,6 +133,31 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+    /// Replace this `typr` with a release published on GitHub (the latest stable
+    /// by default), after checking its SHA-256 against the release's
+    /// `checksums.txt`. Asks first; refuses a binary installed by Cargo,
+    /// Homebrew, Scoop, mise, asdf or Docker. Exit codes: 0 up to date or
+    /// upgraded, 1 update available (`--check`), 2 failed.
+    Upgrade {
+        /// Install nothing; exit 1 when an update is available.
+        #[arg(long)]
+        check: bool,
+        /// Resolve the release and print the plan, without downloading it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Install this exact tag (`v0.6.3` or `0.6.3`), older ones included.
+        #[arg(long, value_name = "TAG")]
+        version: Option<String>,
+        /// Release channel: `stable` or `beta` (latest prerelease).
+        #[arg(long, value_name = "CHANNEL", default_value = "stable", value_parser = ["stable", "beta"])]
+        channel: String,
+        /// Do not ask for confirmation (CI).
+        #[arg(long, short)]
+        yes: bool,
+        /// Replace the binary even if a package manager or a `target/` build owns it.
+        #[arg(long)]
+        force: bool,
+    },
     /// Install or uninstall the project's R dependencies.
     Pkg {
         #[command(subcommand)]
@@ -194,7 +219,7 @@ enum Commands {
         #[arg(short, long)]
         files: bool,
     },
-    /// Print the typed intermediate representation of a file (rfcs/0000-compilation-targets.md,
+    /// Print the typed intermediate representation of a file (rfcs/0032-compilation-targets.md,
     /// Step 2): what a non-R backend reads. A debugging aid, not a build step; the text form is
     /// not stable. Constructs with no portable meaning show up as `unsupported (...)`.
     Ir {
@@ -622,6 +647,7 @@ fn skips_r_deps_check(command: &Option<Commands>) -> bool {
         Some(Commands::Init)
             | Some(Commands::Decision { .. })
             | Some(Commands::SetupR { .. })
+            | Some(Commands::Upgrade { .. })
             | Some(Commands::Lsp)
             | Some(Commands::Mcp)
             | Some(Commands::Tutor { .. })
@@ -702,6 +728,29 @@ pub fn start() {
         // $ typr setup-r
         Some(Commands::SetupR { version, yes, check }) => {
             let code = crate::toolchain::setup::setup_r(&crate::toolchain::setup::Options { version, yes, check });
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        // $ typr upgrade
+        Some(Commands::Upgrade {
+            check,
+            dry_run,
+            version,
+            channel,
+            yes,
+            force,
+        }) => {
+            use crate::upgrade::{upgrade, Channel, Options};
+            let channel = Channel::parse(&channel).unwrap_or(Channel::Stable);
+            let code = upgrade(&Options {
+                check,
+                dry_run,
+                version,
+                channel,
+                yes,
+                force,
+            });
             if code != 0 {
                 std::process::exit(code);
             }

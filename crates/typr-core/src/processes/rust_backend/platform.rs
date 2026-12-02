@@ -1,4 +1,4 @@
-//! Platforms of the `rust` target (rfcs/0000-compilation-targets.md §1, §6, Step 6).
+//! Platforms of the `rust` target (rfcs/0032-compilation-targets.md §1, §6, Step 6).
 //!
 //! A platform is a way of packaging what the backend emits. It never changes availability, with
 //! one exception: `extendr` adds the **boundary check** (T054), because an exported function's

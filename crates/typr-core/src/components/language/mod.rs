@@ -284,7 +284,7 @@ pub enum Lang {
         externs: BTreeMap<Target, Option<String>>,
     },
     /// `@target(r, rust)` / `@extern(rust = "...")` written before a definition
-    /// (rfcs/0000-compilation-targets.md §5). It is a statement of its own: it
+    /// (rfcs/0032-compilation-targets.md §5). It is a statement of its own: it
     /// applies to the next definition, is invisible to type checking and
     /// transpiles to nothing; only the availability pass reads it.
     Attribute {

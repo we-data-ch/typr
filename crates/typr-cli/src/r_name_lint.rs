@@ -101,6 +101,31 @@ fn r_name(name: &str) -> String {
     }
 }
 
+/// Hand-written `std.R` forwarders (`<name>.default`) whose R target compares
+/// or hashes the *representation* of its arguments. RFC-0000 rule 4: each one
+/// must call `erase()` on what it forwards, or TypR's own S3 tags leak into R.
+pub const REPRESENTATION_INSPECTING_FORWARDERS: &[&str] = &["expect_equal", "unique"];
+
+/// Names from [`REPRESENTATION_INSPECTING_FORWARDERS`] whose `.default` in
+/// `std_r` is missing or does not call `erase(`.
+pub fn forwarders_missing_erase(std_r: &str) -> Vec<&'static str> {
+    REPRESENTATION_INSPECTING_FORWARDERS
+        .iter()
+        .copied()
+        .filter(|name| {
+            let head = format!("\n{name}.default <- function");
+            std_r
+                .find(&head)
+                .map(|i| {
+                    let rest = &std_r[i + 1..];
+                    let line = rest.lines().next().unwrap_or("");
+                    !line.contains("erase(")
+                })
+                .unwrap_or(true)
+        })
+        .collect()
+}
+
 /// Whether `<name>.default` is already defined in the R the build is about to
 /// emit — either typr's own hand-written fallback in `std.R` (the
 /// `max`/`nlevels` pattern) or one written by user/project code
@@ -480,6 +505,17 @@ mod tests {
             false,
         );
         assert_eq!(plan.auto_defaults, vec![("path_file".to_string(), "fs".to_string())]);
+    }
+
+    #[test]
+    fn representation_inspecting_forwarders_erase_their_arguments() {
+        assert!(forwarders_missing_erase(STD_R).is_empty(), "{:?}", forwarders_missing_erase(STD_R));
+    }
+
+    #[test]
+    fn a_forwarder_without_erase_is_reported() {
+        let r = "\nunique.default <- function(a, ...) base:::unique.default(a, ...)\n";
+        assert_eq!(forwarders_missing_erase(r), vec!["expect_equal", "unique"]);
     }
 
     #[test]

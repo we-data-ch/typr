@@ -56,6 +56,48 @@ script dans un fichier et lancez-le.
 | `TYPR_INSTALL_DIR` | dossier d'installation |
 | `TYPR_INSTALL_VERIFY=0` | saute la vérification SHA-256 (dépannage réseau) |
 
+## Mettre à jour
+
+Une fois TypR installé par ce script, le binaire se met à jour lui-même :
+
+```sh
+typr upgrade                    # dernière stable, après confirmation
+typr upgrade --check            # n'installe rien ; code 1 si une mise à jour existe
+typr upgrade --dry-run          # affiche la version, l'artefact et le dossier visés
+typr upgrade --version v0.6.1   # un tag précis, y compris plus ancien
+typr upgrade --channel beta     # la dernière prerelease
+typr upgrade --yes              # sans question (CI)
+```
+
+`typr upgrade` lit le même `checksums.txt` que le script et refuse une archive
+dont l'empreinte diffère. Il exécute le nouveau binaire (`--version`) avant de
+le mettre en place, puis remplace l'ancien par un `rename` atomique dans le même
+dossier ; en cas d'échec, l'ancien reste intact. Il ne demande jamais de
+privilège administrateur et ne vérifie jamais les mises à jour de lui-même.
+
+Les binaires gérés par un autre outil sont refusés, avec la commande à utiliser
+à la place (`--force` passe outre, avec un avertissement) :
+
+| Installé par | Mettre à jour avec |
+|---|---|
+| Cargo | `cargo install typr --force` |
+| Homebrew | `brew upgrade we-data-ch/typr/typr` |
+| Scoop | `scoop update typr` |
+| Docker | `docker pull fabricehategekimana/typr:latest` |
+
+Les versions ≤ 0.6.2 n'ont pas cette commande : réinstallez-les une fois avec
+le script ci-dessus.
+
+Limite : l'empreinte vient de la même release que l'archive. Elle protège
+contre un téléchargement corrompu ou un miroir altéré, pas contre la
+compromission du compte GitHub ; aucune signature n'est vérifiée pour l'instant.
+
+| Code de `typr upgrade` | Signification |
+|---|---|
+| `0` | à jour, ou mise à jour réussie |
+| `1` | `--check` seulement : une mise à jour est disponible |
+| `2` | échec : réseau, SHA-256, permissions, binaire géré ailleurs, refus |
+
 ## Ce qui est écrit
 
 | Système | Emplacement |

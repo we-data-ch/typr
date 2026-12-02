@@ -322,7 +322,7 @@ print.Number    <- function(x, ...) { cat(unclass(x), fill = TRUE); invisible(x)
 # --- Opérateurs ---
 
 # Integer overflow is a runtime error, not an `NA`: an `int` never holds `NA`
-# (rfcs/0000-compilation-targets.md, §2). R's own `+`/`-`/`*` turn an overflow
+# (rfcs/0032-compilation-targets.md, §2). R's own `+`/`-`/`*` turn an overflow
 # into `NA` with a warning, which would break that invariant, so the arithmetic
 # of `Integer` is checked here. An `NA` in the result that was in neither operand
 # can only come from an overflow. Other warnings (recycling...) are re-signalled.

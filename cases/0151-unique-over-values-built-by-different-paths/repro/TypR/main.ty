@@ -1,0 +1,8 @@
+type Coords <- [2, int];
+@extern base::setequal: (x: T, y: T) -> bool;
+@extern base::length: (x: Any) -> int;
+@extern base::unique: (x: Any) -> Any;
+let c: Coords <- [1, 1];
+let d: Coords <- [1, 1];
+let e <- [1, 1];
+print(length(unique(list(c, d, e))) == 1);

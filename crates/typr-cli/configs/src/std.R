@@ -203,7 +203,8 @@ min.default <- function(a, ...) base::min(a, ...)
 replace.default <- function(a, ...) base::replace(a, ...)
 append.default <- function(a, ...) base::append(a, ...)
 plot.default <- function(a, ...) base::plot(a, ...)
-expect_equal.default <- function(a, ...) testthat::expect_equal(a, ...)
+# RFC-0033 rule 4: forwarders that look at the representation erase TypR's tags first.
+expect_equal.default <- function(a, b, ...) testthat::expect_equal(erase(a), erase(b), ...)
 # `cat` is a plain (non-S3-generic) base-R function; the `.default` is both the
 # UseMethod fallback and where TypR's own boxing is peeled off each argument so
 # `cat("x:", x)` prints bare values, not `attr(,"class")` noise.
@@ -322,7 +323,7 @@ print.Number    <- function(x, ...) { cat(unclass(x), fill = TRUE); invisible(x)
 # --- Opérateurs ---
 
 # Integer overflow is a runtime error, not an `NA`: an `int` never holds `NA`
-# (rfcs/0000-compilation-targets.md, §2). R's own `+`/`-`/`*` turn an overflow
+# (rfcs/0032-compilation-targets.md, §2). R's own `+`/`-`/`*` turn an overflow
 # into `NA` with a warning, which would break that invariant, so the arithmetic
 # of `Integer` is checked here. An `NA` in the result that was in neither operand
 # can only come from an overflow. Other warnings (recycling...) are re-signalled.
@@ -827,7 +828,7 @@ filter.default <- function(a, f, ...) {
 # lexical scope) finds our shadowing `unique.default` again and recurses
 # forever (confirmed with a minimal repro: "C stack usage ... too close to
 # the limit"). Call the base *method* directly instead of the generic.
-unique.default <- function(a, ...) base:::unique.default(a, ...)
+unique.default <- function(a, ...) base:::unique.default(erase(a), ...)
 sort.default <- function(a, ...) base:::sort.default(a, ...)
 
 #' @title Invoke an implicit typeclass method (`eq`, `compare`, …) by name
@@ -932,6 +933,41 @@ to_native.list <- function(x, ...) {
 to_native.Some  <- function(x, ...) to_native(x$body)
 to_native.None  <- function(x, ...) NULL
 to_native.State <- function(x, ...) to_native(get.State(x))
+
+# --- Erasure at the native boundary (RFC erasure-at-the-native-boundary) ---
+# erase: removes TypR's own S3 tags and `typed_dim`, recursively in lists, and keeps every
+# other class (factor, data.frame, Date, R6, S4...). It only removes tags, it never changes the
+# shape: unwrapping Option / typed_vec stays the job of `to_native`.
+# `.typr_registry` is a registry: the base tags are declared here, the generated types.R appends
+# the project's own.
+# The registry lives in an environment: `load_module` evaluates each file in its own environment
+# and copies bindings across, so a plain vector extended by types.R would stay invisible to `erase`.
+.typr_registry <- new.env(parent = emptyenv())
+.typr_registry$tags <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
+                         "Tag", "Tuple", "Option", "Some", "None")
+.typr_register_tags <- function(tags) {
+  .typr_registry$tags <- union(.typr_registry$tags, tags)
+  invisible(NULL)
+}
+
+erase <- function(x) {
+  # S4 objects, environments (R6...) and functions carry no TypR tag: leave them untouched.
+  if (isS4(x) || is.environment(x) || is.function(x)) return(x)
+  cl <- oldClass(x)
+  if (is.list(x)) {
+    if (is.data.frame(x)) return(x)
+    oldClass(x) <- NULL
+    for (i in seq_along(x)) { e <- x[[i]]; if (!is.null(e)) x[[i]] <- erase(e) }
+  } else if (is.null(cl)) {
+    return(x)
+  }
+  attr(x, "typed_dim") <- NULL
+  cl <- cl[!(cl %in% .typr_registry$tags)]
+  # what is left may be the implicit class ("integer", "list"...): drop it
+  if (length(cl) && all(cl %in% c(typeof(x), mode(x), "list", "numeric"))) cl <- NULL
+  oldClass(x) <- cl
+  x
+}
 
 from_native <- function(x, ...) UseMethod("from_native")
 

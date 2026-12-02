@@ -1579,7 +1579,7 @@ fn signature_extern_r_name(s: Span) -> IResult<Span, Vec<Lang>> {
 }
 
 /// A target name (`r`, `rust`). An unknown one is a syntax error (S021), never
-/// silently ignored (rfcs/0000-compilation-targets.md §5).
+/// silently ignored (rfcs/0032-compilation-targets.md §5).
 fn target_name(s: Span) -> IResult<Span, Target> {
     let (rest, word) = take_while1(|c: char| c.is_ascii_alphanumeric() || c == '_').parse(s.clone())?;
     match word.fragment().parse::<Target>() {

@@ -1,0 +1,8 @@
+title = "test files must bind a module's non-method members (zero-arg fn, plain value)"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-02"
+origin = "perso"
+checked = false
+test = true
