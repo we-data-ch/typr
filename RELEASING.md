@@ -234,7 +234,7 @@ The `coherence` job in `ci.yml` fails if a binary reappears in the index.
 ## Local development
 
 ```bash
-nu deploy.nu               # debug binary → ~/sh/typr
-./build-wasm.sh            # WASM → neighboring playground, with version.json
-nu docker/deploy.nu        # local image from the release binary
+nu scripts/dev/deploy.nu               # debug binary → ~/sh/typr
+./scripts/build/build-wasm.sh          # WASM → neighboring playground, with version.json
+nu docker/deploy.nu                    # local image from the release binary
 ```

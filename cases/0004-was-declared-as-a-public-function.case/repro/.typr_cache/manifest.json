@@ -1,0 +1,41 @@
+{
+  "cache_format": 1,
+  "typr_version": "0.6.2",
+  "test_mode": false,
+  "checked_mode": false,
+  "source_hashes": {
+    "/home/fabrice/sessions/projet/master/TypR/typr/cases/0004-was-declared-as-a-public-function.case/repro/TypR/circle.ty": 10001430036192594632,
+    "/home/fabrice/sessions/projet/master/TypR/typr/cases/0004-was-declared-as-a-public-function.case/repro/TypR/color.ty": 4113577666136763110,
+    "/home/fabrice/sessions/projet/master/TypR/typr/cases/0004-was-declared-as-a-public-function.case/repro/TypR/object.ty": 3337782690700351878,
+    "/home/fabrice/sessions/projet/master/TypR/typr/cases/0004-was-declared-as-a-public-function.case/repro/TypR/position.ty": 12243283513626098070,
+    "/home/fabrice/sessions/projet/master/TypR/typr/cases/0004-was-declared-as-a-public-function.case/repro/TypR/scene.ty": 5515985762449707747,
+    "TypR/main.ty": 3355272845422423594
+  },
+  "output_hashes": {
+    "R/circle.R": 14872910150314628810,
+    "R/color.R": 11970152288445727042,
+    "R/generic_functions.R": 11650534114107137557,
+    "R/main.R": 2396383945901394371,
+    "R/object.R": 10987030879498682640,
+    "R/position.R": 4146902770055913321,
+    "R/scene.R": 7551934283790381338,
+    "R/std.R": 2122386794023289413,
+    "R/types.R": 952910867074411783,
+    "load_module.R": 12764404020043362217,
+    "man/Circle.Rd": 10725311436842710707,
+    "man/Color.Rd": 12318169969264224330,
+    "man/Object.Rd": 16517426807623881313,
+    "man/Position.Rd": 5467417142328610454,
+    "man/Scene.Rd": 17106815094668243286,
+    "man/add.Rd": 5084139844887521504,
+    "man/circle.Rd": 4220503619533476922,
+    "man/color.Rd": 8087097090433821083,
+    "man/move.Rd": 6858625434281592266,
+    "man/new_circle.Rd": 3146419409375615004,
+    "man/new_scene.Rd": 4307943983404271544,
+    "man/object.Rd": 658923621703185184,
+    "man/position.Rd": 15365185174673621767,
+    "man/scene.Rd": 17758604703263384441
+  },
+  "devtools_input_hash": null
+}

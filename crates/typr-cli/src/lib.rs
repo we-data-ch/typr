@@ -13,7 +13,7 @@
 //! ## Usage
 //!
 //! ```bash
-//! # Install the R packages TypR needs (devtools, testthat)
+//! # Install the R packages TypR needs (devtools, roxygen2, testthat)
 //! typr init
 //!
 //! # Create a new project
@@ -72,6 +72,3 @@ pub mod vignette_renderer;
 
 // Re-export commonly used items
 pub use cli::start;
-
-// Re-export typr-core abstractions
-pub use typr_core::{Compiler, InMemorySourceProvider, SourceProvider, TranspileResult};

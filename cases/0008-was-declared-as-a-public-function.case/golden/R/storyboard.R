@@ -29,7 +29,13 @@ validate_Snapshot <- function(x) {
   if (length(missing_fields) > 0) {
     stop(paste0("Validation failed for type Snapshot: missing fields: ", paste(missing_fields, collapse = ", ")))
   }
+  for (v1 in typr_elements(x[["objects"]])) {
+    typr_check_fields(v1, c("id"), "Validation failed for type Snapshot: field 'objects'")
+    if (!inherits(v1[["id"]], "character")) stop("Validation failed for type Snapshot: field 'objects$id' must be of class character")
+    if (anyNA(v1[["id"]])) stop("Validation failed for type Snapshot: field 'objects$id' must not contain NA")
+  }
   if (!inherits(x[["time"]], "integer")) stop("Validation failed for type Snapshot: field 'time' must be of class integer")
+  if (anyNA(x[["time"]])) stop("Validation failed for type Snapshot: field 'time' must not contain NA")
   x
 }
 StoryBoard <- function(objects, snapshots, .spread = NULL) {
@@ -50,6 +56,11 @@ validate_StoryBoard <- function(x) {
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
     stop(paste0("Validation failed for type StoryBoard: missing fields: ", paste(missing_fields, collapse = ", ")))
+  }
+  for (v1 in typr_elements(x[["objects"]])) {
+    typr_check_fields(v1, c("id"), "Validation failed for type StoryBoard: field 'objects'")
+    if (!inherits(v1[["id"]], "character")) stop("Validation failed for type StoryBoard: field 'objects$id' must be of class character")
+    if (anyNA(v1[["id"]])) stop("Validation failed for type StoryBoard: field 'objects$id' must not contain NA")
   }
   x
 }

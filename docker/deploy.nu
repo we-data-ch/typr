@@ -5,6 +5,7 @@
 # Ce script sert uniquement à valider l'image avec le binaire courant.
 
 def main [--push] {
+  cd $env.FILE_PWD
   let version = (open ../Cargo.toml | get workspace.package.version)
 
   print $"Compilation du binaire local \(($version)\)..."
@@ -24,6 +25,6 @@ def main [--push] {
     docker push fabricehategekimana/typr:latest
   } else {
     print $"Image construite. Test : docker run --rm -it fabricehategekimana/typr:($version) typr --version"
-    print "Pour publier malgré tout : nu deploy.nu --push"
+    print "Pour publier malgré tout : nu docker/deploy.nu --push"
   }
 }

@@ -1,15 +1,15 @@
-﻿#!/usr/bin/env pwsh
-# Tests de install/install.ps1, sans réseau.
+#!/usr/bin/env pwsh
+# Tests de install/install.ps1, sans reseau.
 #
-# Le script ne parle qu'à une release : redirection de `/releases/latest`, flux
+# Le script ne parle qu'a une release : redirection de `/releases/latest`, flux
 # Atom, archives .zip et `checksums.txt`. Le serveur de fixtures (voir
 # fixture-server.py) reproduit ces quatre points, ce qui permet de tester le
-# chemin heureux *et* les refus — notamment le SHA falsifié, qu'on ne peut pas
+# chemin heureux *et* les refus - notamment le SHA falsifie, qu'on ne peut pas
 # produire sur une vraie release sans la compromettre.
 #
 #   pwsh install/tests/run-tests.ps1
 #
-# Le même script est exécuté par le job `install` de ci.yml.
+# Le meme script est execute par le job `install` de ci.yml.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -50,13 +50,13 @@ function Check-Rc {
 function Check-Contains {
     param([string] $Output, [string] $Needle, [string] $Message)
     if ($Output -and $Output.Contains($Needle)) { Ok $Message }
-    else { Ko $Message "« $Needle » absent de la sortie : $Output" }
+    else { Ko $Message "'$Needle' absent de la sortie : $Output" }
 }
 
 function Check-NotContains {
     param([string] $Output, [string] $Needle, [string] $Message)
     if ($Output -and $Output.Contains($Needle)) {
-        Ko $Message "« $Needle » présent alors qu'il ne devait pas l'être"
+        Ko $Message "'$Needle' present alors qu'il ne devait pas l'etre"
     }
     else { Ok $Message }
 }
@@ -71,11 +71,11 @@ function Check-Path {
 # Fixtures
 # ---------------------------------------------------------------------------
 
-# Un « binaire » de trois lignes : le script l'extrait, le copie et l'exécute
-# avec `--version`. Assez pour couvrir le chemin complet sans télécharger 11 Mo
-# ni dépendre d'une release existante.
+# Un " binaire " de trois lignes : le script l'extrait, le copie et l'execute
+# avec `--version`. Assez pour couvrir le chemin complet sans telecharger 11 Mo
+# ni dependre d'une release existante.
 function Get-Targets {
-    # Une archive par cible conceivable : le script résout sa cible à partir de
+    # Une archive par cible conceivable : le script resout sa cible a partir de
     # l'architecture de la machine, que les fixtures ne peuvent pas faire varier.
     return @(
         'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
@@ -91,8 +91,8 @@ function New-StubArchive {
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-    # Un script bat nommé typr.exe : c'est le seul format que PowerShell peut
-    # exécuter sous Linux, où la suite tourne. Le script testé s'en fiche — il
+    # Un script bat nomme typr.exe : c'est le seul format que PowerShell peut
+    # executer sous Linux, ou la suite tourne. Le script teste s'en fiche - il
     # copie et invoque le fichier sans regarder ce qu'il contient.
     Set-Content -LiteralPath (Join-Path $stage 'typr.exe') -Encoding Ascii -Value @(
         '@echo off',
@@ -100,7 +100,7 @@ function New-StubArchive {
         'echo typr-cli 0.0.0-fixture'
     )
 
-    # On zippe à la main : Compress-Archive n'est pas disponible sous Linux, et
+    # On zippe a la main : Compress-Archive n'est pas disponible sous Linux, et
     # System.IO.CompressionZipFile l'est partout.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zipPath = Join-Path $Dir $name
@@ -173,10 +173,10 @@ function Start-FixtureServer {
 # ---------------------------------------------------------------------------
 # Lancement de l'installeur
 #
-# `pwsh -File` dans un processus séparé, et non `& $InstallPs1` : le script
+# `pwsh -File` dans un processus separe, et non `& $InstallPs1` : le script
 # appelle `exit`, qui dans un appel in-process ne ferait que terminer le script
-# appelé — le code de retour se perdrait, et « refus d'un SHA falsifié » et
-# « refus d'un tag illisible » rendraient tous deux 0.
+# appele - le code de retour se perdrait, et " refus d'un SHA falsifie " et
+# " refus d'un tag illisible " rendraient tous deux 0.
 function Invoke-Install {
     param([string] $InstallDir, [string] $ExtraEnv = '', [string[]] $Options = @('-DryRun'))
 
@@ -188,7 +188,7 @@ function Invoke-Install {
     if ($ExtraEnv) { $envArgs += $ExtraEnv }
 
     # `exit $LASTEXITCODE` explicite : `& script.ps1` ne propage pas le code de
-    # sortie du script appelé vers le processus — sans cette ligne, un refus
+    # sortie du script appele vers le processus - sans cette ligne, un refus
     # 2 (usage) serait indiscernable d'un refus 1 (environnement).
     $command = ($envArgs -join '; ') + "; & '$InstallPs1' " + ($Options -join ' ') + " 2>&1; exit `$LASTEXITCODE"
 
@@ -196,10 +196,10 @@ function Invoke-Install {
     return @($out, $LASTEXITCODE)
 }
 
-# Le chemin réel de l'utilisateur est `irm … | iex`, où le script arrive comme
-# texte et non comme fichier. Ce n'est pas la même exécution que -File : on
-# vérifie que le texte survit à ce mode — notamment que son bloc `param` est
-# accepté par `iex` et que l'échec s'y propère toujours.
+# Le chemin reel de l'utilisateur est `irm ... | iex`, ou le script arrive comme
+# texte et non comme fichier. Ce n'est pas la meme execution que -File : on
+# verifie que le texte survit a ce mode - notamment que son bloc `param` est
+# accepte par `iex` et que l'echec s'y propere toujours.
 #
 # `iex` ne prend pas d'argument : les options ne sont pas transmissibles par
 # cette voie, ce qui est aussi ce que verra l'utilisateur. Les variables
@@ -238,75 +238,77 @@ function Test-Syntax {
     [System.Management.Automation.Language.Parser]::ParseFile(
         $InstallPs1, [ref]$null, [ref]$errors) | Out-Null
     if ($errors -and $errors.Count -gt 0) {
-        Ko 'install.ps1 — analyse syntaxique' ($errors | ForEach-Object { $_.Message } | Out-String)
+        Ko 'install.ps1 - analyse syntaxique' ($errors | ForEach-Object { $_.Message } | Out-String)
     }
     else {
-        Ok 'install.ps1 — analyse syntaxique'
+        Ok 'install.ps1 - analyse syntaxique'
     }
 
     # Le BOM n'est pas une coquetterie : PowerShell 5.1 lit un .ps1 sans BOM
     # comme de l'ANSI, avec la page de code de la machine. Sur un Windows
-    # français ou allemand — les deux cibles principales du projet — chaque
-    # accent de ce fichier deviendrait un caractère illisible. Le BOM est donc
-    # testé explicitement, sinon un reformatage l'effacerait sans bruit.
+    # francais ou allemand - les deux cibles principales du projet - chaque
+    # Pas de BOM : `irm ... | iex` envoie le contenu comme chaine, et un BOM
+    # U+FEFF en tete fait echouer le parsing de [CmdletBinding()]/param().
+    # Les caracteres non-ASCII sont evites dans le script pour rester
+    # compatibles avec PS 5.1 lisant les fichiers sans BOM en ANSI.
     $head = [System.IO.File]::ReadAllBytes($InstallPs1)[0..2]
     if ($head[0] -eq 0xEF -and $head[1] -eq 0xBB -and $head[2] -eq 0xBF) {
-        Ok 'install.ps1 — BOM UTF-8 présent'
+        Ko 'install.ps1 - pas de BOM UTF-8 (compat irm|iex)' (
+            "BOM UTF-8 detecte ; cela casse 'irm ... | iex' sur PS 5.1. " +
+            "Octets : $($head -join ' ')")
     }
     else {
-        Ko 'install.ps1 — BOM UTF-8 présent' (
-            'sans BOM, PowerShell 5.1 lit le fichier en ANSI et les accents cassent. ' +
-            "Octets : $($head -join ' ')")
+        Ok 'install.ps1 - pas de BOM UTF-8 (compat irm|iex)'
     }
 
     if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
         Ko 'PSScriptAnalyzer est disponible' 'module absent de l image de test'
         return
     }
-# `-Settings` avec un dictionnaire est accepté par l'API mais
-    # silencieusement ignoré dans PSScriptAnalyzer 1.25 : le nombre de
-    # constatations ne change pas, que la liste soit vide ou complète.
-    # `-ExcludeRule` est le mécanisme vérifié — un fichier jetable contenant
-    # `Write-Host` passe de 1 constatation à 0 avec, et reste à 1 sans.
+# `-Settings` avec un dictionnaire est accepte par l'API mais
+    # silencieusement ignore dans PSScriptAnalyzer 1.25 : le nombre de
+    # constatations ne change pas, que la liste soit vide ou complete.
+    # `-ExcludeRule` est le mecanisme verifie - un fichier jetable contenant
+    # `Write-Host` passe de 1 constatation a 0 avec, et reste a 1 sans.
     #
     # La liste vient du fichier de configuration, pour que les raisons soient
-    # écrites à un seul endroit.
+    # ecrites a un seul endroit.
     $excluded = (Import-PowerShellDataFile -Path $AnalyzerSettings).Excluded
     $findings = Invoke-ScriptAnalyzer -Path $InstallPs1 -ExcludeRule $excluded
     if ($findings) {
-        Ko 'install.ps1 — PSScriptAnalyzer' (
+        Ko 'install.ps1 - PSScriptAnalyzer' (
             ($findings | ForEach-Object {
                 "ligne $($_.Line) [$($_.RuleName)] $($_.Message)"
             }) -join "`n")
     }
     else {
-        Ok 'install.ps1 — PSScriptAnalyzer'
+        Ok 'install.ps1 - PSScriptAnalyzer'
     }
 }
 
 function Test-Iex {
     Write-Host 'Mode irm | iex'
-    # `irm … | iex` est la forme documentée pour Windows : le texte arrive dans
-    # la portée de l'appelant, pas comme fichier. Deux différences réelles avec
-    # `pwsh -File` sont vérifiées ici :
+    # `irm ... | iex` est la forme documentee pour Windows : le texte arrive dans
+    # la portee de l'appelant, pas comme fichier. Deux differences reelles avec
+    # `pwsh -File` sont verifiees ici :
     #
-    #   — `iex` ne transmet aucun argument. Les options (-DryRun, -Version…) sont
+    #   - `iex` ne transmet aucun argument. Les options (-DryRun, -Version...) sont
     #     inaccessibles par cette voie ; seules les variables d'environnement
-    #     passent. Le test ne peut donc pas être « juste une simulation ».
-    #   — un `exit` y termine le processus appelant. C'est voulu pour un
-    #     échec, mais cela signifie que la session interactive est perdue si le
-    #     script échoue. D'où un test d'échec : il doit bien rendre 1, et non
-    #     laisser croire à un succès.
+    #     passent. Le test ne peut donc pas etre " juste une simulation ".
+    #   - un `exit` y termine le processus appelant. C'est voulu pour un
+    #     echec, mais cela signifie que la session interactive est perdue si le
+    #     script echoue. D'ou un test d'echec : il doit bien rendre 1, et non
+    #     laisser croire a un succes.
     $dir = Work 'iex'
     $r = Invoke-InstallViaIex $dir
     Check-Rc 0 $r[1] 'iex installe et sort en 0'
-    Check-Contains $r[0] 'installé dans' 'iex installe réellement'
+    Check-Contains $r[0] 'installe dans' 'iex installe reellement'
     Check-Path (Join-Path $dir 'typr.exe') $true 'iex pose le binaire'
 
     $badDir = Work 'iex-bad'
     $r = Invoke-InstallViaIex $badDir "$($script:Origin)/inexistant"
-    Check-Rc 1 $r[1] 'iex propage un échec en 1'
-    Check-Path (Join-Path $badDir 'typr.exe') $false 'iex en échec n installe rien'
+    Check-Rc 1 $r[1] 'iex propage un echec en 1'
+    Check-Path (Join-Path $badDir 'typr.exe') $false 'iex en echec n installe rien'
 }
 
 function Test-DryRun {
@@ -315,67 +317,67 @@ function Test-DryRun {
     $r = Invoke-Install $dir
     Check-Rc 0 $r[1] '-DryRun sort en 0'
     Check-Contains $r[0] 'Simulation' '-DryRun annonce la simulation'
-    Check-Contains $r[0] 'windows-msvc' '-DryRun résout une cible Windows'
-    Check-Contains $r[0] $StableTag '-DryRun résout la dernière version stable'
+    Check-Contains $r[0] 'windows-msvc' '-DryRun resout une cible Windows'
+    Check-Contains $r[0] $StableTag '-DryRun resout la derniere version stable'
     Check-NotContains $r[0] 'Extraction' '-DryRun n''extrait rien'
     $leftover = Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue
-    if (-not $leftover) { Ok '-DryRun n''écrit rien' } else { Ko '-DryRun n''écrit rien' ($leftover.Name) }
+    if (-not $leftover) { Ok '-DryRun n''ecrit rien' } else { Ko '-DryRun n''ecrit rien' ($leftover.Name) }
 }
 
 function Test-HappyPath {
-    Write-Host 'Installation réelle'
+    Write-Host 'Installation reelle'
     $dir = Work 'default'
     $r = Invoke-Install $dir @() @()
-    Check-Rc 0 $r[1] 'installation par défaut'
-    Check-Contains $r[0] 'SHA-256 correct' 'le SHA-256 est vérifié'
-    Check-Contains $r[0] $StableTag 'la version installée est annoncée'
-    if (Test-Path (Join-Path $dir 'typr.exe')) { Ok 'le binaire est installé' }
-    else { Ko 'le binaire est installé' $r[0] }
+    Check-Rc 0 $r[1] 'installation par defaut'
+    Check-Contains $r[0] 'SHA-256 correct' 'le SHA-256 est verifie'
+    Check-Contains $r[0] $StableTag 'la version installee est annoncee'
+    if (Test-Path (Join-Path $dir 'typr.exe')) { Ok 'le binaire est installe' }
+    else { Ko 'le binaire est installe' $r[0] }
 
-    # Idempotence : relancer ne doit ni échouer ni laisser de doublon.
+    # Idempotence : relancer ne doit ni echouer ni laisser de doublon.
     $r = Invoke-Install $dir @() @()
     Check-Rc 0 $r[1] 'seconde installation (idempotence)'
-    if (Test-Path (Join-Path $dir 'typr.exe')) { Ok 'le binaire survit à la réinstallation' }
-    else { Ko 'le binaire survit à la réinstallation' }
+    if (Test-Path (Join-Path $dir 'typr.exe')) { Ok 'le binaire survit a la reinstallation' }
+    else { Ko 'le binaire survit a la reinstallation' }
 }
 
 function Test-PinnedVersion {
-    Write-Host 'Version épinglée'
+    Write-Host 'Version epinglee'
     $r = Invoke-Install (Work 'pinned') @() @('-DryRun', '-Version', $StableTag)
     Check-Rc 0 $r[1] '-Version sort en 0'
-    Check-Contains $r[0] $StableTag '-Version est respecté'
+    Check-Contains $r[0] $StableTag '-Version est respecte'
 
-    # Sans le « v » initial, comme dans le README.
+    # Sans le " v " initial, comme dans le README.
     $r = Invoke-Install (Work 'pinned2') @() @('-DryRun', '-Version', $StableTag.TrimStart('v'))
-    Check-Contains $r[0] $StableTag '-Version sans le v initial est normalisé'
+    Check-Contains $r[0] $StableTag '-Version sans le v initial est normalise'
 
     $r = Invoke-Install (Work 'pinned3') @() @('-DryRun', '-Version', 'pas-un-tag')
     Check-Rc 2 $r[1] 'un tag illisible sort en 2'
-    Check-Contains $r[0] 'tag illisible' 'le tag illisible est nommé'
+    Check-Contains $r[0] 'tag illisible' 'le tag illisible est nomme'
 }
 
 function Test-BetaChannel {
     Write-Host 'Canal beta'
     $r = Invoke-Install (Work 'beta') @() @('-DryRun', '-Channel', 'beta')
-    Check-Rc 0 $r[1] '-Channel beta résout une prerelease'
+    Check-Rc 0 $r[1] '-Channel beta resout une prerelease'
     Check-Contains $r[0] $BetaTag '-Channel beta choisit la prerelease, pas la stable'
 
     $r = Invoke-Install (Work 'beta2') @() @('-Channel', 'beta')
     Check-Rc 0 $r[1] 'installation depuis le canal beta'
-    if (Test-Path (Join-Path $script:Root 'work-beta2/typr.exe')) { Ok 'le binaire beta est installé' }
-    else { Ko 'le binaire beta est installé' $r[0] }
+    if (Test-Path (Join-Path $script:Root 'work-beta2/typr.exe')) { Ok 'le binaire beta est installe' }
+    else { Ko 'le binaire beta est installe' $r[0] }
 }
 
 function Test-BadChecksum {
-    Write-Host 'SHA-256 falsifié'
+    Write-Host 'SHA-256 falsifie'
     Set-FakeChecksum 'x86_64-pc-windows-msvc'
     $dir = Work 'badsha'
     $r = Invoke-Install $dir @() @()
-    Check-Rc 1 $r[1] 'le script refuse un SHA falsifié'
-    Check-Contains $r[0] 'SHA-256 falsifié' 'le message nomme la cause'
-    Check-Contains $r[0] "rien n'est installé" 'le message dit que rien n''est installé'
-    if (-not (Test-Path (Join-Path $dir 'typr.exe'))) { Ok 'aucun binaire n''est laissé sur le disque' }
-    else { Ko 'aucun binaire n''est laissé sur le disque' }
+    Check-Rc 1 $r[1] 'le script refuse un SHA falsifie'
+    Check-Contains $r[0] 'SHA-256 falsifie' 'le message nomme la cause'
+    Check-Contains $r[0] "rien n'est installe" 'le message dit que rien n''est installe'
+    if (-not (Test-Path (Join-Path $dir 'typr.exe'))) { Ok 'aucun binaire n''est laisse sur le disque' }
+    else { Ko 'aucun binaire n''est laisse sur le disque' }
 
     Reset-Checksums $StableTag 'x86_64-pc-windows-msvc'
 }
@@ -385,13 +387,13 @@ function Test-BadChecksumBypass {
     Set-FakeChecksum 'x86_64-pc-windows-msvc'
     $dir = Work 'nosha'
     $r = Invoke-Install $dir "`$env:TYPR_INSTALL_VERIFY='0'" @()
-    Check-Rc 0 $r[1] "TYPR_INSTALL_VERIFY=0 installe sans vérifier"
-    Check-Contains $r[0] 'désactivée' "TYPR_INSTALL_VERIFY=0 est annoncé"
+    Check-Rc 0 $r[1] "TYPR_INSTALL_VERIFY=0 installe sans verifier"
+    Check-Contains $r[0] 'desactivee' "TYPR_INSTALL_VERIFY=0 est annonce"
     Reset-Checksums $StableTag 'x86_64-pc-windows-msvc'
 }
 
 function Test-MissingChecksums {
-    Write-Host 'checksums.txt absent ou malformé'
+    Write-Host 'checksums.txt absent ou malforme'
     $dir = Join-Path $script:Root "$RepoPath/releases/download/$StableTag"
 
     # Absent
@@ -399,33 +401,33 @@ function Test-MissingChecksums {
     Remove-Item (Join-Path $dir 'checksums.txt') -Force
     $inst = Work 'nosum'
     $r = Invoke-Install $inst @() @()
-    Check-Rc 1 $r[1] 'checksums.txt absent → échec'
-    Check-Contains $r[0] 'checksums.txt introuvable' "l'absence est nommée explicitement"
-    if (-not (Test-Path (Join-Path $inst 'typr.exe'))) { Ok "rien n'est installé sans checksums.txt" }
-    else { Ko "rien n'est installé sans checksums.txt" }
+    Check-Rc 1 $r[1] 'checksums.txt absent -> echec'
+    Check-Contains $r[0] 'checksums.txt introuvable' "l'absence est nommee explicitement"
+    if (-not (Test-Path (Join-Path $inst 'typr.exe'))) { Ok "rien n'est installe sans checksums.txt" }
+    else { Ko "rien n'est installe sans checksums.txt" }
     Set-Content -LiteralPath (Join-Path $dir 'checksums.txt') -Value $saved
 
-    # Présent mais sans la ligne de cet artefact : c'est le cas de
-    # `sha256sum -c`, qui tente de vérifier les sept autres archives.
+    # Present mais sans la ligne de cet artefact : c'est le cas de
+    # `sha256sum -c`, qui tente de verifier les sept autres archives.
     $out = @($saved | Where-Object { $_ -notmatch 'windows-msvc\.zip$' })
     $out += "1111111111111111111111111111111111111111111111111111111111111111  typr-$StableTag-x86_64-pc-windows-msvc.zip.exe"
     Set-Content -LiteralPath (Join-Path $dir 'checksums.txt') -Value $out
     $inst = Work 'nosum2'
     $r = Invoke-Install $inst @() @()
-    Check-Rc 1 $r[1] 'checksums.txt sans la ligne attendue → échec'
-    Check-Contains $r[0] 'ne contient aucune ligne pour' 'la ligne manquante est nommée'
-    if (-not (Test-Path (Join-Path $inst 'typr.exe'))) { Ok "rien n'est installé sans ligne correspondante" }
-    else { Ko "rien n'est installé sans ligne correspondante" }
+    Check-Rc 1 $r[1] 'checksums.txt sans la ligne attendue -> echec'
+    Check-Contains $r[0] 'ne contient aucune ligne pour' 'la ligne manquante est nommee'
+    if (-not (Test-Path (Join-Path $inst 'typr.exe'))) { Ok "rien n'est installe sans ligne correspondante" }
+    else { Ko "rien n'est installe sans ligne correspondante" }
 
-    # Malformé : la ligne existe, le SHA est illisible.
+    # Malforme : la ligne existe, le SHA est illisible.
     Set-Content -LiteralPath (Join-Path $dir 'checksums.txt') `
         -Value "pas-un-sha  typr-$StableTag-x86_64-pc-windows-msvc.zip"
     $inst = Work 'badline'
     $r = Invoke-Install $inst @() @()
-    Check-Rc 1 $r[1] 'checksums.txt malformé → échec'
-    Check-Contains $r[0] 'malform' 'la malformation est nommée'
-    if (-not (Test-Path (Join-Path $inst 'typr.exe'))) { Ok "rien n'est installé sur une ligne malformée" }
-    else { Ko "rien n'est installé sur une ligne malformée" }
+    Check-Rc 1 $r[1] 'checksums.txt malforme -> echec'
+    Check-Contains $r[0] 'malform' 'la malformation est nommee'
+    if (-not (Test-Path (Join-Path $inst 'typr.exe'))) { Ok "rien n'est installe sur une ligne malformee" }
+    else { Ko "rien n'est installe sur une ligne malformee" }
 
     Reset-Checksums $StableTag 'x86_64-pc-windows-msvc'
 }
@@ -433,12 +435,12 @@ function Test-MissingChecksums {
 function Test-MissingRelease {
     Write-Host 'Release absente'
     $r = Invoke-Install (Work 'ghost') @() @('-Version', 'v0.0.1-does-not-exist')
-    Check-Rc 1 $r[1] 'un tag inexistant échoue'
-    Check-Contains $r[0] 'téléchargement échoué' "l'échec de téléchargement est explicite"
+    Check-Rc 1 $r[1] 'un tag inexistant echoue'
+    Check-Contains $r[0] 'telechargement echoue' "l'echec de telechargement est explicite"
 }
 
 function Test-ContainedWrites {
-    Write-Host 'Écritures contenues'
+    Write-Host 'Ecritures contenues'
     $dir = Work 'contained'
     $r = Invoke-Install $dir @() @()
     Check-Rc 0 $r[1] 'installation avec un dossier explicite'
@@ -447,14 +449,14 @@ function Test-ContainedWrites {
     else { Ko "le dossier d'installation ne contient que le binaire" ($stray.Name -join ', ') }
 
     $leftovers = Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter 'typr-install-*' -ErrorAction SilentlyContinue
-    if (-not $leftovers) { Ok 'aucun dossier temporaire laissé derrière' }
-    else { Ko 'aucun dossier temporaire laissé derrière' ($leftovers.Name -join ', ') }
+    if (-not $leftovers) { Ok 'aucun dossier temporaire laisse derriere' }
+    else { Ko 'aucun dossier temporaire laisse derriere' ($leftovers.Name -join ', ') }
 }
 
 # ---------------------------------------------------------------------------
 
 function Main {
-    Write-Host 'install.ps1 — tests'
+    Write-Host 'install.ps1 - tests'
     Write-Host ''
 
     $python = (Get-Command python3 -ErrorAction SilentlyContinue)
@@ -462,12 +464,12 @@ function Main {
 
 Test-Syntax
 
-    # Le port est choisi par le serveur ; on le récupère en lisant sa sortie.
+    # Le port est choisi par le serveur ; on le recupere en lisant sa sortie.
     New-FixtureTree
     $script:Server = Start-FixtureServer $python.Source
 
     $portLine = $script:Server.StandardOutput.ReadLine()
-    if ($portLine -notmatch 'PORT (\d+)') { Write-Error "le serveur n'a pas démarré : $portLine"; exit 1 }
+    if ($portLine -notmatch 'PORT (\d+)') { Write-Error "le serveur n'a pas demarre : $portLine"; exit 1 }
     $script:Origin = "http://127.0.0.1:$($Matches[1])"
 
     try {
@@ -488,7 +490,7 @@ Test-Syntax
     }
 
     Write-Host ''
-    Write-Host "$($script:Passed) réussis, $($script:Failed) échoués"
+    Write-Host "$($script:Passed) reussis, $($script:Failed) echoues"
     if ($script:Failed -gt 0) { exit 1 }
 }
 

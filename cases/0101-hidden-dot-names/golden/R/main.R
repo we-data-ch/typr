@@ -35,8 +35,14 @@ validate_Pt <- function(x) {
       "Validation failed for type Pt: field '.secret' must be of class integer"
     )
   }
+  if (anyNA(x[[".secret"]])) {
+    stop("Validation failed for type Pt: field '.secret' must not contain NA")
+  }
   if (!inherits(x[["x"]], "integer")) {
     stop("Validation failed for type Pt: field 'x' must be of class integer")
+  }
+  if (anyNA(x[["x"]])) {
+    stop("Validation failed for type Pt: field 'x' must not contain NA")
   }
   x
 }
@@ -96,8 +102,14 @@ validate_Seg <- function(x) {
   if (!inherits(x[["a"]], "integer")) {
     stop("Validation failed for type Seg: field 'a' must be of class integer")
   }
+  if (anyNA(x[["a"]])) {
+    stop("Validation failed for type Seg: field 'a' must not contain NA")
+  }
   if (!inherits(x[["b"]], "integer")) {
     stop("Validation failed for type Seg: field 'b' must be of class integer")
+  }
+  if (anyNA(x[["b"]])) {
+    stop("Validation failed for type Seg: field 'b' must not contain NA")
   }
   x
 }

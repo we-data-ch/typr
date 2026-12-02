@@ -1,0 +1,7 @@
+title = """`UseMethod` stub + `names <- base::names` restore for internal-generic primitives breaks roxygen2 ("cannot set an attribute on a 'builtin'")"""
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-02"
+origin = "perso"
+checked = false

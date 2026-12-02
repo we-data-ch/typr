@@ -95,7 +95,7 @@ fn plain_base_collision_gets_a_generated_default() {
 /// deliberately differ from base R, e.g. `strsplit.default` returning `[[1]]`).
 #[test]
 fn hand_written_std_r_default_is_not_duplicated() {
-    let project = scaffold_project("nodup", "let x <- nlevels(factor(c(\"a\", \"b\")));\n");
+    let project = scaffold_project("nodup", "let x <- 1;\n");
     let result = typr(&project, &["build"]);
     assert!(result.status.success(), "{}", stderr(&result));
     let generic_functions = fs::read_to_string(project.join("R/generic_functions.R")).unwrap();

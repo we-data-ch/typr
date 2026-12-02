@@ -45,6 +45,20 @@ use std::collections::HashSet;
 
 type Span<'a> = LocatedSpan<&'a str, String>;
 
+/// A reserved type word, matched whole: `int` must not match the start of
+/// `interval`, nor `Any` the start of `Anyway`.
+fn keyword<'a>(word: &'static str) -> impl Fn(Span<'a>) -> IResult<Span<'a>, Span<'a>> {
+    move |s: Span<'a>| {
+        terminated(
+            tag(word),
+            not(one_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+            )),
+        )
+        .parse(s)
+    }
+}
+
 // Handles the `name: type` and `name?: type` forms in function type signatures,
 // e.g. `(a: char, b?: int) -> .None`. The parameter name is discarded — only the
 // type (and whether the parameter is optional) matters for type checking.
@@ -510,7 +524,7 @@ fn record_type(s: Span) -> IResult<Span, Type> {
 }
 
 fn number(s: Span) -> IResult<Span, Type> {
-    let res = (tag("num"), multispace0).parse(s);
+    let res = (alt((keyword("numeric"), keyword("num"))), multispace0).parse(s);
     match res {
         Ok((s, (numtype, _))) => Ok((s, Type::Number(Tnum::Unknown, numtype.into()))),
         Err(r) => Err(r),
@@ -531,7 +545,16 @@ fn number_literal(s: Span) -> IResult<Span, Type> {
 }
 
 fn boolean(s: Span) -> IResult<Span, Type> {
-    let res = terminated(alt((tag("bool"), tag("logic"))), multispace0).parse(s);
+    let res = terminated(
+        alt((
+            keyword("boolean"),
+            keyword("bool"),
+            keyword("logical"),
+            keyword("logic"),
+        )),
+        multispace0,
+    )
+    .parse(s);
     match res {
         Ok((s, b)) => Ok((s, Type::Boolean(Tbool::Unknown, b.into()))),
         Err(r) => Err(r),
@@ -540,8 +563,8 @@ fn boolean(s: Span) -> IResult<Span, Type> {
 
 fn boolean_literal(s: Span) -> IResult<Span, Type> {
     let res = alt((
-        terminated(tag("true"), multispace0),
-        terminated(tag("false"), multispace0),
+        terminated(keyword("true"), multispace0),
+        terminated(keyword("false"), multispace0),
     ))
     .parse(s);
     match res {
@@ -569,7 +592,7 @@ fn integer_literal(s: Span) -> IResult<Span, Type> {
 }
 
 fn null_type(s: Span) -> IResult<Span, Type> {
-    let res = terminated(tag("null"), multispace0).parse(s);
+    let res = terminated(keyword("null"), multispace0).parse(s);
     match res {
         Ok((s, n)) => Ok((s, Type::Null(n.into()))),
         Err(r) => Err(r),
@@ -577,7 +600,7 @@ fn null_type(s: Span) -> IResult<Span, Type> {
 }
 
 fn na_type(s: Span) -> IResult<Span, Type> {
-    let res = terminated(tag("na"), multispace0).parse(s);
+    let res = terminated(keyword("na"), multispace0).parse(s);
     match res {
         Ok((s, n)) => Ok((s, Type::NA(n.into()))),
         Err(r) => Err(r),
@@ -758,7 +781,7 @@ fn parenthese_value(s: Span) -> IResult<Span, Type> {
 }
 
 fn chars(s: Span) -> IResult<Span, Type> {
-    let res = tag("char")(s);
+    let res = alt((keyword("character"), keyword("char"))).parse(s);
     match res {
         Ok((s, st)) => Ok((s, Type::Char(Tchar::Unknown, st.into()))),
         Err(r) => Err(r),
@@ -1008,7 +1031,7 @@ fn kinded_generic(s: Span) -> IResult<Span, Type> {
 }
 
 fn integer(s: Span) -> IResult<Span, Type> {
-    let res = (tag("int"), multispace0).parse(s);
+    let res = (alt((keyword("integer"), keyword("int"))), multispace0).parse(s);
     match res {
         Ok((s, (inttype, _))) => Ok((s.clone(), Type::Integer(Tint::Unknown, inttype.into()))),
         Err(r) => Err(r),
@@ -1016,21 +1039,21 @@ fn integer(s: Span) -> IResult<Span, Type> {
 }
 
 fn any(s: Span) -> IResult<Span, Type> {
-    match tag("Any")(s) {
+    match keyword("Any")(s) {
         Ok((s, e)) => Ok((s, Type::Any(e.into()))),
         Err(r) => Err(r),
     }
 }
 
 fn self_type(s: Span) -> IResult<Span, Type> {
-    match tag("Self")(s) {
+    match keyword("Self")(s) {
         Ok((s, e)) => Ok((s, builder::self_generic_type().set_help_data(e.into()))),
         Err(r) => Err(r),
     }
 }
 
 fn empty(s: Span) -> IResult<Span, Type> {
-    match tag("Empty")(s) {
+    match keyword("Empty")(s) {
         Ok((s, e)) => Ok((s, Type::Empty(e.into()))),
         Err(r) => Err(r),
     }
@@ -1179,8 +1202,23 @@ fn type_operator(s: Span) -> IResult<Span, TypeToken> {
 pub fn ltype(s: Span) -> IResult<Span, Type> {
     let res = many1(alt((type_operator, single_type_token))).parse(s);
     match res {
-        Ok((s, v)) => Ok((s, VectorPriority::from(v).run())),
+        Ok((s, v)) => {
+            report_adjacent_types(&v);
+            Ok((s, VectorPriority::from(v).run()))
+        }
         Err(r) => Err(r),
+    }
+}
+
+/// `int foo`: two types with no operator between them. The priority resolver
+/// only reads `type (operator type)*` and would silently drop the rest.
+fn report_adjacent_types(tokens: &[TypeToken]) {
+    let stray = tokens.windows(2).find_map(|pair| match pair {
+        [TypeToken::Expression(_), TypeToken::Expression(stray)] => Some(stray),
+        _ => None,
+    });
+    if let Some(stray) = stray {
+        push_parse_error_once(SyntaxError::AdjacentTypes(stray.get_help_data()));
     }
 }
 
@@ -1211,7 +1249,7 @@ fn type_variable(s: Span) -> IResult<Span, Type> {
 }
 
 fn unknown_function(s: Span) -> IResult<Span, Type> {
-    let res = tag("UnknownFunction").parse(s);
+    let res = keyword("UnknownFunction").parse(s);
     match res {
         Ok((s, rfunc)) => Ok((s, Type::UnknownFunction(rfunc.into()))),
         Err(r) => Err(r),

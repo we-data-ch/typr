@@ -1,0 +1,434 @@
+//! Per-field checks of the generated `validate_<Type>` functions (decisions
+//! 0038 and 0039).
+//!
+//! A field is checked against its whole declared type: base class, `NA`
+//! (rejected unless the type includes `na`), literal unions, refinements,
+//! array elements and nested records. Nested records are checked structurally
+//! and inline: a value read from JSON carries no S3 class, and a record
+//! declared in another module has no `validate_<Type>` in scope.
+
+use crate::components::context::Context;
+use crate::components::language::r_name_string;
+use crate::components::language::var::Var;
+use crate::components::r#type::argument_type::ArgumentType;
+use crate::components::r#type::tbool::Tbool;
+use crate::components::r#type::tchar::Tchar;
+use crate::components::r#type::tint::Tint;
+use crate::components::r#type::tnumber::Tnum;
+use crate::components::r#type::type_operator::TypeOperator;
+use crate::components::r#type::vector_type::VecType;
+use crate::components::r#type::Type;
+use crate::processes::transpiling::refinement_checks::wrap_set;
+use crate::processes::transpiling::{escape_r_string, escape_r_string_content};
+use crate::processes::type_checking::facets;
+use crate::processes::type_checking::flatten_operator_union;
+use crate::processes::type_checking::type_comparison::reduce_type;
+use crate::processes::type_checking::unification::type_substitution;
+use std::collections::HashSet;
+
+/// The definition of the alias `name`, `None` when it has none to look at.
+pub(crate) fn resolve_alias(context: &Context, name: &str, params: &[Type]) -> Option<Type> {
+    let var = Var::from_type(Type::Alias(
+        name.to_string(),
+        params.to_vec(),
+        false,
+        Default::default(),
+    ))?;
+    let (target, generics) = context.get_matching_alias_signature(&var)?;
+    if matches!(&target, Type::Alias(other, ..) if other == name) {
+        return None;
+    }
+    let substitutions: Vec<(Type, Type)> = generics.into_iter().zip(params.iter().cloned()).collect();
+    Some(type_substitution(&target, &substitutions))
+}
+
+/// R statements checking every field of the record (or every column of the
+/// data frame) `type_name`. Fields whose type has no runtime shape (generics,
+/// functions, tagged unions…) produce nothing: only their presence is checked.
+pub fn field_checks(context: &Context, type_name: &str, fields: &[&ArgumentType], column: bool) -> String {
+    let mut checker = Checker {
+        context,
+        type_name,
+        column,
+        expanding: HashSet::from([type_name.to_string()]),
+        loops: 0,
+    };
+    let mut lines = Vec::new();
+    for field in fields {
+        let name = r_name_string(&field.get_argument_str());
+        let target = Target {
+            accessor: format!("x[[\"{name}\"]]"),
+            path: name,
+            nullable: false,
+            in_column: column,
+            in_array: false,
+        };
+        checker.check(&field.body_type(), &target, &mut lines);
+    }
+    lines.iter().map(|l| format!("  {l}\n")).collect()
+}
+
+/// The value under check: how R reads it and how messages name it.
+#[derive(Clone)]
+struct Target {
+    accessor: String,
+    /// `adresse$ville` for a nested field.
+    path: String,
+    /// The type includes `na`.
+    nullable: bool,
+    /// The value is a whole data frame column, not a single field value.
+    in_column: bool,
+    /// The value is the atomic vector behind an array.
+    in_array: bool,
+}
+
+struct Checker<'a> {
+    context: &'a Context,
+    type_name: &'a str,
+    column: bool,
+    /// Aliases being expanded, to stop on recursive types.
+    expanding: HashSet<String>,
+    loops: usize,
+}
+
+impl Checker<'_> {
+    /// Where a refinement violation happens. Not a source position: that
+    /// would write the build machine's paths into the generated package.
+    fn location(&self) -> String {
+        format!("validate_{}", self.type_name)
+    }
+
+    /// `Validation failed for type T: field 'f'`, without the quotes.
+    fn what(&self, target: &Target) -> String {
+        let kind = if self.column { "column" } else { "field" };
+        format!(
+            "Validation failed for type {}: {} '{}'",
+            self.type_name, kind, target.path
+        )
+    }
+
+    fn fail_unless(&self, condition: &str, target: &Target, message: &str) -> String {
+        let text = escape_r_string_content(&format!("{} {}", self.what(target), message));
+        format!("if (!{condition}) stop(\"{text}\")")
+    }
+
+    fn check(&mut self, typ: &Type, target: &Target, out: &mut Vec<String>) {
+        match typ {
+            Type::Alias(name, params, _, _) => self.check_alias(name, params, target, out),
+            Type::Integer(Tint::Unknown, _) => self.check_atomic("integer", target, out),
+            Type::Number(Tnum::Unknown, _) => self.check_atomic("numeric", target, out),
+            Type::Char(Tchar::Unknown, _) => self.check_atomic("character", target, out),
+            Type::Boolean(Tbool::Unknown, _) => self.check_atomic("logical", target, out),
+            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) => {
+                self.check_literals(std::slice::from_ref(typ), target, out)
+            }
+            Type::Record(fields, _) => self.check_record(fields, target, out),
+            Type::Exact(inner, _) => self.check(inner, target, out),
+            Type::Vec(kind, _, elem, _) if !matches!(kind, VecType::DataFrame) => {
+                self.check_array(typ, elem, target, out)
+            }
+            Type::Operator(TypeOperator::Union, ..) => self.check_union(typ, target, out),
+            Type::Operator(TypeOperator::Intersection, ..) => match facets::record_facet(self.context, typ) {
+                Some(fields) => self.check_record(&fields, target, out),
+                None => {
+                    // A length refinement folds into the array type, any
+                    // other one gives a `Refined`.
+                    let reduced = reduce_type(self.context, typ);
+                    if matches!(reduced, Type::Refined(..) | Type::Vec(..)) {
+                        self.check(&reduced, target, out)
+                    }
+                }
+            },
+            Type::Refined(base, set, _) => {
+                // A refinement on an array column bears on each of its
+                // elements, like the column's own type.
+                if target.in_column && matches!(**base, Type::Vec(..)) {
+                    self.check_each(target, out, |checker, element, lines| {
+                        checker.check(typ, element, lines)
+                    });
+                    return;
+                }
+                self.check(base, target, out);
+                let value = if matches!(**base, Type::Vec(..)) {
+                    format!("typr_unwrap({})", target.accessor)
+                } else {
+                    target.accessor.clone()
+                };
+                let call = wrap_set(value, set, &self.location());
+                out.push(self.refinement_check(target, call));
+            }
+            _ => {}
+        }
+    }
+
+    fn refinement_check(&self, target: &Target, call: String) -> String {
+        format!("typr_check_refinement({}, {call})", escape_r_string(&self.what(target)))
+    }
+
+    fn check_atomic(&self, class: &str, target: &Target, out: &mut Vec<String>) {
+        let x = &target.accessor;
+        // A whole number read from JSON is an R integer, and is a valid `num`.
+        let condition = if class == "numeric" {
+            format!("is.numeric({x})")
+        } else if class == "integer" && target.in_array {
+            // Like array alias validators: whole doubles are integers.
+            format!("(is.integer({x}) || (is.numeric({x}) && all({x} == trunc({x}), na.rm = TRUE)))")
+        } else {
+            format!("inherits({x}, \"{class}\")")
+        };
+        out.push(self.fail_unless(&condition, target, &format!("must be of class {class}")));
+        if !target.nullable {
+            let text = escape_r_string(&format!("{} must not contain NA", self.what(target)));
+            out.push(format!("if (anyNA({x})) stop({text})"));
+        }
+    }
+
+    /// `"a"`, `"a" | "b"`, `1 | 2`: all of the same base type.
+    fn check_literals(&self, members: &[Type], target: &Target, out: &mut Vec<String>) {
+        let mut class = "";
+        let mut values = Vec::new();
+        for member in members {
+            let (member_class, value) = match member {
+                Type::Char(Tchar::Val(s), _) => ("character", escape_r_string(s)),
+                Type::Integer(Tint::Val(i), _) => ("integer", format!("{i}L")),
+                Type::Number(Tnum::Val(v), _) => ("numeric", v.to_string()),
+                Type::Boolean(Tbool::Val(b), _) => ("logical", b.to_string().to_uppercase()),
+                _ => return,
+            };
+            if !class.is_empty() && class != member_class {
+                return;
+            }
+            class = member_class;
+            values.push(value);
+        }
+        values.sort();
+        self.check_atomic(class, target, out);
+        out.push(format!(
+            "typr_check_enum({}, c({}), {})",
+            target.accessor,
+            values.join(", "),
+            escape_r_string(&self.what(target))
+        ));
+    }
+
+    fn check_union(&mut self, typ: &Type, target: &Target, out: &mut Vec<String>) {
+        let mut members = Vec::new();
+        self.flatten_members(typ, &mut HashSet::new(), &mut members);
+        let has_na = members.iter().any(|m| matches!(m, Type::NA(_)));
+        let has_null = members.iter().any(|m| matches!(m, Type::Null(_)));
+        members.retain(|m| !matches!(m, Type::NA(_) | Type::Null(_)));
+
+        if (has_na || has_null) && !members.is_empty() {
+            let rest = members
+                .into_iter()
+                .reduce(|a, b| Type::Operator(TypeOperator::Union, Box::new(a), Box::new(b), typ.get_help_data()))
+                .expect("members is not empty");
+            self.loops += 1;
+            let local = format!("v{}", self.loops);
+            let present = Target {
+                accessor: local.clone(),
+                nullable: target.nullable || has_na,
+                ..target.clone()
+            };
+            let mut lines = Vec::new();
+            self.check(&rest, &present, &mut lines);
+            if !lines.is_empty() {
+                let source = if has_na {
+                    format!("typr_present({})", target.accessor)
+                } else {
+                    target.accessor.clone()
+                };
+                out.push(format!("{local} <- {source}"));
+                push_block(out, &format!("if (!is.null({local}))"), lines);
+            }
+            return;
+        }
+
+        // Literals, possibly absorbed by their own base type (`char | "a"`).
+        let base = members.iter().find(|m| {
+            matches!(
+                m,
+                Type::Integer(Tint::Unknown, _)
+                    | Type::Number(Tnum::Unknown, _)
+                    | Type::Char(Tchar::Unknown, _)
+                    | Type::Boolean(Tbool::Unknown, _)
+            )
+        });
+        match base {
+            Some(base) if members.iter().all(|m| same_base(m, base)) => {
+                let base = base.clone();
+                self.check(&base, target, out)
+            }
+            Some(_) => {}
+            None => self.check_literals(&members, target, out),
+        }
+    }
+
+    /// The members of a union, looking through the aliases among them.
+    fn flatten_members(&self, typ: &Type, seen: &mut HashSet<String>, out: &mut Vec<Type>) {
+        for member in flatten_operator_union(typ) {
+            match &member {
+                Type::Alias(name, params, _, _) if seen.insert(name.clone()) => match self.resolve(name, params) {
+                    Some(target) => self.flatten_members(&target, seen, out),
+                    None => out.push(member),
+                },
+                _ => out.push(member),
+            }
+        }
+    }
+
+    fn resolve(&self, name: &str, params: &[Type]) -> Option<Type> {
+        resolve_alias(self.context, name, params)
+    }
+
+    fn check_alias(&mut self, name: &str, params: &[Type], target: &Target, out: &mut Vec<String>) {
+        if self.expanding.contains(name) {
+            return;
+        }
+        let definition = self.resolve(name, params).or_else(|| match name {
+            "Integer" => Some(Type::Integer(Tint::Unknown, Default::default())),
+            "Number" => Some(Type::Number(Tnum::Unknown, Default::default())),
+            "Character" => Some(Type::Char(Tchar::Unknown, Default::default())),
+            "Boolean" => Some(Type::Boolean(Tbool::Unknown, Default::default())),
+            _ => None,
+        });
+        if let Some(definition) = definition {
+            self.expanding.insert(name.to_string());
+            self.check(&definition, target, out);
+            self.expanding.remove(name);
+        }
+    }
+
+    fn check_record(&mut self, fields: &HashSet<ArgumentType>, target: &Target, out: &mut Vec<String>) {
+        let mut sorted: Vec<&ArgumentType> = fields.iter().collect();
+        sorted.sort_by_key(|f| f.get_argument_str());
+        // A column holds either a nested data frame, checked as a whole, or a
+        // list of records: `typr_elements` covers both.
+        if target.in_column {
+            self.check_each(target, out, |checker, element, lines| {
+                checker.check_record_fields(&sorted, element, lines)
+            });
+        } else {
+            self.check_record_fields(&sorted, target, out);
+        }
+    }
+
+    fn check_record_fields(&mut self, fields: &[&ArgumentType], target: &Target, out: &mut Vec<String>) {
+        let quoted = fields
+            .iter()
+            .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push(format!(
+            "typr_check_fields({}, c({}), {})",
+            target.accessor,
+            quoted,
+            escape_r_string(&self.what(target))
+        ));
+        for field in fields {
+            let name = r_name_string(&field.get_argument_str());
+            let nested = Target {
+                accessor: format!("{}[[\"{name}\"]]", target.accessor),
+                path: format!("{}${name}", target.path),
+                nullable: false,
+                in_column: false,
+                in_array: false,
+            };
+            self.check(&field.body_type(), &nested, out);
+        }
+    }
+
+    fn check_array(&mut self, array: &Type, elem: &Type, target: &Target, out: &mut Vec<String>) {
+        if target.in_column {
+            self.check_each(target, out, |checker, element, lines| {
+                checker.check_array(array, elem, element, lines)
+            });
+            return;
+        }
+        // `[3, int]`, `[int] & length(> 0)`: the length is part of the type.
+        let lengths = array.refinements_of();
+        if !lengths.is_trivial() {
+            let value = format!("typr_unwrap({})", target.accessor);
+            let call = wrap_set(value, &lengths, &self.location());
+            out.push(self.refinement_check(target, call));
+        }
+        self.loops += 1;
+        let local = format!("v{}", self.loops);
+        let element = Target {
+            accessor: local.clone(),
+            nullable: false,
+            in_column: false,
+            in_array: self.is_atomic(elem, &mut HashSet::new()),
+            ..target.clone()
+        };
+        let mut lines = Vec::new();
+        if element.in_array {
+            self.check(elem, &element, &mut lines);
+            if !lines.is_empty() {
+                out.push(format!("{local} <- typr_atomic({})", target.accessor));
+                // An empty JSON array is an empty list, of no particular class.
+                push_block(out, &format!("if (length({local}) > 0)"), lines);
+            }
+        } else {
+            self.check(elem, &element, &mut lines);
+            if !lines.is_empty() {
+                push_block(
+                    out,
+                    &format!("for ({local} in typr_elements({}))", target.accessor),
+                    lines,
+                );
+            }
+        }
+    }
+
+    /// Whether the elements of an array of `typ` form an atomic R vector.
+    fn is_atomic(&self, typ: &Type, seen: &mut HashSet<String>) -> bool {
+        match typ {
+            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) => true,
+            Type::NA(_) | Type::Null(_) => true,
+            Type::Refined(base, _, _) => self.is_atomic(base, seen),
+            Type::Operator(TypeOperator::Union | TypeOperator::Intersection, left, right, _) => {
+                self.is_atomic(left, seen) && (matches!(**right, Type::Property(..)) || self.is_atomic(right, seen))
+            }
+            Type::Alias(name, params, _, _) if seen.insert(name.clone()) => self
+                .resolve(name, params)
+                .is_some_and(|target| self.is_atomic(&target, seen)),
+            _ => false,
+        }
+    }
+
+    /// Checks each value held by a column.
+    fn check_each(
+        &mut self,
+        target: &Target,
+        out: &mut Vec<String>,
+        body: impl FnOnce(&mut Self, &Target, &mut Vec<String>),
+    ) {
+        self.loops += 1;
+        let local = format!("v{}", self.loops);
+        let element = Target {
+            accessor: local.clone(),
+            in_column: false,
+            ..target.clone()
+        };
+        let mut lines = Vec::new();
+        body(self, &element, &mut lines);
+        if !lines.is_empty() {
+            push_block(
+                out,
+                &format!("for ({local} in typr_elements({}))", target.accessor),
+                lines,
+            );
+        }
+    }
+}
+
+fn same_base(a: &Type, b: &Type) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+fn push_block(out: &mut Vec<String>, head: &str, lines: Vec<String>) {
+    out.push(format!("{head} {{"));
+    out.extend(lines.into_iter().map(|l| format!("  {l}")));
+    out.push("}".to_string());
+}

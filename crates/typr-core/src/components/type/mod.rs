@@ -769,6 +769,7 @@ impl Type {
                     .collect::<Vec<_>>()
             }
             Type::Tag(_, inner, _) => inner.extract_generics(),
+            Type::Refined(base, _, _) => base.extract_generics(),
             _ => vec![],
         }
     }

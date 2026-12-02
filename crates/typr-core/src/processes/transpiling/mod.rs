@@ -1,6 +1,7 @@
 pub mod checked_assertions;
 pub mod refinement_checks;
 pub mod translatable;
+pub mod validators;
 
 use crate::components::context::config::Environment;
 use crate::components::context::Context;
@@ -46,13 +47,16 @@ use std::collections::HashMap;
 /// how to escape for the R target: backslashes and double quotes must be
 /// escaped, control characters are emitted as escape sequences.
 pub fn escape_r_string(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
+    format!("\"{}\"", escape_r_string_content(s))
+}
+
+/// `escape_r_string` without the surrounding quotes.
+fn escape_r_string_content(s: &str) -> String {
+    s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\t', "\\t")
-        .replace('\r', "\\r");
-    format!("\"{}\"", escaped)
+        .replace('\r', "\\r")
 }
 
 /// Raw `typed_vec(...)` R code for an array literal, without the trailing
@@ -1562,7 +1566,8 @@ impl Lang {
         let new_name = format_backtick(expr.clone().to_r(cont).0);
 
         let (r_code, _new_name2) = Function::try_from((**body).clone())
-            .map(|_| {
+            .map(|func| {
+                let arity_zero = func.get_arg_types().is_empty();
                 let related_type = Var::try_from(expr)
                     .ok()
                     .map(|v| v.get_type())
@@ -1577,12 +1582,27 @@ impl Lang {
                     // `generic.Class` → `@method generic Class`. Only the
                     // class suffix is split off: the generic itself may
                     // hold dots (`.helper`, `as__x` → `as.x`).
+                    // A zero-parameter function has no argument to dispatch
+                    // on, so it is a plain module function, not an S3 method.
+                    // roxygen2 also rejects `@method` with fewer than two
+                    // words, so the tag is only emitted when both a generic
+                    // and a class are known.
+                    Environment::Project if arity_zero => "".to_string(),
                     Environment::Project => {
                         let bare = new_name.replace("`", "");
                         let suffix = cont.get_class_unquoted(&related_type);
                         match bare.strip_suffix(&format!(".{}", suffix)) {
-                            Some(generic) => format!("#' @method {} {}\n", generic, suffix),
-                            None => format!("#' @method {}\n", bare.replace(".", " ")),
+                            Some(generic) if !generic.is_empty() => {
+                                format!("#' @method {} {}\n", generic, suffix)
+                            }
+                            _ => {
+                                let words = bare.replace(".", " ");
+                                if words.split_whitespace().count() >= 2 {
+                                    format!("#' @method {}\n", words)
+                                } else {
+                                    "".to_string()
+                                }
+                            }
                         }
                     }
                     _ => "".to_string(),
@@ -2118,26 +2138,9 @@ impl Lang {
                     .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
                     .collect::<Vec<_>>()
                     .join(", ");
-                // Per-field type invariants, checked by class (`inherits`).
-                // Fields whose type has no reliable nominal class are only
-                // checked for presence (above).
-                let field_checks = sorted_fields
-                    .iter()
-                    .filter_map(|f| {
-                        let n = r_name_string(&f.get_argument_str());
-                        record_field_class(&f.body_type(), cont).map(|cls| {
-                            format!(
-                                "  if (!inherits(x[[\"{n}\"]], \"{cls}\")) stop(\"Validation failed for type {name}: field '{n}' must be of class {cls}\")"
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let field_checks_block = if field_checks.is_empty() {
-                    String::new()
-                } else {
-                    format!("{field_checks}\n")
-                };
+                // Per-field type invariants. Fields whose type has no runtime
+                // shape are only checked for presence (above).
+                let field_checks_block = validators::field_checks(cont, &name, &sorted_fields, false);
                 // Internal validator: pure structural invariants only.
                 // It must not reconstruct the value (that would recurse
                 // back through the constructor / annotator).
@@ -2190,25 +2193,8 @@ impl Lang {
                     .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
                     .collect::<Vec<_>>()
                     .join(", ");
-                // Per-column type invariants, checked by class
-                // (`inherits`) on the column vector.
-                let field_checks = sorted_fields
-                    .iter()
-                    .filter_map(|f| {
-                        let n = r_name_string(&f.get_argument_str());
-                        record_field_class(&f.body_type(), cont).map(|cls| {
-                            format!(
-                                "  if (!inherits(x[[\"{n}\"]], \"{cls}\")) stop(\"Validation failed for type {name}: column '{n}' must be of class {cls}\")"
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let field_checks_block = if field_checks.is_empty() {
-                    String::new()
-                } else {
-                    format!("{field_checks}\n")
-                };
+                // Per-column type invariants.
+                let field_checks_block = validators::field_checks(cont, &name, &sorted_fields, true);
                 // Row-count check: only emitted when the size index is
                 // a concrete literal (`df[3]{...}`); a generic (`#N`)
                 // or unconstrained (`df{...}`) size imposes no check.

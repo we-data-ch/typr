@@ -442,7 +442,12 @@ Each step is a commit that leaves the 868 tests green.
   *Deviations / limits:* (1) **no HTTP crate**: download and unpack shell out to `curl` and `tar`
   (the same assumption as `UVR_INSTALL_HINT`). (2) **Windows is not handled**: `rig_asset` returns
   `None` and the user gets the "no rig build" message pointing at their package manager; macOS uses
-  the `.tar.gz` and is untested. (3) The prompt names the spec (`release`), not the resolved version,
+  the `.tar.gz` and is untested. *Update 2026-12-02:* Windows is handled. `rig_asset` picks the
+  portable `rig-windows-{x86_64,arm64}-<v>.zip` (never the `.exe` installer), unpacked into
+  `%USERPROFILE%\.local` with `%SystemRoot%\System32\tar.exe` (bsdtar reads zip; Git Bash's GNU tar
+  does not). `find_r` knows rig 0.11.1's Windows user-mode layout, read from its source:
+  quick links in `%USERPROFILE%\.local\bin\R.exe`, versions in `%APPDATA%\rig\data\r\<v>\bin\R.exe`.
+  macOS uses the same layout as Linux. Still not run on a real Windows or macOS machine. (3) The prompt names the spec (`release`), not the resolved version,
   since rig is not there yet to resolve it. (4) Musl Linux gets the glibc archive.
   (5) `registry_validate::…formals_diff_flags_a_missing_export_and_an_arity_mismatch` failed once in
   the parallel run and passes alone, with or without this change: it spawns R.

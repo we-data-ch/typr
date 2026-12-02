@@ -1,0 +1,7 @@
+title = "a lowercase name is not a type"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-11-26"
+origin = "perso"
+checked = false

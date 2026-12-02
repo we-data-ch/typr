@@ -28,18 +28,21 @@ pub struct Options {
     pub check: bool,
 }
 
-/// The rig release asset for a platform, as `std::env::consts` names it.
-/// `None` when rig ships no archive we can unpack (Windows is handled by the
-/// installer, not here).
+/// The rig release asset for a platform, as `std::env::consts` names it: the
+/// portable archive (`.tar.gz`, or `.zip` on Windows) that unpacks to `bin/rig`
+/// and `share/`, never an installer (`.pkg`, `.exe`) that would need admin
+/// rights. `None` when rig ships no such archive.
 pub fn rig_asset(os: &str, arch: &str, version: &str) -> Option<String> {
-    let (platform, arch) = match (os, arch) {
-        ("linux", "x86_64") => ("linux", "x86_64"),
-        ("linux", "aarch64") => ("linux", "aarch64"),
-        ("macos", "x86_64") => ("macos", "x86_64"),
-        ("macos", "aarch64") => ("macos", "arm64"),
+    let (platform, arch, ext) = match (os, arch) {
+        ("linux", "x86_64") => ("linux", "x86_64", "tar.gz"),
+        ("linux", "aarch64") => ("linux", "aarch64", "tar.gz"),
+        ("macos", "x86_64") => ("macos", "x86_64", "tar.gz"),
+        ("macos", "aarch64") => ("macos", "arm64", "tar.gz"),
+        ("windows", "x86_64") => ("windows", "x86_64", "zip"),
+        ("windows", "aarch64") => ("windows", "arm64", "zip"),
         _ => return None,
     };
-    Some(format!("rig-{platform}-{arch}-{version}.tar.gz"))
+    Some(format!("rig-{platform}-{arch}-{version}.{ext}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -62,7 +65,7 @@ fn pick_asset(json: &str, asset_name_of: impl Fn(&str) -> Option<String>) -> Res
     let version = release.tag_name.trim_start_matches('v').to_string();
     let name = asset_name_of(&version).ok_or_else(|| {
         format!(
-            "there is no rig build for {}/{}.\n  Install R by your distribution's package manager, then re-run.",
+            "TypR cannot install rig on {}/{}.\n  Install rig yourself (https://github.com/r-lib/rig#installation) or R itself (https://cran.r-project.org), then re-run.",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
@@ -114,24 +117,34 @@ pub fn installed_matching<'a>(list: &'a [InstalledR], spec: &str) -> Option<&'a 
         .map(|(_, r)| r)
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
-/// rig on the `PATH`, else the `~/.local/bin/rig` this command installs.
+/// rig on the `PATH`, else the `~/.local/bin/rig` (`rig.exe` on Windows) this command installs.
 fn rig_program() -> Option<String> {
     if rig::rig_available() {
         return Some("rig".to_string());
     }
-    let path = home()?.join(".local/bin/rig");
-    let ok = std::process::Command::new(&path)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    ok.then(|| path.to_string_lossy().into_owned())
+    let layout = rig::RigLayout::current()?;
+    rig_locations(&layout, std::env::var_os("ProgramFiles").map(PathBuf::from))
+        .into_iter()
+        .find(|path| {
+            std::process::Command::new(path)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        })
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Where rig may be when it is not on the `PATH`: the copy this command
+/// installs, then (Windows) the one `winget install posit.rig` puts in
+/// `%ProgramFiles%\rig` without touching the `PATH`.
+fn rig_locations(layout: &rig::RigLayout, program_files: Option<PathBuf>) -> Vec<PathBuf> {
+    let exe = layout.exe_name("rig");
+    let mut out = vec![layout.bin.join(&exe)];
+    if cfg!(windows) {
+        out.extend(program_files.map(|p| p.join("rig").join(exe)));
+    }
+    out
 }
 
 fn with_program(mut cmd: Cmd, program: &str) -> Cmd {
@@ -174,6 +187,20 @@ fn curl(args: &[&str]) -> Result<std::process::Output, String> {
         })
 }
 
+/// The `tar` to unpack `asset` with, and its flags. A `.zip` (Windows) goes to
+/// the `tar.exe` Windows ships in `System32` (bsdtar, which reads zip): a
+/// GNU tar earlier on the `PATH`, as Git Bash puts there, cannot.
+fn unpacker(asset: &str, system_root: Option<PathBuf>) -> (PathBuf, &'static str) {
+    if asset.ends_with(".zip") {
+        let tar = system_root
+            .map(|r| r.join("System32").join("tar.exe"))
+            .unwrap_or_else(|| PathBuf::from("tar"));
+        (tar, "-xf")
+    } else {
+        (PathBuf::from("tar"), "-xzf")
+    }
+}
+
 /// Download rig into `~/.local` (binary in `bin/`), verified against GitHub's digest.
 fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
     let digest = asset
@@ -193,13 +220,14 @@ fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
             ));
         }
         std::fs::create_dir_all(prefix).map_err(|e| e.to_string())?;
-        let status = std::process::Command::new("tar")
-            .arg("-xzf")
+        let (program, flags) = unpacker(&asset.name, std::env::var_os("SystemRoot").map(PathBuf::from));
+        let status = std::process::Command::new(&program)
+            .arg(flags)
             .arg(&archive)
             .arg("-C")
             .arg(prefix)
             .status()
-            .map_err(|e| format!("could not run tar: {e}"))?;
+            .map_err(|e| format!("could not run {}: {e}", program.display()))?;
         status
             .success()
             .then_some(())
@@ -249,7 +277,8 @@ fn run(opts: &Options) -> Result<(), String> {
     let rig = match rig_program() {
         Some(p) => p,
         None => {
-            let target = home().ok_or("cannot find your home directory")?.join(".local");
+            let layout = rig::RigLayout::current().ok_or("cannot find your home directory")?;
+            let target = layout.bin.parent().unwrap_or(&layout.bin).to_path_buf();
             let json = String::from_utf8_lossy(
                 &curl(&["--header", "Accept: application/vnd.github+json", RELEASE_API])?.stdout,
             )
@@ -267,10 +296,17 @@ fn run(opts: &Options) -> Result<(), String> {
                 return Err("declined; nothing was installed.".to_string());
             }
             if !had_r {
-                println!("note: rig adds `. \"$HOME/.local/bin/rigenv\"` to ~/.profile on its first install and makes that R the default.");
+                if cfg!(windows) {
+                    println!(
+                        "note: rig adds {} to your user PATH on its first install and makes that R the default; open a new terminal afterwards.",
+                        layout.bin.display()
+                    );
+                } else {
+                    println!("note: rig adds `. \"$HOME/.local/bin/rigenv\"` to ~/.profile (and ~/.zprofile) on its first install and makes that R the default.");
+                }
             }
             install_rig(&asset, &target)?;
-            target.join("bin/rig").to_string_lossy().into_owned()
+            layout.bin.join(layout.exe_name("rig")).to_string_lossy().into_owned()
         }
     };
 
@@ -342,8 +378,28 @@ mod tests {
             rig_asset("macos", "x86_64", "0.11.0").unwrap(),
             "rig-macos-x86_64-0.11.0.tar.gz"
         );
+        assert_eq!(
+            rig_asset("windows", "x86_64", "0.11.1").unwrap(),
+            "rig-windows-x86_64-0.11.1.zip"
+        );
+        assert_eq!(
+            rig_asset("windows", "aarch64", "0.11.1").unwrap(),
+            "rig-windows-arm64-0.11.1.zip"
+        );
         assert_eq!(rig_asset("linux", "riscv64", "0.11.0"), None);
-        assert_eq!(rig_asset("windows", "x86_64", "0.11.0"), None);
+        assert_eq!(rig_asset("windows", "x86", "0.11.0"), None);
+    }
+
+    #[test]
+    fn zip_archives_use_the_windows_tar() {
+        let (tar, flags) = unpacker("rig-windows-x86_64-0.11.1.zip", Some(PathBuf::from(r"C:\Windows")));
+        assert_eq!(tar, PathBuf::from(r"C:\Windows").join("System32").join("tar.exe"));
+        assert_eq!(flags, "-xf");
+        assert_eq!(unpacker("rig-windows-x86_64-0.11.1.zip", None).0, PathBuf::from("tar"));
+        assert_eq!(
+            unpacker("rig-linux-x86_64-0.11.1.tar.gz", Some(PathBuf::from(r"C:\Windows"))),
+            (PathBuf::from("tar"), "-xzf")
+        );
     }
 
     const RELEASE: &str = r#"{"tag_name":"v0.11.0","assets":[
@@ -356,7 +412,7 @@ mod tests {
         assert_eq!(v, "0.11.0");
         assert_eq!(a.url, "https://example/rig.tgz");
         assert_eq!(a.digest.as_deref(), Some("sha256:ABCD"));
-        assert!(pick_asset(RELEASE, |_| None).unwrap_err().contains("no rig build"));
+        assert!(pick_asset(RELEASE, |_| None).unwrap_err().contains("cannot install rig"));
         assert!(pick_asset(RELEASE, |v| rig_asset("macos", "x86_64", v))
             .unwrap_err()
             .contains("no asset named"));

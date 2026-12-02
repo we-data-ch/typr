@@ -38,10 +38,16 @@ validate_Tab <- function(x) {
       "Validation failed for type Tab: column 'col.y' must be of class character"
     )
   }
+  if (anyNA(x[["col.y"]])) {
+    stop("Validation failed for type Tab: column 'col.y' must not contain NA")
+  }
   if (!inherits(x[["colx"]], "integer")) {
     stop(
       "Validation failed for type Tab: column 'colx' must be of class integer"
     )
+  }
+  if (anyNA(x[["colx"]])) {
+    stop("Validation failed for type Tab: column 'colx' must not contain NA")
   }
   if (nrow(x) != 2) {
     stop(paste0(

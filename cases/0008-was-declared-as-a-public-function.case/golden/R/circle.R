@@ -29,9 +29,19 @@ validate_Circle <- function(x) {
     stop(paste0("Validation failed for type Circle: missing fields: ", paste(missing_fields, collapse = ", ")))
   }
   if (!inherits(x[["fill"]], "character")) stop("Validation failed for type Circle: field 'fill' must be of class character")
+  if (anyNA(x[["fill"]])) stop("Validation failed for type Circle: field 'fill' must not contain NA")
   if (!inherits(x[["id"]], "character")) stop("Validation failed for type Circle: field 'id' must be of class character")
+  if (anyNA(x[["id"]])) stop("Validation failed for type Circle: field 'id' must not contain NA")
+  typr_check_refinement("Validation failed for type Circle: field 'position'", typr_refine_length(typr_unwrap(x[["position"]]), 2L, "validate_Circle"))
+  v1 <- typr_atomic(x[["position"]])
+  if (length(v1) > 0) {
+    if (!(is.integer(v1) || (is.numeric(v1) && all(v1 == trunc(v1), na.rm = TRUE)))) stop("Validation failed for type Circle: field 'position' must be of class integer")
+    if (anyNA(v1)) stop("Validation failed for type Circle: field 'position' must not contain NA")
+  }
   if (!inherits(x[["radius"]], "integer")) stop("Validation failed for type Circle: field 'radius' must be of class integer")
+  if (anyNA(x[["radius"]])) stop("Validation failed for type Circle: field 'radius' must not contain NA")
   if (!inherits(x[["stroke"]], "character")) stop("Validation failed for type Circle: field 'stroke' must be of class character")
+  if (anyNA(x[["stroke"]])) stop("Validation failed for type Circle: field 'stroke' must not contain NA")
   x
 }
 #' @method new_circle character

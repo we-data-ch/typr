@@ -30,6 +30,9 @@ validate_Pt <- function(x) {
   if (!inherits(x[["x_y"]], "integer")) {
     stop("Validation failed for type Pt: field 'x_y' must be of class integer")
   }
+  if (anyNA(x[["x_y"]])) {
+    stop("Validation failed for type Pt: field 'x_y' must not contain NA")
+  }
   x
 }
 `p` <- Pt(x_y = 1L |> as.Integer())

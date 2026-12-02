@@ -67,6 +67,9 @@ pub enum SyntaxError {
     /// `exact int` / `exact Point`: `exact` only prefixes a written-out record or
     /// data-frame type.
     ExactOnNonRecord(HelpData),
+    /// `int foo`: a second type where an operator or the end of the type was
+    /// expected.
+    AdjacentTypes(HelpData),
     /// `x..f()` / `r..a`: a hidden name right after the UFCS/field `.` operator.
     HiddenNameAfterDot(HelpData),
     /// `@pub let .x` / `@export let __x`: a hidden name is private by name.
@@ -102,6 +105,7 @@ impl SyntaxError {
             SyntaxError::DetachedBoundSuffix(h) => Some(h.clone()),
             SyntaxError::StructuralBoundSuffix(h) => Some(h.clone()),
             SyntaxError::ExactOnNonRecord(h) => Some(h.clone()),
+            SyntaxError::AdjacentTypes(h) => Some(h.clone()),
             SyntaxError::HiddenNameAfterDot(h) => Some(h.clone()),
             SyntaxError::UnknownTarget { help_data, .. } => Some(help_data.clone()),
             SyntaxError::ExternRName { help_data, .. } => Some(help_data.clone()),
@@ -141,6 +145,7 @@ impl SyntaxError {
             SyntaxError::ExternRName { .. } => "S022",
             SyntaxError::StructuralBoundSuffix(..) => "S023",
             SyntaxError::ExactOnNonRecord(..) => "S024",
+            SyntaxError::AdjacentTypes(..) => "S025",
             SyntaxError::WithNode(_, inner) => inner.code(),
         }
     }
@@ -214,6 +219,9 @@ impl SyntaxError {
             }
             SyntaxError::ExactOnNonRecord(_) => {
                 "`exact` must be followed by a record or data-frame type: `exact list{...}`, `exact df[...]{...}`".to_string()
+            }
+            SyntaxError::AdjacentTypes(_) => {
+                "Unexpected type: two types need an operator between them (`int | char`)".to_string()
             }
             SyntaxError::HiddenNameAfterDot(_) => {
                 "A hidden name can't follow the `.` operator (`x..f` reads as the `..` spread): write `x.__f()` or `x |> .f()`".to_string()
@@ -463,6 +471,16 @@ impl ErrorMsg for SyntaxError {
                     .text("`exact` must prefix a record or data-frame type")
                     .pos_text("Expected `list{...}` or `df[...]{...}` after `exact`")
                     .help("Write `exact list{a: int}`; to make an alias exact, declare it so: `type Point <- exact list{x: int, y: int}`")
+                    .build()
+            }
+            SyntaxError::AdjacentTypes(help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Syntax error")
+                    .pos((help_data.get_offset(), 1))
+                    .text("Unexpected type")
+                    .pos_text("Expected an operator or the end of the type")
+                    .help("Combine types with an operator (`int | char`), or end the statement with `;`")
                     .build()
             }
             SyntaxError::HiddenNameAfterDot(help_data) => {

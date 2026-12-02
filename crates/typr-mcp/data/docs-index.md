@@ -18,6 +18,7 @@ Every page on `typr.github.io/docs/`, one row each: title, Diátaxis category, o
 | Declare S3/S4 generics | How-To | Declare the types of R's S3 and S4 generic functions so TypR can check calls into R's object systems. | https://we-data-ch.github.io/typr.github.io/docs/howto/generics-signatures |
 | Connect an AI assistant via MCP | How-To | Give Claude Code, Claude Desktop, Cursor or any MCP client direct access to the TypR compiler, so it checks its own generated code instead of guessing. | https://we-data-ch.github.io/typr.github.io/docs/howto/mcp-server |
 | Type Shiny apps | How-To | Type reactive values and modules in a Shiny app built with TypR. | https://we-data-ch.github.io/typr.github.io/docs/howto/shiny-integration |
+| Describe data with TypR | How-To | Use one TypR schema to describe a dataset, validate real data in R, annotate how to generate synthetic rows, and share the description with an AI without sharing the data. | https://we-data-ch.github.io/typr.github.io/docs/howto/describe-data |
 | Reference | Reference | How the reference is organised, and what to read to understand the type system and the main language constructs. | https://we-data-ch.github.io/typr.github.io/docs/reference/intro |
 | Installation | Reference | Install the TypR compiler as a complement to an existing R installation, and verify it works. | https://we-data-ch.github.io/typr.github.io/docs/reference/installation |
 | Editor Setup | Reference | Set up TypR in VS Code, RStudio, Positron, or Vim/Neovim, all driven by the typr CLI and the typr lsp language server. | https://we-data-ch.github.io/typr.github.io/docs/reference/editor-setup |
@@ -25,6 +26,8 @@ Every page on `typr.github.io/docs/`, one row each: title, Diátaxis category, o
 | Lexicon & Literals | Reference | The fundamental tokens and literal types of TypR. | https://we-data-ch.github.io/typr.github.io/docs/reference/lexicon |
 | Bindings & Mutation | Reference | How variables are declared, destructured, and reassigned in TypR. | https://we-data-ch.github.io/typr.github.io/docs/reference/bindings-mutation |
 | Types | Reference | A comprehensive overview of the TypR type system. | https://we-data-ch.github.io/typr.github.io/docs/reference/types |
+| Refinements (refined types) | Reference | Refinement types: bounds on values and lengths such as int & (> 0), what is proven at compile time, what is checked at run time, validators and limits. | https://we-data-ch.github.io/typr.github.io/docs/reference/refinements |
+| Export a schema (typr schema) | Reference | typr schema and the MCP schema tool: the versioned JSON format of type declarations, with refinements, literal unions and na, and the syntax of #! gen annotations. | https://we-data-ch.github.io/typr.github.io/docs/reference/schema |
 | Functions | Reference | Function definitions, calling conventions, signatures, and advanced patterns. | https://we-data-ch.github.io/typr.github.io/docs/reference/functions |
 | Records & Constructors | Reference | Record types, constructors, the spread operator, and named type embedding. | https://we-data-ch.github.io/typr.github.io/docs/reference/records |
 | Unions, Tags & Pattern Matching | Reference | Tagged union types and the match expression. | https://we-data-ch.github.io/typr.github.io/docs/reference/unions-patterns |

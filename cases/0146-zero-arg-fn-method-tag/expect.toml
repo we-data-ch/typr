@@ -1,0 +1,7 @@
+# a zero-parameter function has nothing to dispatch on: plain function, no S3 tag
+[[rule]]
+file = "R/scene.R"
+must_not_contain = "@method"
+[[rule]]
+file = "R/scene.R"
+must_contain = "`new` <- (function()"

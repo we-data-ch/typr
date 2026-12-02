@@ -117,7 +117,28 @@ pub fn collect_undefined_aliases(context: &Context, ty: &Type) -> Vec<TypRError>
             .iter()
             .flat_map(|arg| collect_undefined_aliases(context, &arg.get_type()))
             .collect(),
-        Type::Tag(_, inner, _) => collect_undefined_aliases(context, inner),
+        Type::Tag(_, inner, _) | Type::Exact(inner, _) | Type::Refined(inner, _, _) => {
+            collect_undefined_aliases(context, inner)
+        }
+        Type::Operator(_, left, right, _) => {
+            let mut errors = collect_undefined_aliases(context, left);
+            errors.extend(collect_undefined_aliases(context, right));
+            errors
+        }
+        Type::Tuple(types, _) => types
+            .iter()
+            .flat_map(|t| collect_undefined_aliases(context, t))
+            .collect(),
+        Type::Interface(methods, _) => methods
+            .iter()
+            .flat_map(|m| collect_undefined_aliases(context, &m.get_type()))
+            .collect(),
+        // A lowercase name is only a type as the module prefix of
+        // `geo$Meters`, which the `Access` arm above reads itself.
+        Type::Variable(name, h) => vec![TypRError::type_error(TypeError::UnknownTypeName(
+            name.clone(),
+            h.clone(),
+        ))],
         _ => Vec::new(),
     }
 }

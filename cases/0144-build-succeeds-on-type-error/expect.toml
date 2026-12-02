@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "Type error"
+[[rule]]
+file = "@run"
+must_not_contain = "R code successfully generated"

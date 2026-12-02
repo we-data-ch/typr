@@ -1,0 +1,7 @@
+title = "two types in a row are a syntax error"
+cmd = "check"
+layer = "parse"
+status = "fixed"
+created = "2026-11-26"
+origin = "perso"
+checked = false

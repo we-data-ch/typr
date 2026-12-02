@@ -34,12 +34,13 @@ use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::*;
 use tower_lsp_server::{Client, LanguageServer, LspService, Server};
 use typr_core::components::context::Context;
-use typr_core::components::error_message::help_data::HelpData;
+use typr_core::components::error_message::help_data::{register_source, HelpData};
 use typr_core::components::error_message::syntax_error::SyntaxError;
 use typr_core::components::error_message::type_error::TypeError;
 use typr_core::components::language::var::Var;
 use typr_core::components::language::Lang;
 use typr_core::processes::parsing::parse;
+use typr_core::processes::schema::gen_annotations::check_annotations;
 
 type Span<'a> = LocatedSpan<&'a str, String>;
 
@@ -803,6 +804,9 @@ pub fn check_code_and_extract_errors(
         file_name
     };
 
+    // `#!` annotations are read back from the source: the buffer, not the disk.
+    register_source(path, content);
+
     // 1. Attempt parsing
     let span: Span = LocatedSpan::new_extra(content, path.to_string());
     let parse_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse(span)));
@@ -901,6 +905,27 @@ pub fn check_code_and_extract_errors(
                     source: Some("typr".to_string()),
                     ..Default::default()
                 });
+            }
+            // Warnings on the `#! gen` annotations, once the types are sound.
+            if !result.has_errors() {
+                let warnings = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    check_annotations(result.get_context(), &ast)
+                }));
+                for warning in warnings.unwrap_or_default() {
+                    if warning.site.get_file_name() != path {
+                        continue;
+                    }
+                    let start = offset_to_position(warning.site.get_offset(), content);
+                    let end = offset_to_position(warning.site.get_end(), content);
+                    diagnostics.push(Diagnostic {
+                        range: Range::new(start, end),
+                        severity: Some(DiagnosticSeverity::WARNING),
+                        code: Some(NumberOrString::String(warning.code().to_string())),
+                        message: warning.simple_message(),
+                        source: Some("typr".to_string()),
+                        ..Default::default()
+                    });
+                }
             }
         }
         Err(panic_info) => {
@@ -1487,6 +1512,17 @@ pub async fn run_lsp() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bad `#! gen` line is a warning on that line, read from the buffer.
+    #[test]
+    fn a_bad_gen_annotation_is_a_located_warning() {
+        let content = "#! gen qty: poisson(3)\ntype Vente <- list { qte: int };\n";
+        let (diags, _, _) = check_code_and_extract_errors(content, "annotation.ty");
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(diags[0].code, Some(NumberOrString::String("T059".to_string())));
+        assert_eq!(diags[0].range, Range::new(Position::new(0, 0), Position::new(0, 22)));
+    }
 
     /// A token containing a multi-byte char must not have its scan split
     /// mid-character, and its length must be reported in UTF-16 units (not

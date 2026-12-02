@@ -1,0 +1,7 @@
+title = "validate_<Type> checks the whole declared type of each field"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-11-26"
+origin = "perso"
+checked = false

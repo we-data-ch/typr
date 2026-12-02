@@ -47,7 +47,7 @@ syn match   typrTypesBuiltinIndexed "\v<%(df)%(\s*\[)@="
 syn match   typrTypesRefinement "\v<%(length)%(\s*\(\s*[\d<>])@="
 syn keyword typrTypesModifier exact
 syn keyword typrTypesBuiltin Vec Array Tuple Record UnknownFunction dataframe data_frame list tuple
-syn keyword typrTypesPrimitive int num char bool logic Any Empty Self
+syn keyword typrTypesPrimitive int integer num numeric char character bool boolean logic logical Any Empty Self
 syn keyword typrConstants true TRUE false FALSE null NULL na NA
 syn keyword typrKeywordsOperatorWord and or in
 syn match   typrKeywordsCast "\v<%(as\!|as)[A-Za-z0-9_]@!"

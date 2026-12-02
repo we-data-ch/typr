@@ -43,6 +43,8 @@ typr_spread_record <- function(explicit, spread) {
 }
 
 #' @title Contrat de type runtime pour le mode `typr build --checked`
+#'
+#' @description
 #' (soundness_transpilation.md Phase A). Jamais un mode de production : un
 #' oracle sémantique pour lab/ et cases/. `expected` est soit une chaîne
 #' `typeof` simple ("integer"/"double"/"character"/"logical"/"list"), soit
@@ -70,6 +72,8 @@ typr_assert_type <- function(x, expected, loc, what) {
 }
 
 #' @title Vérifications des types raffinés (`[int] & length(3)`, `int & (> 0)`)
+#'
+#' @description
 #' Émises par le compilateur seulement là où il n'a pas pu prouver le
 #' raffinement. Elles renvoient `x` pour s'insérer dans n'importe quelle
 #' expression ; `all()`/`isTRUE()` les rendent sûres face aux vecteurs et aux NA.
@@ -107,6 +111,57 @@ typr_refine_value <- function(x, lo, lo_open, hi, hi_open, loc) {
                  if (hi_open || is.infinite(hi)) ")" else "]"), call. = FALSE)
   }
   x
+}
+
+# --- Validateurs générés (validate_<Type>) ---
+
+# Préfixe l'échec d'un raffinement par le type et le champ concernés.
+typr_check_refinement <- function(what, check) {
+  tryCatch(check, error = function(e) {
+    stop(paste0(what, ": ", conditionMessage(e)), call. = FALSE)
+  })
+}
+
+typr_check_enum <- function(x, allowed, what) {
+  bad <- x[!is.na(x) & !(x %in% allowed)]
+  if (length(bad) > 0L) {
+    show <- function(v) if (is.character(v)) paste0("\"", v, "\"") else as.character(v)
+    stop(sprintf("%s must be one of %s, got %s",
+                 what, paste(show(allowed), collapse = ", "), show(bad[1L])), call. = FALSE)
+  }
+}
+
+typr_check_fields <- function(x, fields, what) {
+  missing_fields <- setdiff(fields, names(x))
+  if (length(missing_fields) > 0L) {
+    stop(sprintf("%s is missing fields: %s",
+                 what, paste(missing_fields, collapse = ", ")), call. = FALSE)
+  }
+}
+
+# Les valeurs non `NA` d'un champ `T | na`, ou NULL s'il n'y en a aucune.
+typr_present <- function(x) {
+  if (!is.atomic(x)) return(x)
+  x <- x[!is.na(x)]
+  if (length(x) == 0L) NULL else x
+}
+
+typr_unwrap <- function(x) if (inherits(x, "typed_vec")) x$data else x
+
+# Un tableau d'atomiques sous forme de vecteur (`typed_vec` ou liste venue de JSON).
+typr_atomic <- function(x) {
+  x <- typr_unwrap(x)
+  if (is.list(x) && all(vapply(x, function(e) is.atomic(e) && length(e) == 1L, logical(1)))) {
+    unlist(x)
+  } else {
+    x
+  }
+}
+
+# Les enregistrements d'un tableau. Un data frame se contrôle d'un bloc.
+typr_elements <- function(x) {
+  x <- typr_unwrap(x)
+  if (is.data.frame(x)) list(x) else x
 }
 
 # --- Génériques S3 ---
@@ -777,6 +832,7 @@ sort.default <- function(a, ...) base:::sort.default(a, ...)
 
 #' @title Invoke an implicit typeclass method (`eq`, `compare`, …) by name
 #'
+#' @description
 #' `unique.typed_vec`/`sort.typed_vec` live in std.R, sourced by
 #' `load_module.R` into their own isolated environment (`parent = baseenv()`)
 #' — a project file that `@include`s std.R gets a one-way COPY of its

@@ -26,6 +26,7 @@ validate_Id <- function(x) {
     stop(paste0("Validation failed for type Id: missing fields: ", paste(missing_fields, collapse = ", ")))
   }
   if (!inherits(x[["id"]], "character")) stop("Validation failed for type Id: field 'id' must be of class character")
+  if (anyNA(x[["id"]])) stop("Validation failed for type Id: field 'id' must not contain NA")
   x
 }
 Object <- function(id, .spread = NULL) {
@@ -47,6 +48,7 @@ validate_Object <- function(x) {
     stop(paste0("Validation failed for type Object: missing fields: ", paste(missing_fields, collapse = ", ")))
   }
   if (!inherits(x[["id"]], "character")) stop("Validation failed for type Object: field 'id' must be of class character")
+  if (anyNA(x[["id"]])) stop("Validation failed for type Object: field 'id' must not contain NA")
   x
 }
 #' @method get_object_by_id Array0
