@@ -3,28 +3,28 @@
 //! One Markdown file per decision under `decisions/` at the repository root:
 //!
 //! ```text
-//! decisions/0007-delegate-packages-to-uvr.md
+//! decisions/0007-release-from-a-single-tag-and-version.md
 //!   +++
-//!   title = "Delegate package management to uvr"
+//!   title = "Release from main with one tag and one version source"
 //!   status = "accepted"     # proposed | accepted | rejected | deprecated | superseded
-//!   date = "2026-10-19"
-//!   tags = ["toolchain"]
-//!   docs = ["rfcs/0036-rig-r-provisioning.md", "../ai_context/uvr.md"]
+//!   date = "2026-09-06"
+//!   tags = ["release", "ci"]
+//!   docs = ["RELEASING.md", "CONTRIBUTING.md"]
 //!   supersedes = ["0003"]   # optional
 //!   superseded_by = "0009"  # optional, written by `typr decision supersede`
 //!   +++
 //!   ## Context / ## Decision / ## Alternatives considered / ## Consequences / ## Revisions
 //! ```
 //!
-//! `docs` paths are relative to the repository root and are what ties a decision to its
-//! technical documentation: `typr decision check` fails on a dead one, and
+//! `docs` paths are relative to the repository root and must point inside it; they are what
+//! ties a decision to its technical documentation: `typr decision check` fails on a dead one, and
 //! `typr decision list --doc <path>` answers "which decisions rest on this document?".
 //!
 //! Accepted RFCs are decisions too. `rfcs/` is indexed on the fly and never copied, so there is
 //! no second list to keep in sync. RFCs are read-only here: they change through their own process.
 //!
-//! The directory is git-ignored, so it is resolved from the **main** working tree, which is what
-//! makes one log visible from every `git worktree`.
+//! Decisions are tracked, so the log is resolved from the current working tree: every `git
+//! worktree` has its own copy.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -474,19 +474,22 @@ fn require_docs(root: &Path, docs: &[String]) -> Result<(), String> {
 
 // ── Loading and saving ─────────────────────────────────────────────────────────
 
-/// The main working tree, even from inside a `git worktree`: `decisions/` is git-ignored, so a
-/// worktree has no copy of its own. Outside a repository, the current directory.
+/// The current working tree root, even from a subdirectory. Outside a repository, the current
+/// directory. Decisions are tracked, so each `git worktree` uses its own copy.
 fn repo_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let output = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .output();
+    let output = Command::new("git").args(["rev-parse", "--show-toplevel"]).output();
     let Ok(output) = output else { return cwd };
     if !output.status.success() {
         return cwd;
     }
-    let common_dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    common_dir.parent().map(Path::to_path_buf).unwrap_or(cwd)
+    let root = String::from_utf8_lossy(&output.stdout);
+    let root = root.trim();
+    if root.is_empty() {
+        cwd
+    } else {
+        PathBuf::from(root)
+    }
 }
 
 /// Readable decisions sorted by id, plus one message per file that could not be parsed.
