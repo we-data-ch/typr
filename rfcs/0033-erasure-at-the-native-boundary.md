@@ -1,7 +1,7 @@
-- **Status:** draft
+- **Status:** implemented
 - **RFC PR:** we-data-ch/typr#0033
 - **Tracking issue:** —
-- **Implemented in:** not yet released (develop, uncommitted)
+- **Implemented in:** v0.7.0
 - **Start date:** 2026-12-02
 
 # Erasure at the native boundary
@@ -453,5 +453,5 @@ To settle during implementation:
       --workspace` passes.
 - [ ] Documentation PR on `we-data-ch/typr.github.io` (`concepts/known-pitfalls.md`, interop
       page), landing in the same release
-- [ ] Decision 0044 moved to `accepted`, pointing to this RFC
-- [ ] `Implemented in:` filled in above
+- [x] Decision 0044 moved to `accepted`, pointing to this RFC (2026-12-03)
+- [x] `Implemented in:` filled in above

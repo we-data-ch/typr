@@ -362,11 +362,7 @@ fn is_polymorphic_param(typ: &Type, cont: &Context) -> bool {
         Type::Vec(_, _, elem, _) => is_polymorphic_param(elem, cont),
         Type::Record(fields, _) => fields.iter().any(|f| is_polymorphic_param(&f.get_type(), cont)),
         Type::Function(_, _, _) => false,
-        _ if typ.has_generic()
-            || crate::processes::type_checking::signature_normalization::has_bounded(typ) =>
-        {
-            true
-        }
+        _ if typ.has_generic() || crate::processes::type_checking::signature_normalization::has_bounded(typ) => true,
         Type::Alias(_, _, _, _) => {
             let reduced = typ.reduce(cont);
             !matches!(reduced, Type::Alias(_, _, _, _)) && reduced != *typ && is_polymorphic_param(&reduced, cont)

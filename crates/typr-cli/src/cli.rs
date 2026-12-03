@@ -165,17 +165,13 @@ enum Commands {
     },
     /// Add an R package as a dependency and resolve its external type
     /// definition into `typr.lock` when one is available.
-    Use {
-        package_name: String,
-    },
+    Use { package_name: String },
     /// List every Type Definition the `we-data-ch/registry` index has for a
     /// package, ranked exactly as `typr types add`/`typr use` would pick
     /// among them (registry.md §8.3, §13 J3) — a survey of the alternatives,
     /// not a selection. Never fails a build: an unreachable registry or an
     /// unlisted package are reported, not treated as errors.
-    Search {
-        package: String,
-    },
+    Search { package: String },
     /// Generate a `.ty` type definition for an *installed* R package by
     /// introspecting its exports (arity, argument names, presence of `...`),
     /// entirely at `#! tier: T3` — see `typR/registry.md` §6. Never fails a

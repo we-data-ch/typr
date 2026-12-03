@@ -509,7 +509,11 @@ mod tests {
 
     #[test]
     fn representation_inspecting_forwarders_erase_their_arguments() {
-        assert!(forwarders_missing_erase(STD_R).is_empty(), "{:?}", forwarders_missing_erase(STD_R));
+        assert!(
+            forwarders_missing_erase(STD_R).is_empty(),
+            "{:?}",
+            forwarders_missing_erase(STD_R)
+        );
     }
 
     #[test]

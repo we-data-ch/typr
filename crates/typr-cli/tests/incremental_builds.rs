@@ -180,19 +180,33 @@ fn single_file_test_build_is_refused_in_a_project() {
     fs::write(project.join("TypR/coords.ty"), COORDS_TY).unwrap();
 
     let out = typr(&project, &["build", "--test", "TypR/coords.ty"]);
-    assert!(!out.status.success(), "single-file test build must fail in a project: {:?}", out);
+    assert!(
+        !out.status.success(),
+        "single-file test build must fail in a project: {:?}",
+        out
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("typr test"), "error should point to `typr test`: {stderr}");
+    assert!(
+        stderr.contains("typr test"),
+        "error should point to `typr test`: {stderr}"
+    );
     assert!(
         !project.join("tests/testthat/test-coords.R").exists(),
         "a refused build must not write test files"
     );
-    assert!(!project.join("coords.R").exists(), "a refused build must not write R files");
+    assert!(
+        !project.join("coords.R").exists(),
+        "a refused build must not write R files"
+    );
 
     // Outside a project, single-file test builds keep working.
     let _ = fs::remove_file(project.join("DESCRIPTION"));
     let standalone = typr(&project, &["build", "--test", "TypR/coords.ty"]);
-    assert!(standalone.status.success(), "standalone test build failed: {:?}", standalone);
+    assert!(
+        standalone.status.success(),
+        "standalone test build failed: {:?}",
+        standalone
+    );
 
     let _ = fs::remove_dir_all(&project);
 }

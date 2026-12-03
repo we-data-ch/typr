@@ -869,7 +869,8 @@ impl Context {
     }
 
     pub fn get_type_anotations(&self) -> String {
-        let mut casts = self.aliases()
+        let mut casts = self
+            .aliases()
             .chain(
                 [
                     (Var::from_name("Integer"), builder::integer_type_default()),
@@ -934,10 +935,20 @@ impl Context {
     /// Every class name written by the `as.T` casts, quoted for R and sorted. These are the tags
     /// TypR adds to values, so `erase()` can remove them; R's implicit classes are not tags.
     fn typr_tags_of(casts: &[String]) -> Vec<String> {
-        const IMPLICIT: [&str; 7] = ["integer", "numeric", "character", "logical", "list", "double", "function"];
+        const IMPLICIT: [&str; 7] = [
+            "integer",
+            "numeric",
+            "character",
+            "logical",
+            "list",
+            "double",
+            "function",
+        ];
         let mut tags = std::collections::BTreeSet::new();
         for line in casts {
-            let Some(body) = line.split_once("struct(c(").map(|(_, b)| b) else { continue };
+            let Some(body) = line.split_once("struct(c(").map(|(_, b)| b) else {
+                continue;
+            };
             for (i, part) in body.split('\'').enumerate() {
                 if i % 2 == 1 && !part.is_empty() && !IMPLICIT.contains(&part) {
                     tags.insert(format!("\"{}\"", part));

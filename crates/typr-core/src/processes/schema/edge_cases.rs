@@ -52,12 +52,7 @@ pub fn edge_cases(context: &Context, program: &Lang) -> EdgeCases {
         warnings: Vec::new(),
     };
     let short = |key: &str| key.rsplit("::").next().unwrap_or(key).to_string();
-    let data: Vec<_> = schema
-        .types
-        .0
-        .iter()
-        .filter(|(_, d)| d.kind != "alias")
-        .collect();
+    let data: Vec<_> = schema.types.0.iter().filter(|(_, d)| d.kind != "alias").collect();
     let mut functions = Vec::new();
     for (key, declaration) in &data {
         // `validate_<Type>` takes the short name; two modules may share one.
@@ -76,7 +71,10 @@ pub fn edge_cases(context: &Context, program: &Lang) -> EdgeCases {
         let values = if declaration.kind == "record" {
             generator.record(fields, "", Some("base"))
         } else {
-            generator.frame(fields, interval(declaration.node.refine.as_ref().and_then(|r| r.length.as_ref())))
+            generator.frame(
+                fields,
+                interval(declaration.node.refine.as_ref().and_then(|r| r.length.as_ref())),
+            )
         };
         functions.push(render(&function, values));
     }
@@ -477,7 +475,13 @@ impl<'a> Generator<'a> {
                 .map(|(i, (name, atomic, values))| {
                     let plain = &values.valid[0];
                     // A column holds no `NULL`: an unchecked one is all `NA`.
-                    let cell = |c: &Case| if *atomic && c.r == "NULL" { "NA".to_string() } else { c.r.clone() };
+                    let cell = |c: &Case| {
+                        if *atomic && c.r == "NULL" {
+                            "NA".to_string()
+                        } else {
+                            c.r.clone()
+                        }
+                    };
                     let rep = |c: &Case, n: i64| match atomic {
                         true if n == 0 => format!("{}[0]", typed(&cell(c))),
                         true => format!("rep({}, {n}L)", cell(c)),
@@ -485,7 +489,11 @@ impl<'a> Generator<'a> {
                     };
                     let column = match varied {
                         Some((at, Ok(first))) if at == i && n > 1 => {
-                            let head = if *atomic { cell(first) } else { format!("list({})", first.r) };
+                            let head = if *atomic {
+                                cell(first)
+                            } else {
+                                format!("list({})", first.r)
+                            };
                             format!("c({head}, {})", rep(plain, n - 1))
                         }
                         Some((at, Ok(value) | Err(value))) if at == i => rep(value, n),
@@ -561,7 +569,14 @@ fn integers(within: Interval) -> Values {
         let inside = R_INT.contains(&n) && lo.is_none_or(|lo| n >= lo) && hi.is_none_or(|hi| n <= hi);
         let r = format!("{n}L");
         if inside && !valid.iter().any(|c: &Case| c.r == r) {
-            valid.push(case(if what.is_empty() { r.clone() } else { format!("{what} ({n})") }, r));
+            valid.push(case(
+                if what.is_empty() {
+                    r.clone()
+                } else {
+                    format!("{what} ({n})")
+                },
+                r,
+            ));
         }
     };
     match (lo, hi) {
