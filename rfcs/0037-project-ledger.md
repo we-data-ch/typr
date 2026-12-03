@@ -1,4 +1,4 @@
-- **Status:** draft
+- **Status:** accepted
 - **RFC PR:** we-data-ch/typr#0000
 - **Tracking issue:** —
 - **Implemented in:** not yet
@@ -788,7 +788,7 @@ To settle during implementation:
 - [x] Phase 3: `shipped_in` and the escape rate in `typr ledger status`
 - [x] Phase 1: first witnesses for TypR's own decisions (0037 above), prose ratio reported
 - [x] Phase 2: contract files and conformance (`processes/conformance.rs`, T063–T066, wired into `typr check`, `build` and `test`); the codes carry their help text, there is no `explain` command to feed
-- [x] Phase 2: `spec.lock`, `typr ledger init`, `typr ledger lock`, `typr ledger check`; CI runs `typr ledger verdicts` (`check` joins once `spec.lock` exists)
+- [x] Phase 2: `spec.lock`, `typr ledger init`, `typr ledger lock`, `typr ledger check`; CI runs `typr ledger verdicts` and `typr ledger check`
 - [x] `cases/NNNN-slug/` covering conformance errors (`0153`, T066; the other codes are unit-tested in `conformance.rs`)
 - [ ] Documentation PR on `we-data-ch/typr.github.io`, landing in the same release
 - [ ] `Implemented in:` filled in above
