@@ -109,6 +109,9 @@ struct CaseMeta {
     /// Version in which it was observed: gives the escape rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     found_in: Option<String>,
+    /// Version that first shipped the behaviour. With `found_in`, gives the escape rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shipped_in: Option<String>,
 }
 
 /// Directory to use as `PATH` (and, next to it, an empty `HOME`) for `fake_r`.
@@ -200,6 +203,7 @@ pub(crate) struct CaseInfo {
     pub status: String,
     pub tags: Vec<String>,
     pub found_in: Option<String>,
+    pub shipped_in: Option<String>,
 }
 
 pub(crate) fn infos(root: &Path) -> Vec<CaseInfo> {
@@ -212,6 +216,7 @@ pub(crate) fn infos(root: &Path) -> Vec<CaseInfo> {
                 status: m.status,
                 tags: m.tags,
                 found_in: m.found_in,
+                shipped_in: m.shipped_in,
             }
         })
         .collect()
@@ -656,6 +661,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
         tags: vec![],
         decisions: vec![],
         found_in: None,
+        shipped_in: None,
     };
     let _ = std::fs::write(dir.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
 
@@ -802,6 +808,7 @@ pub fn snapshot(slug_arg: Option<String>) {
         tags: vec![],
         decisions: vec![],
         found_in: None,
+        shipped_in: None,
     };
     let _ = std::fs::write(bundle.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
 

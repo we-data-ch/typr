@@ -532,6 +532,7 @@ pub fn status(json: bool) {
         }
     }
     let found_in_total: usize = by_version.values().sum();
+    let (escaped, measured) = escape_counts(&cases);
 
     let witnesses = load_witnesses(&root, None);
     let contracts = contracts(&root);
@@ -550,6 +551,9 @@ pub fn status(json: bool) {
             "cases_open": open,
             "cases_tagged": tagged,
             "cases_found_in": by_version,
+            "escaped": escaped,
+            "escape_measured": measured,
+            "escape_rate": if measured == 0 { None } else { Some(escaped as f64 / measured as f64) },
             "witnesses": witnesses.len(),
             "witness_verdicts": summarize(&outcomes),
         });
@@ -589,10 +593,45 @@ pub fn status(json: bool) {
             .map(|(v, n)| format!("{v}: {n}"))
             .collect::<Vec<_>>()
             .join(", ");
+        println!("{BOLD}Found in{RESET}  {found_in_total} case(s) with `found_in` ({versions})");
+    }
+    if measured == 0 {
+        println!("{BOLD}Escape rate{RESET}  not measured yet (a case needs both `found_in` and `shipped_in`)");
+    } else {
         println!(
-            "{BOLD}Found in{RESET}  {found_in_total} case(s) with `found_in` ({versions}). The escape rate needs the release that shipped each behaviour, which is not recorded yet."
+            "{BOLD}Escape rate{RESET}  {:.0}%  ({escaped} of {measured} measured case(s) were found in a release that already shipped the behaviour)",
+            escaped as f64 / measured as f64 * 100.0
         );
     }
+}
+
+/// `x.y.z` as numbers, so `0.10.0` sorts after `0.9.0`. A tag like `v0.7.0` is accepted.
+fn version_key(v: &str) -> Option<Vec<u64>> {
+    v.trim()
+        .trim_start_matches('v')
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect()
+}
+
+/// (escaped, measured): over the cases that carry both `found_in` and `shipped_in`, how many were
+/// found in a release at or after the one that shipped the behaviour.
+fn escape_counts(cases: &[crate::cases::CaseInfo]) -> (usize, usize) {
+    let mut escaped = 0;
+    let mut measured = 0;
+    for c in cases {
+        let (Some(f), Some(s)) = (&c.found_in, &c.shipped_in) else {
+            continue;
+        };
+        let (Some(f), Some(s)) = (version_key(f), version_key(s)) else {
+            continue;
+        };
+        measured += 1;
+        if f >= s {
+            escaped += 1;
+        }
+    }
+    (escaped, measured)
 }
 
 // ── spec.lock ──────────────────────────────────────────────────────────────────
@@ -899,6 +938,24 @@ fn verify_lock_commit(root: &Path, r: &mut Report) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escape_rate_counts_cases_found_after_shipping() {
+        let case = |f: Option<&str>, s: Option<&str>| crate::cases::CaseInfo {
+            name: "c".into(),
+            status: "fixed".into(),
+            tags: vec![],
+            found_in: f.map(String::from),
+            shipped_in: s.map(String::from),
+        };
+        let cases = vec![
+            case(Some("0.10.0"), Some("0.9.0")), // escaped, and 0.10 sorts after 0.9
+            case(Some("0.8.0"), Some("0.9.0")),  // found before it shipped
+            case(Some("0.7.0"), None),           // not measurable
+            case(None, Some("0.7.0")),           // not measurable
+        ];
+        assert_eq!(escape_counts(&cases), (1, 2));
+    }
+
     use super::*;
 
     struct TempRoot(PathBuf);

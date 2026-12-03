@@ -199,8 +199,9 @@ fn syntax_resources() -> Vec<Resource> {
             .with_description(
                 "The sanctioned ways to drop out of TypR's type system to write raw R or \
                  JavaScript ('extern', untyped 'function(...)' values, 'R { }' blocks) — what \
-                 each one checks and what it doesn't, so an agent reaches for the right one \
-                 instead of the bluntest one.",
+                 each one checks and what it doesn't. Use them only for the smallest \
+                 unavoidable interop fragment; do not wrap a whole typed function body in \
+                 `R { ... }` when typed TypR or `typr://stdlib` can express it.",
             )
             .with_mime_type("text/markdown"),
         Resource::new(CHEATSHEET_URI, "cheatsheet")
@@ -1237,7 +1238,12 @@ const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR
      gotchas, the sanctioned ways to drop out of the type system, and a side-by-side \
      R/TypR comparison (including refined types such as `int & (> 0)` and data \
      validation) — read these to write idiomatic TypR instead of R with type \
-     annotations bolted on. `typr://release-notes` lists what changed in this release \
+     annotations bolted on. When writing TypR, prefer typed TypR and functions from \
+     `typr://stdlib`; before reaching for `R { ... }`, look for a typed stdlib or \
+     TypR equivalent. Do not wrap a whole function body in `R { ... }`: keep a typed \
+     signature, write the body in TypR when possible, and use `R { ... }`/`extern` \
+     only for the smallest unavoidable interop fragment (NSE, formulas, an untyped \
+     package call), converting values at the boundary. `typr://release-notes` lists what changed in this release \
      (new behaviour, fixes) — read it when code that worked on an older TypR behaves \
      differently. `typr://docs-index` lists every page on the docs site \
      with its URL, for browsing the full table `docs_search` searches over. \

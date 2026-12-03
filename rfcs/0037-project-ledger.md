@@ -496,11 +496,13 @@ unknown fields, so existing cases keep working:
 tags = ["subtyping", "vectorization"]  # same vocabulary as decisions
 decisions = ["0033"]                   # decisions this case puts to the test
 found_in = "0.7.0"                     # version in which it was observed
+shipped_in = "0.6.0"                   # version that first shipped the behaviour
 ```
 
 Tags give the feature-interaction matrix for free: the pairs that accumulate cases (subtyping ×
-vectorization, for instance) are the ones that deserve a witness first. `found_in` gives the
-escape rate: the share of cases found after the release that shipped the behaviour.
+vectorization, for instance) are the ones that deserve a witness first. `found_in` and `shipped_in` give the
+escape rate: among the cases that carry both, the share found in a release at or after the one that
+shipped the behaviour.
 
 ### `spec.lock`
 
@@ -782,6 +784,7 @@ To settle during implementation:
 - [x] Phase 0: `## Verdict changes` section in `rfcs/0000-template.md`
 - [x] Phase 1: witness parser and `typr ledger verdicts`; `witness` and `ledger_lint` MCP tools
 - [x] Phase 1: `tags`, `decisions`, `found_in` in `cases.rs`
+- [x] Phase 3: `shipped_in` and the escape rate in `typr ledger status`
 - [x] Phase 1: first witnesses for TypR's own decisions (0037 above), prose ratio reported
 - [x] Phase 2: contract files and conformance (`processes/conformance.rs`, T063–T066, wired into `typr check`, `build` and `test`); the codes carry their help text, there is no `explain` command to feed
 - [x] Phase 2: `spec.lock`, `typr ledger init`, `typr ledger lock`, `typr ledger check`; CI runs `typr ledger verdicts` (`check` joins once `spec.lock` exists)
