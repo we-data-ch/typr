@@ -753,6 +753,7 @@ To settle before merge:
 4. **R functions in a contract.** A contract's tests may need an R function the project does not
    define. Either a separate directive marks it as imported, or contract files may only use what
    `std` and `TypR/` provide.
+   Proposed in decision 0046: the second, for the first version.
 
 To settle during implementation:
 
