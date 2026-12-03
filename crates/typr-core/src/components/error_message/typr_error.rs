@@ -12,6 +12,26 @@ pub enum TypRError {
     Syntax(SyntaxError),
 }
 
+/// Every diagnostic code the compiler declares: `SyntaxError::code`, `TypeError::code`, and the
+/// `#! gen` annotation warnings (`T058`-`T062`). Witnesses (rfcs/0037-project-ledger.md) name
+/// codes in their `#@expect` header and are reported as malformed when a code is not in this
+/// list, which catches typos and renumbered codes. `tests::codes_match_the_code_functions`
+/// keeps it in step with the `code()` functions.
+pub const CODES: &[&str] = &[
+    "S001", "S002", "S003", "S004", "S005", "S006", "S007", "S008", "S009", "S010", "S011", "S012", "S013", "S014",
+    "S015", "S016", "S017", "S018", "S019", "S020", "S021", "S022", "S023", "S024", "S025", "T001", "T002", "T003",
+    "T004", "T005", "T006", "T007", "T008", "T009", "T010", "T011", "T012", "T013", "T014", "T015", "T016", "T017",
+    "T018", "T019", "T020", "T021", "T022", "T023", "T024", "T025", "T026", "T027", "T028", "T029", "T030", "T031",
+    "T032", "T033", "T034", "T035", "T036", "T037", "T038", "T039", "T040", "T041", "T042", "T043", "T044", "T045",
+    "T046", "T047", "T048", "T049", "T050", "T051", "T052", "T053", "T054", "T055", "T056", "T057", "T058", "T059",
+    "T060", "T061", "T062",
+];
+
+/// Whether `code` is one the compiler declares (case-insensitive).
+pub fn is_known_code(code: &str) -> bool {
+    CODES.iter().any(|c| c.eq_ignore_ascii_case(code))
+}
+
 impl TypRError {
     pub fn type_error(err: TypeError) -> Self {
         TypRError::Type(err)
@@ -156,5 +176,40 @@ impl From<Vec<TypRError>> for ErrorCollector {
 impl From<TypRError> for ErrorCollector {
     fn from(error: TypRError) -> Self {
         ErrorCollector { errors: vec![error] }
+    }
+}
+
+#[cfg(test)]
+mod codes_tests {
+    use super::CODES;
+
+    /// The codes written as `=> "X000"` in the `code()` functions of the three sources.
+    fn declared(source: &str) -> Vec<String> {
+        source
+            .split("=> \"")
+            .skip(1)
+            .filter_map(|rest| rest.get(..4))
+            .filter(|c| {
+                let b = c.as_bytes();
+                (b[0] == b'S' || b[0] == b'T') && b[1..].iter().all(u8::is_ascii_digit)
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn codes_match_the_code_functions() {
+        let mut found: Vec<String> = [
+            include_str!("syntax_error.rs"),
+            include_str!("type_error.rs"),
+            include_str!("../../processes/schema/gen_annotations.rs"),
+        ]
+        .iter()
+        .flat_map(|s| declared(s))
+        .collect();
+        found.sort();
+        found.dedup();
+        let listed: Vec<String> = CODES.iter().map(|c| c.to_string()).collect();
+        assert_eq!(found, listed, "update typr_error::CODES");
     }
 }

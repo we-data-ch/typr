@@ -50,6 +50,7 @@ pub mod fuzz;
 pub mod gen_types;
 pub mod graph;
 pub mod io;
+pub mod ledger;
 pub mod md_renderer;
 pub mod metaprogramming;
 pub mod progress;

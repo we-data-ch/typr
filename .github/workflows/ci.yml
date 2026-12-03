@@ -208,6 +208,13 @@ jobs:
           tail -5 case-run.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Replay the witnesses
+        run: |
+          # rfcs/0037-project-ledger.md : un témoin est un petit programme avec un verdict
+          # déclaré (`#@expect`). Sort en erreur sur FAIL ou MALFORMED ; PENDING et READY
+          # n'échouent pas. `typr ledger check` rejoindra ce job quand spec.lock existera.
+          ./target/release/typr ledger verdicts
+
   packaging:
     name: Packaging (générateur Homebrew)
     runs-on: ubuntu-latest

@@ -59,6 +59,29 @@
     Write the message, not a description of it.
 -->
 
+## Verdict changes
+
+<!--
+  Only for projects with a ledger (rfcs/0037-project-ledger.md): what this RFC does to the
+  state. Delete the section, and say why in one line, if it changes no verdict.
+
+  1. A table of the existing witnesses (`spec/witnesses/`) whose verdict changes, with the
+     decision each one belongs to, and whether that decision is revised or superseded:
+
+     | Witness | Today | After the RFC | Decision |
+     |---|---|---|---|
+
+  2. The new witnesses, written out in full, each with the verdict it should have once the RFC
+     is implemented and `#@pending` naming this RFC. They fail today; the human moves them to
+     `spec/witnesses/` at gate 1.
+
+     ```typr
+     #@witness RFC-0000
+     #@expect compiles
+     #@pending RFC-0000
+     ```
+-->
+
 ## Gradual typing
 
 <!--

@@ -23,5 +23,6 @@ rmcp = { version = "3.2", default-features = false, features = ["server", "macro
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

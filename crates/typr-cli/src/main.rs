@@ -13,6 +13,7 @@ mod fuzz;
 mod gen_types;
 mod graph;
 mod io;
+mod ledger;
 mod md_renderer;
 mod metaprogramming;
 mod progress;

@@ -310,6 +310,11 @@ enum Commands {
         #[command(subcommand)]
         decision_command: DecisionCommands,
     },
+    /// The project ledger: spec, RFCs, decisions and cases tied together (rfcs/0037-project-ledger.md).
+    Ledger {
+        #[command(subcommand)]
+        ledger_command: LedgerCommands,
+    },
     /// Type-directed generative fuzzing (soundness_transpilation.md Phase B
     /// Stage 2): generate well-typed programs, run them under `--checked`
     /// through a real R execution, catalog genuine failures.
@@ -504,6 +509,9 @@ enum DecisionCommands {
         doc: Vec<String>,
         #[arg(long, default_value = "proposed")]
         status: String,
+        /// Who drafts it: `agent`. Without it the author is `human:` and `git config user.name`.
+        #[arg(long, value_name = "WHO")]
+        by: Option<String>,
     },
     /// Amend a decision that still stands: logs a dated note, optionally links documents.
     Revise {
@@ -536,6 +544,46 @@ enum DecisionCommands {
     },
     /// Validate the log: format, dead document links, supersede links. Exits 1 on any problem.
     Check,
+}
+
+#[derive(Subcommand, Debug)]
+enum LedgerCommands {
+    /// Create what the ledger needs and lacks (spec/witnesses/, the RFC template, the READMEs).
+    Init,
+    /// RFCs in flight, prose ratio, witnesses, open cases.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replay the witnesses (spec/witnesses/): PASS, PENDING, READY, FAIL, MALFORMED. Exits 1 on
+    /// FAIL or MALFORMED.
+    Verdicts {
+        /// Only the witnesses of this decision or RFC.
+        #[arg(long)]
+        id: Option<String>,
+        /// Instead of replaying, list the `#@expect` lines that changed since this revision:
+        /// the "verdict changes" table of a gate-1 packet.
+        #[arg(long, value_name = "REV")]
+        against: Option<String>,
+        /// Replay with another `typr` binary (the last release, say) and list the verdicts
+        /// that differ. Only compiles/rejects is compared: older releases print no codes.
+        #[arg(long, value_name = "PATH")]
+        compiler: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rewrite spec.lock. For a human, at gate 1, once the decision or RFC is accepted.
+    Lock {
+        /// The accepted decision(s) or RFC(s) that authorize the change. Repeatable.
+        #[arg(long, value_name = "ID", required = true)]
+        by: Vec<String>,
+    },
+    /// The link checker for CI (gate 2): decisions, lock, witnesses. Exits 1 on any error.
+    Check {
+        /// Also run `git verify-commit` on the last commit that touched spec.lock.
+        #[arg(long)]
+        verify: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -642,6 +690,7 @@ fn skips_r_deps_check(command: &Option<Commands>) -> bool {
         // `decision` only reads and writes Markdown files.
         Some(Commands::Init)
             | Some(Commands::Decision { .. })
+            | Some(Commands::Ledger { .. })
             | Some(Commands::SetupR { .. })
             | Some(Commands::Upgrade { .. })
             | Some(Commands::Lsp)
@@ -910,13 +959,33 @@ pub fn start() {
                 tag,
                 doc,
                 status,
-            } => crate::decisions::add(&title, tag, doc, &status),
+                by,
+            } => {
+                if by.as_deref().is_some_and(|b| b != "agent") {
+                    eprintln!("error: --by only takes `agent`; without it the author is `human:<git user.name>`");
+                    std::process::exit(1);
+                }
+                crate::decisions::add(&title, tag, doc, &status, by.is_some())
+            }
             DecisionCommands::Revise { id, note, doc } => crate::decisions::revise(&id, &note, doc),
             DecisionCommands::Status { id, status, note } => {
                 crate::decisions::set_status(&id, &status, note.as_deref())
             }
             DecisionCommands::Supersede { id, title, tag, doc } => crate::decisions::supersede(&id, &title, tag, doc),
             DecisionCommands::Check => crate::decisions::check(),
+        },
+        // $ typr ledger
+        Some(Commands::Ledger { ledger_command }) => match ledger_command {
+            LedgerCommands::Init => crate::ledger::init(),
+            LedgerCommands::Status { json } => run_with_big_stack(move || crate::ledger::status(json)),
+            LedgerCommands::Verdicts {
+                id,
+                against,
+                compiler,
+                json,
+            } => run_with_big_stack(move || crate::ledger::verdicts(id, against, compiler, json)),
+            LedgerCommands::Lock { by } => crate::ledger::lock(by),
+            LedgerCommands::Check { verify } => run_with_big_stack(move || crate::ledger::check(verify)),
         },
         // $ typr syntax
         Some(Commands::Syntax {
@@ -939,6 +1008,17 @@ pub fn start() {
             std::process::exit(1);
         }
     }
+}
+
+/// Witnesses are type-checked in process, and type checking recurses: same large-stack
+/// rationale as `Lsp`. `exit` inside `f` ends the process, as everywhere else in this CLI.
+fn run_with_big_stack<F: FnOnce() + Send + 'static>(f: F) {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 /// `typr syntax [--json] [--target tmlanguage] [--write|--check]`

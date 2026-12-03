@@ -12,6 +12,10 @@
 //!   docs = ["RELEASING.md", "CONTRIBUTING.md"]
 //!   supersedes = ["0003"]   # optional
 //!   superseded_by = "0009"  # optional, written by `typr decision supersede`
+//!   proposed_by = "agent"   # optional (rfcs/0037): "agent" or "human:<name>"
+//!   validated_by = "human:fabrice"  # optional, set when the status becomes accepted
+//!   origin = ["RFC-0042"]   # optional: RFC ids, "case:0151", or "spec"
+//!   prose = false           # optional: true when no program can express the decision
 //!   +++
 //!   ## Context / ## Decision / ## Alternatives considered / ## Consequences / ## Revisions
 //! ```
@@ -55,6 +59,8 @@ const BODY_TEMPLATE: &str = "
 ## Consequences
 
 <!-- What gets easier, what gets harder, and what would make us reopen this. -->
+
+<!-- Add a `## User impact` section when users can see the change (required when `origin` names an RFC). -->
 ";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +77,23 @@ struct Meta {
     supersedes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     superseded_by: Option<String>,
+    /// Who drafted it: `agent` or `human:<name>`. Kept apart from `validated_by` because "decided
+    /// by a human" is misleading when an LLM drafted what the human signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposed_by: Option<String>,
+    /// Who accepted it (`human:<name>`), filled when the status becomes `accepted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    validated_by: Option<String>,
+    /// What prompted it: RFC ids (`RFC-0042`), `case:0151`, or `spec`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    origin: Vec<String>,
+    /// No program can express this decision: it has no witness (`spec/witnesses/<id>/`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    prose: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +119,14 @@ struct Entry {
     supersedes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     superseded_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposed_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    validated_by: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    origin: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    prose: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     body: String,
 }
@@ -150,6 +181,18 @@ pub fn show(id: &str, json: bool) {
         let dead = if doc_exists(&root, doc) { "" } else { "  (missing)" };
         println!("doc:  {doc}{dead}");
     }
+    if let Some(who) = &entry.proposed_by {
+        println!("proposed by: {who}");
+    }
+    if let Some(who) = &entry.validated_by {
+        println!("validated by: {who}");
+    }
+    if !entry.origin.is_empty() {
+        println!("origin: {}", entry.origin.join(", "));
+    }
+    if entry.prose {
+        println!("prose: no program expresses this decision");
+    }
     if !entry.supersedes.is_empty() {
         println!("supersedes: {}", entry.supersedes.join(", "));
     }
@@ -162,10 +205,25 @@ pub fn show(id: &str, json: bool) {
     println!("file: {}\n{}", entry.path, entry.body.trim_end());
 }
 
-pub fn add(title: &str, tags: Vec<String>, docs: Vec<String>, status: &str) {
+/// `by_agent`: the draft comes from an agent (`--by agent`); otherwise from `git config user.name`.
+pub fn add(title: &str, tags: Vec<String>, docs: Vec<String>, status: &str, by_agent: bool) {
     let root = repo_root();
-    let created = or_die(create(&root, title, tags, docs, status, None));
+    let author = if by_agent { "agent".to_string() } else { human_author() };
+    let created = or_die(create_as(&root, title, tags, docs, status, None, &author));
     print_created(&created);
+}
+
+/// `human:<git user.name>`; `human:unknown` when git has no name.
+fn human_author() -> String {
+    let name = Command::new("git")
+        .args(["config", "user.name"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    format!("human:{name}")
 }
 
 pub fn revise(id: &str, note: &str, docs: Vec<String>) {
@@ -211,6 +269,18 @@ fn create(
     status: &str,
     replaces: Option<&Decision>,
 ) -> Result<Decision, String> {
+    create_as(root, title, tags, docs, status, replaces, &human_author())
+}
+
+fn create_as(
+    root: &Path,
+    title: &str,
+    tags: Vec<String>,
+    docs: Vec<String>,
+    status: &str,
+    replaces: Option<&Decision>,
+    proposed_by: &str,
+) -> Result<Decision, String> {
     if !STATUSES.contains(&status) || status == "superseded" {
         return Err(format!(
             "cannot create a decision with status `{status}` (use proposed, accepted, rejected or deprecated)"
@@ -255,6 +325,10 @@ fn create(
             docs,
             supersedes: replaces.map(|old| vec![old.id.clone()]).unwrap_or_default(),
             superseded_by: None,
+            proposed_by: Some(proposed_by.to_string()),
+            validated_by: None,
+            origin: vec![],
+            prose: false,
         },
         body,
     };
@@ -304,6 +378,10 @@ fn change_status(root: &Path, id: &str, status: &str, note: Option<&str>) -> Res
         None => format!("Status {} -> {status}.", decision.meta.status),
     };
     decision.meta.status = status.to_string();
+    if status == "accepted" {
+        // The human who accepts signs, whoever drafted it.
+        decision.meta.validated_by = Some(human_author());
+    }
     decision.body = append_revision(&decision.body, &crate::cases::current_date(), &entry);
     save(&decision)?;
     Ok(decision)
@@ -321,7 +399,9 @@ fn replace(root: &Path, id: &str, title: &str, tags: Vec<String>, docs: Vec<Stri
     }
     let tags = merged(&old.meta.tags, tags);
     let docs = merged(&old.meta.docs, docs);
-    let created = create(root, title, tags, docs, "accepted", Some(&old))?;
+    let mut created = create(root, title, tags, docs, "accepted", Some(&old))?;
+    created.meta.validated_by = Some(human_author());
+    save(&created)?;
 
     let entry = format!("Superseded by {}: {}", created.id, created.meta.title);
     old.meta.status = "superseded".to_string();
@@ -369,6 +449,51 @@ fn append_revision(body: &str, date: &str, note: &str) -> String {
     format!("{}\n", out.join("\n").trim_end())
 }
 
+// ── Read access for `typr ledger` ──────────────────────────────────────────────
+
+/// What `typr ledger` needs to know about a decision.
+#[derive(Debug, Clone)]
+pub(crate) struct Info {
+    pub id: String,
+    pub status: String,
+    pub date: String,
+    pub superseded_by: Option<String>,
+    pub prose: bool,
+}
+
+pub(crate) fn infos(root: &Path) -> Vec<Info> {
+    load_decisions(root)
+        .0
+        .into_iter()
+        .map(|d| Info {
+            id: d.id,
+            status: d.meta.status,
+            date: d.meta.date,
+            superseded_by: d.meta.superseded_by,
+            prose: d.meta.prose,
+        })
+        .collect()
+}
+
+/// The status of a decision (`0046`) or an RFC (`RFC-0042`).
+pub(crate) fn status_of(root: &Path, id: &str) -> Result<String, String> {
+    find_entry(root, id).map(|e| e.status)
+}
+
+/// Every RFC with its status, from `rfcs/`.
+pub(crate) fn rfc_statuses(root: &Path) -> Vec<(String, String)> {
+    load_rfcs(root).into_iter().map(|e| (e.id, e.status)).collect()
+}
+
+/// The problems `typr decision check` would report.
+pub(crate) fn problems(root: &Path) -> Vec<String> {
+    check_errors(root)
+}
+
+pub(crate) fn author() -> String {
+    human_author()
+}
+
 // ── Checking ───────────────────────────────────────────────────────────────────
 
 fn check_errors(root: &Path) -> Vec<String> {
@@ -405,6 +530,41 @@ fn check_errors(root: &Path) -> Vec<String> {
         if d.meta.status == "accepted" && section_text(&d.body, "## Decision").is_empty() {
             errors.push(format!("{id}: accepted, but its `## Decision` section is empty"));
         }
+        for (field, who) in [
+            ("proposed_by", &d.meta.proposed_by),
+            ("validated_by", &d.meta.validated_by),
+        ] {
+            if let Some(who) = who {
+                if !valid_author(who, field == "validated_by") {
+                    errors.push(format!(
+                        "{id}: `{field} = \"{who}\"` is not {}",
+                        if field == "validated_by" {
+                            "`human:<name>` (only a human validates)"
+                        } else {
+                            "`agent` or `human:<name>`"
+                        }
+                    ));
+                }
+            }
+        }
+        if d.meta.status == "accepted"
+            && d.meta.proposed_by.as_deref() == Some("agent")
+            && d.meta.validated_by.is_none()
+        {
+            errors.push(format!(
+                "{id}: accepted and proposed by an agent, but `validated_by` is empty (a human accepts with `typr decision status {id} accepted`)"
+            ));
+        }
+        for origin in &d.meta.origin {
+            if let Err(e) = check_origin(root, origin) {
+                errors.push(format!("{id}: origin `{origin}` {e}"));
+            }
+        }
+        if d.meta.origin.iter().any(|o| is_rfc_id(o)) && section_text(&d.body, "## User impact").is_empty() {
+            errors.push(format!(
+                "{id}: its origin names an RFC, so it needs a `## User impact` section"
+            ));
+        }
         for target in &d.meta.supersedes {
             match decisions.iter().find(|other| other.id == *target) {
                 None => errors.push(format!("{id}: supersedes unknown decision {target}")),
@@ -431,6 +591,39 @@ fn check_errors(root: &Path) -> Vec<String> {
         }
     }
     errors
+}
+
+/// `agent` or `human:<name>`; with `human_only`, only the latter.
+fn valid_author(who: &str, human_only: bool) -> bool {
+    (!human_only && who == "agent") || who.strip_prefix("human:").is_some_and(|n| !n.trim().is_empty())
+}
+
+/// An origin names an existing RFC (`RFC-0042`), an existing case (`case:0151`), or is `spec`.
+fn check_origin(root: &Path, origin: &str) -> Result<(), String> {
+    if origin == "spec" {
+        return Ok(());
+    }
+    if is_rfc_id(origin) {
+        return match find_entry(root, origin) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!("does not name an existing RFC ({e})")),
+        };
+    }
+    if let Some(case) = origin.strip_prefix("case:") {
+        let padded = format!("{case:0>4}");
+        let found = std::fs::read_dir(root.join("cases"))
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .any(|e| e.file_name().to_string_lossy().starts_with(&padded))
+            })
+            .unwrap_or(false);
+        return if found {
+            Ok(())
+        } else {
+            Err("does not name an existing case".to_string())
+        };
+    }
+    Err("is not an RFC id (`RFC-0042`), `case:<id>` or `spec`".to_string())
 }
 
 /// A section's text with HTML comments removed, so an untouched template counts as empty.
@@ -476,7 +669,7 @@ fn require_docs(root: &Path, docs: &[String]) -> Result<(), String> {
 
 /// The current working tree root, even from a subdirectory. Outside a repository, the current
 /// directory. Decisions are tracked, so each `git worktree` uses its own copy.
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let output = Command::new("git").args(["rev-parse", "--show-toplevel"]).output();
     let Ok(output) = output else { return cwd };
@@ -629,6 +822,10 @@ fn decision_entry(root: &Path, decision: Decision) -> Entry {
         path,
         supersedes: decision.meta.supersedes,
         superseded_by: decision.meta.superseded_by,
+        proposed_by: decision.meta.proposed_by,
+        validated_by: decision.meta.validated_by,
+        origin: decision.meta.origin,
+        prose: decision.meta.prose,
         body: decision.body,
     }
 }
@@ -677,6 +874,10 @@ fn parse_rfc(file_name: &str, text: String) -> Entry {
         path,
         supersedes: vec![],
         superseded_by: None,
+        proposed_by: None,
+        validated_by: None,
+        origin: vec![],
+        prose: false,
         body: text,
     }
 }
@@ -1045,5 +1246,81 @@ mod tests {
             ..Default::default()
         })
         .is_empty());
+    }
+
+    #[test]
+    fn authorship_is_recorded_and_an_agent_draft_needs_a_human_to_accept() {
+        let root = TempRoot::new();
+        let draft = create_as(&root.0, "Drafted", vec![], vec![], "proposed", None, "agent").unwrap();
+        assert_eq!(draft.meta.proposed_by.as_deref(), Some("agent"));
+        assert_eq!(draft.meta.validated_by, None);
+        assert_eq!(find_decision(&root.0, "1").unwrap().meta, draft.meta, "round trip");
+
+        // Accepted by hand-editing the status: no validator, the check refuses.
+        let mut d = find_decision(&root.0, "1").unwrap();
+        d.meta.status = "accepted".into();
+        save(&d).unwrap();
+        fill_decision_section(&root.0, "1");
+        let errors = check_errors(&root.0).join("\n");
+        assert!(errors.contains("`validated_by` is empty"), "{errors}");
+
+        // `typr decision status 1 accepted` signs it.
+        let mut d = find_decision(&root.0, "1").unwrap();
+        d.meta.status = "proposed".into();
+        save(&d).unwrap();
+        let accepted = change_status(&root.0, "1", "accepted", None).unwrap();
+        assert!(accepted
+            .meta
+            .validated_by
+            .as_deref()
+            .is_some_and(|w| w.starts_with("human:")));
+        assert_eq!(check_errors(&root.0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn origin_and_author_shapes_are_checked() {
+        let root = TempRoot::new();
+        std::fs::create_dir_all(root.0.join("rfcs")).unwrap();
+        std::fs::create_dir_all(root.0.join("cases/0151-x")).unwrap();
+        std::fs::write(root.0.join("rfcs/0042-thing.md"), "- **Status:** draft\n\n# Thing\n").unwrap();
+        let mut d = new_decision(&root.0, "Thing");
+        d.meta.proposed_by = Some("robot".into());
+        d.meta.validated_by = Some("agent".into());
+        d.meta.origin = vec![
+            "RFC-0042".into(),
+            "case:151".into(),
+            "spec".into(),
+            "RFC-0099".into(),
+            "case:9".into(),
+            "x".into(),
+        ];
+        save(&d).unwrap();
+        let errors = check_errors(&root.0).join("\n");
+        for expected in [
+            "`proposed_by = \"robot\"`",
+            "`validated_by = \"agent\"`",
+            "origin `RFC-0099`",
+            "origin `case:9`",
+            "origin `x`",
+            "needs a `## User impact`",
+        ] {
+            assert!(errors.contains(expected), "missing `{expected}` in:\n{errors}");
+        }
+        assert!(!errors.contains("origin `RFC-0042` "), "{errors}");
+        assert!(!errors.contains("origin `case:151`"), "{errors}");
+        assert!(!errors.contains("origin `spec`"), "{errors}");
+    }
+
+    #[test]
+    fn old_front_matter_without_the_new_fields_still_parses() {
+        let d = parse_decision(
+            Path::new("0001-x.md"),
+            "+++\ntitle = \"T\"\nstatus = \"accepted\"\ndate = \"2026-01-01\"\n+++\n## Decision\n\nx\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (d.meta.proposed_by, d.meta.prose, d.meta.origin.len()),
+            (None, false, 0)
+        );
     }
 }
