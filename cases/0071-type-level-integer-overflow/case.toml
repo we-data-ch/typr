@@ -5,3 +5,4 @@ status = "fixed"
 created = "2026-09-29"
 origin = "perso"
 checked = false
+tags = ["soundness"]

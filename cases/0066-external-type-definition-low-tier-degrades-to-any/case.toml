@@ -4,3 +4,4 @@ layer = "type"
 status = "fixed"
 created = "2026-09-13"
 origin = "perso"
+tags = ["external-definitions", "soundness"]
