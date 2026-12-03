@@ -1,0 +1,1 @@
+let distance <- fn(a: Meters): int { a };

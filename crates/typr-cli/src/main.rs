@@ -5,6 +5,7 @@
 mod cache;
 mod cases;
 mod cli;
+mod contracts;
 mod decisions;
 mod download;
 mod engine;

@@ -1,4 +1,5 @@
 pub mod availability;
+pub mod conformance;
 pub mod ir;
 pub mod parsing;
 pub mod rust_backend;

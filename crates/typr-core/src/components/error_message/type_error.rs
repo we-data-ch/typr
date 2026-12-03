@@ -198,6 +198,16 @@ pub enum TypeError {
     /// A lowercase name that is no built-in type, used where a type is
     /// expected (`type Fab <- fab;`, a field typed `strin`).
     UnknownTypeName(String, HelpData),
+    /// A contract file defines something instead of declaring it: the name
+    /// (rfcs/0037-project-ledger.md, "Contract files and conformance").
+    ContractBody(String, HelpData),
+    /// A type declared in a contract file is declared again in `TypR/`.
+    ContractRedeclared(String, HelpData),
+    /// `@name: T;` in a contract, with no definition of `name` in `TypR/`.
+    ContractMissing(String, Type, HelpData),
+    /// `@name: T;` in a contract, defined in `TypR/` with another signature:
+    /// `(name, promised, found)`.
+    ContractMismatch(String, Type, Type, HelpData),
 }
 
 /// Payload of [`TypeError::NotExportable`].
@@ -274,6 +284,10 @@ impl TypeError {
             TypeError::KindMismatch(_, _, h) => Some(h.clone()),
             TypeError::SelfOutsideContext(h) => Some(h.clone()),
             TypeError::UnknownTypeName(_, h) => Some(h.clone()),
+            TypeError::ContractBody(_, h) => Some(h.clone()),
+            TypeError::ContractRedeclared(_, h) => Some(h.clone()),
+            TypeError::ContractMissing(_, _, h) => Some(h.clone()),
+            TypeError::ContractMismatch(_, _, _, h) => Some(h.clone()),
             TypeError::NonTrailingDefaultParam(_, h) => Some(h.clone()),
             TypeError::PrivateImport(_, _, h) => Some(h.clone()),
             TypeError::CircularModuleDependency { help_data: h, .. } => Some(h.clone()),
@@ -369,6 +383,10 @@ impl TypeError {
             TypeError::RecordReturnNotCaller(..) => "T055",
             TypeError::ExactMismatch(..) => "T056",
             TypeError::UnknownTypeName(..) => "T057",
+            TypeError::ContractBody(..) => "T063",
+            TypeError::ContractRedeclared(..) => "T064",
+            TypeError::ContractMissing(..) => "T065",
+            TypeError::ContractMismatch(..) => "T066",
         }
     }
 
@@ -496,6 +514,28 @@ impl TypeError {
             }
             TypeError::UnknownTypeName(name, _) => {
                 format!("Type {} not defined in this scope", name)
+            }
+            TypeError::ContractBody(name, _) => {
+                format!("A contract file declares, it does not define: `{}` has a body", name)
+            }
+            TypeError::ContractRedeclared(name, _) => {
+                format!("Type {} is declared by the contract: remove this declaration", name)
+            }
+            TypeError::ContractMissing(name, typ, _) => {
+                format!(
+                    "The contract promises `{}: {}`, but TypR/ does not define `{}`",
+                    name,
+                    typ.pretty(),
+                    name
+                )
+            }
+            TypeError::ContractMismatch(name, promised, found, _) => {
+                format!(
+                    "`{}` is defined as {}, but the contract promises {}",
+                    name,
+                    found.pretty(),
+                    promised.pretty()
+                )
             }
             TypeError::SelfOutsideContext(_) => {
                 "Self is not defined here: no enclosing function parameter to anchor it".to_string()
@@ -1044,6 +1084,42 @@ impl ErrorMsg for TypeError {
                     .text(format!("Type {} not defined in this scope.", name))
                     .pos_text("Not a type")
                     .help("The built-in types are `int`, `num`, `char` and `bool`; the name of a type alias starts with a capital letter.")
+                    .build()
+            }
+            TypeError::ContractBody(name, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("`{}` is defined in a contract file.", name))
+                    .pos_text("A definition")
+                    .help("A contract file holds types, `@name: type;` signatures and `Test {}` blocks. Write the body in TypR/.")
+                    .build()
+            }
+            TypeError::ContractRedeclared(name, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("Type {} is already declared by a contract file.", name))
+                    .pos_text("Declared again here")
+                    .help("A type declared in spec/*.spec.ty is in scope in TypR/; use it without declaring it.")
+                    .build()
+            }
+            TypeError::ContractMissing(name, typ, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("The contract promises `{}`, and TypR/ does not define it.", name))
+                    .pos_text(format!("Promised: {}", typ.pretty()))
+                    .help("In a contract file, `@name: type;` means the project defines `name` with exactly that signature.")
+                    .build()
+            }
+            TypeError::ContractMismatch(name, promised, found, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("`{}` does not match its contract.", name))
+                    .pos_text(format!("Promised {}, defined as {}", promised.pretty(), found.pretty()))
+                    .help("The signature must be exactly the one in the contract. Change the code; a contract change is made by a human in spec/.")
                     .build()
             }
             TypeError::SelfOutsideContext(help_data) => {

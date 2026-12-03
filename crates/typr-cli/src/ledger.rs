@@ -94,7 +94,7 @@ fn read_config(root: &Path) -> LedgerConfig {
 // ── Files under spec/ ──────────────────────────────────────────────────────────
 
 /// Relative paths (with `/`) of every file under `dir`, sorted.
-fn files_under(root: &Path, dir: &str) -> Vec<String> {
+pub(crate) fn files_under(root: &Path, dir: &str) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for entry in rd.filter_map(|e| e.ok()) {

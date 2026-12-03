@@ -1,0 +1,73 @@
+//! Contract files (`spec/*.spec.ty`) in a project build: the file-system side of
+//! `typr_core::processes::conformance` (rfcs/0037-project-ledger.md).
+
+use std::path::{Path, PathBuf};
+
+use typr_core::components::context::config::Environment;
+use typr_core::components::context::Context;
+use typr_core::components::error_message::syntax_error::SyntaxError;
+use typr_core::components::error_message::typr_error::TypRError;
+use typr_core::components::language::Lang;
+use typr_core::processes::conformance::{self, Contract};
+
+pub struct Loaded {
+    pub contract: Contract,
+    /// `(path, content hash)` of every contract file: a change invalidates the build cache.
+    pub files: Vec<(String, u64)>,
+    /// `T063`, known before type checking.
+    pub errors: Vec<TypRError>,
+    pub syntax_errors: Vec<SyntaxError>,
+}
+
+impl Loaded {
+    pub fn is_empty(&self) -> bool {
+        self.contract.is_empty() && self.errors.is_empty() && self.syntax_errors.is_empty()
+    }
+}
+
+/// Every `spec/**/*.spec.ty` of the project, parsed and taken apart.
+pub fn load(root: &Path, environment: Environment) -> Loaded {
+    let mut loaded = Loaded {
+        contract: Contract::default(),
+        files: Vec::new(),
+        errors: Vec::new(),
+        syntax_errors: Vec::new(),
+    };
+    for relative in crate::ledger::files_under(root, "spec") {
+        if !relative.ends_with(".spec.ty") {
+            continue;
+        }
+        let path: PathBuf = root.join(&relative);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let (lang, syntax_errors) = crate::engine::parse_code(&path, environment.clone());
+        loaded.syntax_errors.extend(syntax_errors);
+        let (part, errors) = conformance::split(&lang);
+        loaded.contract.extend(part);
+        loaded.errors.extend(errors);
+        loaded
+            .files
+            .push((path.to_string_lossy().into_owned(), crate::cache::hash_str(&content)));
+    }
+    loaded
+}
+
+/// The program to type-check: contract types, `TypR/`, contract tests.
+pub fn weave(loaded: &Loaded, program: Lang) -> Lang {
+    conformance::weave(&loaded.contract, program)
+}
+
+/// Everything conformance reports, once `program` (`TypR/` alone) has been type-checked.
+pub fn errors(loaded: &Loaded, program: &Lang, context: &Context) -> Vec<TypRError> {
+    let mut all = loaded.errors.clone();
+    all.extend(conformance::redeclared(&loaded.contract, program));
+    all.extend(conformance::verify(&loaded.contract, program, context));
+    all
+}
+
+pub fn show(errors: &[TypRError]) {
+    for error in errors {
+        eprintln!("{}", error.clone().display());
+    }
+}

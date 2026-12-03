@@ -889,19 +889,24 @@ pub fn check_project(target: Option<&str>) {
     );
 
     let step = Step::new("Parsing");
-    let (lang, syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let (program, mut syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let contracts = crate::contracts::load(Path::new("."), context.get_environment());
+    syntax_errors.extend(contracts.syntax_errors.clone());
     if report_syntax_errors(syntax_errors) {
         step.fail();
         std::process::exit(1);
     }
     step.done();
+    let lang = crate::contracts::weave(&contracts, program.clone());
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    if type_checker.has_errors() {
+    let contract_errors = crate::contracts::errors(&contracts, &program, &type_checker.get_context());
+    if type_checker.has_errors() || !contract_errors.is_empty() {
         step.fail();
         eprintln!("Type errors found:");
         type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
         std::process::exit(1);
     }
     step.done();
@@ -1520,6 +1525,9 @@ fn build_project_impl(
     let step = Step::new("Parsing");
     let (mut lang, mut expansion_info) =
         parse_code_with_info(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let contracts = crate::contracts::load(Path::new("."), context.get_environment());
+    expansion_info.syntax_errors.extend(contracts.syntax_errors.clone());
+    expansion_info.files.extend(contracts.files.iter().cloned());
     if test_mode {
         let extra_modules = test_modules
             .into_iter()
@@ -1547,7 +1555,11 @@ fn build_project_impl(
     // Per-module type-check cache: unchanged modules (same source + deps +
     // upstream context) are replayed from .typr_cache/modules/ instead of
     // being re-typed. See typr-core's module_cache for the replay semantics.
-    let module_store = if incremental {
+    // The program the contract is checked against: `TypR/` alone.
+    let program = lang.clone();
+    let lang = crate::contracts::weave(&contracts, lang);
+    // A contract's types sit upstream of every module: their cache would not see it change.
+    let module_store = if incremental && contracts.is_empty() {
         let store = cache::FsModuleStore::new(dir.join(cache::CACHE_DIR).join("modules"));
         typr_core::processes::type_checking::module_cache::install(
             Box::new(store.clone()),
@@ -1561,10 +1573,12 @@ fn build_project_impl(
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    let type_errors = type_checker.has_errors();
+    let contract_errors = crate::contracts::errors(&contracts, &program, &type_checker.get_context());
+    let type_errors = type_checker.has_errors() || !contract_errors.is_empty();
     if type_errors {
         step.fail();
         type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
     } else {
         step.done();
     }

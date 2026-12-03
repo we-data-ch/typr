@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "does not match its contract"
+[[rule]]
+file = "@run"
+must_contain = "spec/distance.spec.ty"

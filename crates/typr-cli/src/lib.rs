@@ -42,6 +42,7 @@ pub use typr_core;
 pub mod cache;
 pub mod cases;
 pub mod cli;
+pub mod contracts;
 pub mod decisions;
 pub mod download;
 pub mod engine;
