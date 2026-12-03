@@ -5,6 +5,10 @@ use std::fs;
 use std::process::Command;
 
 const TYPES: &str = r#"
+@pub
+type Role <- "admin" | "user";
+#! coerce
+@pub
 type Address <- list { city: char };
 type Sale <- list {
   cat: "a" | "b",
@@ -136,6 +140,13 @@ report <- function(label, expr) {
     for (label, expression, _) in CHECKS {
         script.push_str(&format!("report(\"{label}\", {expression})\n"));
     }
+    script.push_str(
+        r#"
+role_error <- tryCatch(validate_Role("guest"), typr_validation_error = function(e) e)
+cat("role-kind =>", role_error$kind, "\n")
+cat("role-path =>", role_error$path, "\n")
+"#,
+    );
     fs::write(dir.join("check.R"), script).unwrap();
     let run = Command::new("Rscript")
         .arg("check.R")
@@ -157,5 +168,7 @@ report <- function(label, expr) {
             assert!(message.contains(expected), "{label}: got `{message}`");
         }
     }
+    assert!(stdout.contains("role-kind => not_in_set"), "missing role kind:\n{stdout}");
+    assert!(stdout.contains("role-path =>"), "missing role path:\n{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }

@@ -42,6 +42,28 @@ use std::path::PathBuf;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+fn has_coerce_annotation(help_data: &HelpData) -> bool {
+    let Some((_, source)) = help_data.get_file_data() else {
+        return false;
+    };
+    let Some(before) = source.get(..help_data.get_offset()) else {
+        return false;
+    };
+    let mut end = before.rfind('\n').unwrap_or(0);
+    while end > 0 {
+        let start = before[..end].rfind('\n').map_or(0, |newline| newline + 1);
+        let line = before[start..end].trim();
+        if line == "#! coerce" {
+            return true;
+        }
+        if !(line.is_empty() || line.starts_with('#') || matches!(line, "@pub" | "@export")) {
+            break;
+        }
+        end = start.saturating_sub(1);
+    }
+    false
+}
+
 /// Render a string value as an R double-quoted literal (R's canonical string
 /// form). The value is assumed to be already decoded (see
 /// `parsing::elements::decode_escapes`), so this is the single place that knows
@@ -2107,6 +2129,7 @@ impl Lang {
             identifier: ident,
             target_type: typ,
             is_export,
+            help_data,
             ..
         } = self
         else {
@@ -2268,9 +2291,15 @@ impl Lang {
                 // It must not reconstruct the value (that would recurse
                 // back through the constructor / annotator).
                 let validator = format!(
-                    "validate_{name} <- function(x) {{\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    stop(paste0(\"Validation failed for type {name}: missing fields: \", paste(missing_fields, collapse = \", \")))\n  }}\n{field_checks_block}  x\n}}"
+                    "validate_{name} <- function(x) {{\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    missing <- missing_fields[[1]]\n    message <- paste0(\"Validation failed for type {name}: missing fields: \", paste(missing_fields, collapse = \", \"))\n    typr_fail(\"{name}\", missing, \"missing_field\", missing, \"missing\", message)\n  }}\n{field_checks_block}  x\n}}"
                 );
-                (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
+                let coercer = if has_coerce_annotation(help_data) {
+                    let coerce_checks = validators::coerce_fields(cont, &name, &sorted_fields);
+                    format!("coerce_{name} <- function(x) {{\n{coerce_checks}  as.{name}(x)\n}}\n")
+                } else {
+                    String::new()
+                };
+                (format!("{constructor}\n{annotator}\n{validator}\n{coercer}"), cont.clone())
             }
             // Dataframe alias (`type Df <- dataframe[#N]{ ... }` /
             // `df[3]{ ... }`): same constructor/annotator/validator
@@ -2329,7 +2358,7 @@ impl Lang {
                     String::new()
                 };
                 let validator = format!(
-                    "validate_{name} <- function(x) {{\n  if (!is.data.frame(x)) stop(\"Validation failed for type {name}: expected a data.frame\")\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    stop(paste0(\"Validation failed for type {name}: missing columns: \", paste(missing_fields, collapse = \", \")))\n  }}\n{field_checks_block}{size_check}  x\n}}"
+                    "validate_{name} <- function(x) {{\n  if (!is.data.frame(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"data.frame\", class(x)[1], \"Validation failed for type {name}: expected a data.frame\")\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    missing <- missing_fields[[1]]\n    message <- paste0(\"Validation failed for type {name}: missing columns: \", paste(missing_fields, collapse = \", \"))\n    typr_fail(\"{name}\", missing, \"missing_field\", missing, \"missing\", message)\n  }}\n{field_checks_block}{size_check}  x\n}}"
                 );
                 (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
             }
@@ -2440,6 +2469,17 @@ impl Lang {
                 // validation_variant_d_union.md).
                 let union_name = &name;
                 let members = flatten_operator_union(typ);
+                let bare_checks = validators::bare_check(cont, &name, &typ);
+                let scalar_validator = if bare_checks.is_empty() {
+                    String::new()
+                } else {
+                    format!("validate_{name} <- function(x) {{\n{bare_checks}  x\n}}\n")
+                };
+                let scalar_coercer = if has_coerce_annotation(help_data) {
+                    format!("coerce_{name} <- function(x) {{\n  validate_{name}(x)\n}}\n")
+                } else {
+                    String::new()
+                };
                 // Sort for deterministic output
                 let mut members_vec: Vec<Type> = members.into_iter().collect();
                 members_vec.sort_by_key(|t| t.pretty2());
@@ -2490,16 +2530,21 @@ impl Lang {
                         _ => None,
                     })
                     .collect();
-                (constructors.join("\n"), cont.clone())
+                let output = if constructors.is_empty() {
+                    format!("{scalar_validator}{scalar_coercer}")
+                } else {
+                    format!("{}\n{}{}", constructors.join("\n"), scalar_validator, scalar_coercer)
+                };
+                (output, cont.clone())
             }
             Type::Integer(tint, _) => {
                 use crate::components::r#type::tint::Tint;
                 let validator = match tint {
                     Tint::Val(i) => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.integer(x)) stop(\"Validation failed for type {name}: expected int\")\n  if (x != {i}L) stop(\"Validation failed for type {name}: expected literal {i}\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.integer(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"integer\", class(x)[1], \"Validation failed for type {name}: expected int\")\n  if (x != {i}L) typr_fail(\"{name}\", \"\", \"not_in_set\", \"one of {i}\", format(x), \"Validation failed for type {name}: expected literal {i}\")\n  x\n}}"
                     ),
                     Tint::Unknown => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.integer(x)) stop(\"Validation failed for type {name}: expected int\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.integer(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"integer\", class(x)[1], \"Validation failed for type {name}: expected int\")\n  x\n}}"
                     ),
                 };
                 let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
@@ -2509,10 +2554,10 @@ impl Lang {
                 use crate::components::r#type::tchar::Tchar;
                 let validator = match tchar {
                     Tchar::Val(s) => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.character(x)) stop(\"Validation failed for type {name}: expected char\")\n  if (x != '{s}') stop(\"Validation failed for type {name}: expected literal '{s}'\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.character(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"character\", class(x)[1], \"Validation failed for type {name}: expected char\")\n  if (x != '{s}') typr_fail(\"{name}\", \"\", \"not_in_set\", \"one of \\\"{s}\\\"\", format(x), \"Validation failed for type {name}: expected literal '{s}'\")\n  x\n}}"
                     ),
                     Tchar::Unknown => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.character(x)) stop(\"Validation failed for type {name}: expected char\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.character(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"character\", class(x)[1], \"Validation failed for type {name}: expected char\")\n  x\n}}"
                     ),
                 };
                 let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
@@ -2524,11 +2569,11 @@ impl Lang {
                     Tbool::Val(b) => {
                         let r_val = if *b { "TRUE" } else { "FALSE" };
                         format!(
-                            "validate_{name} <- function(x) {{\n  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected bool\")\n  if (x != {r_val}) stop(\"Validation failed for type {name}: expected literal {r_val}\")\n  x\n}}"
+                            "validate_{name} <- function(x) {{\n  if (!is.logical(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"logical\", class(x)[1], \"Validation failed for type {name}: expected bool\")\n  if (x != {r_val}) typr_fail(\"{name}\", \"\", \"not_in_set\", \"one of {r_val}\", format(x), \"Validation failed for type {name}: expected literal {r_val}\")\n  x\n}}"
                         )
                     }
                     Tbool::Unknown => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected bool\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.logical(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"logical\", class(x)[1], \"Validation failed for type {name}: expected bool\")\n  x\n}}"
                     ),
                 };
                 let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
@@ -2538,10 +2583,10 @@ impl Lang {
                 use crate::components::r#type::tnumber::Tnum;
                 let validator = match tnum {
                     Tnum::Val(v) => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected num\")\n  if (x != {v}) stop(\"Validation failed for type {name}: expected literal {v}\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"numeric\", class(x)[1], \"Validation failed for type {name}: expected num\")\n  if (x != {v}) typr_fail(\"{name}\", \"\", \"not_in_set\", \"one of {v}\", format(x), \"Validation failed for type {name}: expected literal {v}\")\n  x\n}}"
                     ),
                     Tnum::Unknown => format!(
-                        "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected num\")\n  x\n}}"
+                        "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) typr_fail(\"{name}\", \"\", \"wrong_class\", \"numeric\", class(x)[1], \"Validation failed for type {name}: expected num\")\n  x\n}}"
                     ),
                 };
                 let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");

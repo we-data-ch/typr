@@ -28,6 +28,7 @@ use typr_core::components::language::Lang;
 use typr_core::components::r#type::type_system::TypeSystem;
 use typr_core::processes::rust_backend::Platform;
 use typr_core::processes::spg::build_spg_from_items;
+use typr_core::processes::schema::export_schema;
 use typr_core::processes::spg::model::{NodePayload, Spg, Visibility};
 use typr_core::processes::type_checking::type_checker::TypeChecker;
 
@@ -1203,7 +1204,11 @@ pub fn schema_file(file: Option<&Path>) {
         std::process::exit(1);
     }
     warn_annotations(&type_checker.get_context(), &lang);
-    let schema = typr_core::processes::schema::export_schema(&type_checker.get_context(), &lang);
+    let mut schema = typr_core::processes::schema::export_schema(&type_checker.get_context(), &lang);
+    let package = get_package_name().unwrap_or_else(|_| "unknown".to_string());
+    for (_, declaration) in &mut schema.types.0 {
+        declaration.package = declaration.exported.then(|| package.clone());
+    }
     match serde_json::to_string_pretty(&schema) {
         Ok(json) => println!("{json}"),
         Err(e) => {
@@ -1388,6 +1393,96 @@ fn inject_roxygen_into_module_files(r_dir: &Path, entries: &[(String, String)]) 
         if injected != content {
             let _ = fs::write(&path, injected);
         }
+    }
+}
+
+fn write_typr_registry(context: &Context, lang: &Lang, dir: &Path, package: &str) {
+    let schema = export_schema(context, lang);
+    let mut entries = Vec::new();
+    for (name, mut declaration) in schema.types.0.clone() {
+        if !declaration.exported {
+            continue;
+        }
+        declaration.package = Some(package.to_string());
+        let name = name.rsplit("::").next().unwrap_or(&name).to_string();
+        let constructor = declaration.generated.constructor.clone().unwrap_or_else(|| name.to_string());
+        let validator = declaration.generated.validator.clone();
+        let coercer = declaration.generated.coercer.clone();
+        let kind = declaration.kind;
+        entries.push(format!(
+            "{name} = list(name = \"{name}\", kind = \"{kind}\", package = \"{package}\", exported = TRUE, constructor = \"{constructor}\", validator = {validator}, coercer = {coercer}, fields = list())",
+            validator = validator.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
+            coercer = coercer.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
+        ));
+    }
+    let content = format!(
+        ".typr_registry <- list(\n  {}\n)\nattr(.typr_registry, \"generator\") <- list(compiler = \"{}\", schema_version = {}L, sources = \"sha256:{}\")\n",
+        entries.join(",\n  "),
+        env!("CARGO_PKG_VERSION"),
+        typr_core::processes::schema::SCHEMA_VERSION,
+        ""
+    );
+    let _ = fs::write(dir.join("R").join("typr_registry.R"), content);
+}
+
+pub fn build_project_check(no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
+    let r_dir = PathBuf::from("R");
+    let mut before = Vec::<(PathBuf, Vec<u8>)>::new();
+    if r_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&r_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        before.push((path, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    build_project_impl(false, checked_mode, strict_mode, true, true, !no_incremental, edge);
+
+    let mut after = Vec::<(PathBuf, Vec<u8>)>::new();
+    if r_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&r_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        after.push((path, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut differing = Vec::new();
+    for (path, old) in &before {
+        if after.iter().find(|(p, _)| p == path).map(|(_, new)| new) != Some(old) {
+            differing.push(path.display().to_string());
+        }
+    }
+    for (path, _) in &after {
+        if !before.iter().any(|(p, _)| p == path) {
+            differing.push(path.display().to_string());
+        }
+    }
+
+    for (path, _) in &after {
+        if !before.iter().any(|(p, _)| p == path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    for (path, old) in before {
+        let _ = fs::write(path, old);
+    }
+
+    if !differing.is_empty() {
+        for path in differing {
+            eprintln!("typr build --check: {path} is out of date");
+        }
+        std::process::exit(1);
     }
 }
 
@@ -1622,6 +1717,7 @@ fn build_project_impl(
     let step = Step::new("Writing R files");
     write_header(type_checker.get_context(), &dir, Environment::Project, &auto_defaults);
     write_to_r_lang(content, &PathBuf::from("R"), "main.R", context.get_environment());
+    write_typr_registry(&type_checker.get_context(), &lang, &dir, &package);
     write_loader(&dir);
     step.done();
     write_edge_cases(&type_checker.get_context(), &lang, &dir.join("R"), edge);

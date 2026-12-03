@@ -68,6 +68,53 @@ pub fn field_checks(context: &Context, type_name: &str, fields: &[&ArgumentType]
     lines.iter().map(|l| format!("  {l}\n")).collect()
 }
 
+/// Statements checking a bare scalar/list value for a public alias.
+pub fn bare_check(context: &Context, type_name: &str, typ: &Type) -> String {
+    let mut checker = Checker {
+        context,
+        type_name,
+        column: false,
+        expanding: HashSet::from([type_name.to_string()]),
+        loops: 0,
+    };
+    let target = Target {
+        accessor: "x".to_string(),
+        path: "".to_string(),
+        nullable: false,
+        in_column: false,
+        in_array: false,
+    };
+    let mut lines = Vec::new();
+    checker.check(typ, &target, &mut lines);
+    lines.iter().map(|l| format!("  {l}\n")).collect()
+}
+
+/// Lossless field conversions for a generated `coerce_<Type>`.
+pub fn coerce_fields(context: &Context, type_name: &str, fields: &[&ArgumentType]) -> String {
+    let mut lines = Vec::new();
+    for field in fields {
+        let name = r_name_string(&field.get_argument_str());
+        let typ = field.body_type();
+        let base = match &typ {
+            Type::Alias(alias_name, params, _, _) => resolve_alias(context, alias_name, params).unwrap_or(typ),
+            _ => typ,
+        };
+        let helper = match base {
+            Type::Integer(..) => Some("typr_coerce_int"),
+            Type::Number(..) => Some("typr_coerce_num"),
+            Type::Boolean(..) => Some("typr_coerce_bool"),
+            _ => None,
+        };
+        if let Some(helper) = helper {
+            lines.push(format!(
+                "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- {}(x[[\"{}\"]], \"{}\", \"{}\")",
+                name, name, name, helper, name, escape_r_string_content(type_name), name
+            ));
+        }
+    }
+    lines.join("\n") + if lines.is_empty() { "" } else { "\n" }
+}
+
 /// The value under check: how R reads it and how messages name it.
 #[derive(Clone)]
 struct Target {
@@ -109,7 +156,15 @@ impl Checker<'_> {
 
     fn fail_unless(&self, condition: &str, target: &Target, message: &str) -> String {
         let text = escape_r_string_content(&format!("{} {}", self.what(target), message));
-        format!("if (!{condition}) stop(\"{text}\")")
+        let actual = format!("class({})[1]", target.accessor);
+        format!(
+            "if (!{condition}) typr_fail(\"{}\", \"{}\", \"wrong_class\", \"{}\", {}, \"{}\")",
+            escape_r_string_content(self.type_name),
+            escape_r_string_content(&target.path),
+            escape_r_string_content(&message.trim_start_matches("must be of class ").to_string()),
+            actual,
+            text
+        )
     }
 
     fn check(&mut self, typ: &Type, target: &Target, out: &mut Vec<String>) {
@@ -162,7 +217,15 @@ impl Checker<'_> {
     }
 
     fn refinement_check(&self, target: &Target, call: String) -> String {
-        format!("typr_check_refinement({}, {call})", escape_r_string(&self.what(target)))
+        let expected = "refinement";
+        format!(
+            "typr_check_refinement(\"{}\", \"{}\", \"{}\", {}, {call}, {})",
+            escape_r_string_content(self.type_name),
+            escape_r_string_content(&target.path),
+            expected,
+            escape_r_string(&self.what(target)),
+            target.accessor
+        )
     }
 
     fn check_atomic(&self, class: &str, target: &Target, out: &mut Vec<String>) {
@@ -179,7 +242,12 @@ impl Checker<'_> {
         out.push(self.fail_unless(&condition, target, &format!("must be of class {class}")));
         if !target.nullable {
             let text = escape_r_string(&format!("{} must not contain NA", self.what(target)));
-            out.push(format!("if (anyNA({x})) stop({text})"));
+            out.push(format!(
+                "if (anyNA({x})) typr_fail(\"{}\", \"{}\", \"na\", \"{}\", \"NA\", {text})",
+                escape_r_string_content(self.type_name),
+                escape_r_string_content(&target.path),
+                escape_r_string_content(class)
+            ));
         }
     }
 
@@ -204,7 +272,9 @@ impl Checker<'_> {
         values.sort();
         self.check_atomic(class, target, out);
         out.push(format!(
-            "typr_check_enum({}, c({}), {})",
+            "typr_check_enum(\"{}\", \"{}\", {}, c({}), {})",
+            escape_r_string_content(self.type_name),
+            escape_r_string_content(&target.path),
             target.accessor,
             values.join(", "),
             escape_r_string(&self.what(target))

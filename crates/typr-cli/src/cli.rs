@@ -52,6 +52,9 @@ enum Commands {
     Build {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
+        /// Compare generated R/ files with the normal build output without writing.
+        #[arg(long)]
+        check: bool,
         /// Test build: expose `@testable` private members as `M$.test_<name>`.
         #[arg(long)]
         test: bool,
@@ -740,6 +743,7 @@ pub fn start() {
         // $ typr build
         Some(Commands::Build {
             file,
+            check,
             test,
             no_incremental,
             checked,
@@ -751,6 +755,7 @@ pub fn start() {
             BuildTarget::Rust => rust_build(file.as_deref(), false, platform.as_deref()),
             _ => match file {
                 Some(path) => build_file(&path, test, checked, strict, edge),
+                _ if check => crate::project::build_project_check(no_incremental, checked, strict, edge),
                 _ => build_project(test, no_incremental, checked, strict, edge),
             },
         },

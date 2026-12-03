@@ -33,7 +33,7 @@ use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Bumped whenever a consumer of the JSON could break.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// A JSON object that keeps its insertion order (declaration order).
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +65,13 @@ pub struct Schema {
     /// Declared types, in declaration order, followed by the imported types
     /// they refer to. A type declared in a module is keyed `module::Name`.
     pub types: Ordered<Declaration>,
+    pub generator: Generator,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Generator {
+    pub compiler: String,
+    pub sources: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -82,6 +89,16 @@ pub struct Declaration {
     /// source order: `{"gen": ["qte: poisson(lambda = 3)"]}`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub meta: BTreeMap<String, Vec<String>>,
+    pub exported: bool,
+    pub package: Option<String>,
+    pub generated: Generated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Generated {
+    pub constructor: Option<String>,
+    pub validator: Option<String>,
+    pub coercer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -121,6 +138,9 @@ pub struct Node {
     /// Source form of an `opaque` type, for the reader only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repr: Option<String>,
+    /// True when the field or type includes `na`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -206,11 +226,17 @@ fn export_with_annotations(context: &Context, program: &Lang) -> (Schema, Vec<(S
         };
         let annotations = annotation_lines(found.help_data);
         let meta = grouped(&annotations);
+        let coercer = meta.contains_key("coerce").then(|| format!("coerce_{}", found.name));
         lines.push((found.key(), annotations));
-        types.push((
-            found.key(),
-            exporter.declaration(&scope, found.target, found.generics.clone(), meta),
-        ));
+        let mut declaration =
+            exporter.declaration(&scope, found.target, found.generics.clone(), meta);
+        declaration.exported = found.is_public;
+        declaration.generated = Generated {
+            constructor: found.is_public.then(|| found.name.clone()),
+            validator: found.is_public.then(|| format!("validate_{}", found.name)),
+            coercer,
+        };
+        types.push((found.key(), declaration));
     }
     // Imported types the declarations refer to: they must be in the export for
     // every `ref` to resolve.
@@ -228,6 +254,10 @@ fn export_with_annotations(context: &Context, program: &Lang) -> (Schema, Vec<(S
     let schema = Schema {
         version: SCHEMA_VERSION,
         types: Ordered(types),
+        generator: Generator {
+            compiler: env!("CARGO_PKG_VERSION").to_string(),
+            sources: "sha256:".to_string(),
+        },
     };
     (schema, lines)
 }
@@ -235,6 +265,7 @@ fn export_with_annotations(context: &Context, program: &Lang) -> (Schema, Vec<(S
 struct Found<'a> {
     modules: Vec<String>,
     name: String,
+    is_public: bool,
     generics: Vec<String>,
     target: &'a Type,
     help_data: &'a HelpData,
@@ -275,6 +306,7 @@ fn collect_declarations<'a>(lang: &'a Lang, context: &'a Context, modules: &[Str
             identifier,
             parameters,
             target_type,
+            is_public,
             help_data,
             ..
         } => {
@@ -284,6 +316,7 @@ fn collect_declarations<'a>(lang: &'a Lang, context: &'a Context, modules: &[Str
             out.push(Found {
                 modules: modules.to_vec(),
                 name: var.get_name(),
+                is_public: *is_public,
                 generics: parameters
                     .iter()
                     .filter_map(|p| match p {
@@ -449,6 +482,13 @@ impl Exporter {
             generics,
             node,
             meta,
+            exported: false,
+            package: None,
+            generated: Generated {
+                constructor: None,
+                validator: None,
+                coercer: None,
+            },
         }
     }
 
@@ -597,7 +637,7 @@ impl Exporter {
         members.retain(|m| !matches!(m, Type::NA(_) | Type::Null(_)));
 
         let mut node = match members.as_slice() {
-            [] if na => return Node { null, ..leaf("na") },
+            [] if na => return Node { null, optional: true, ..leaf("na") },
             [] => return leaf("null"),
             [only] => self.node(scope, only, expanding),
             _ => {
@@ -613,6 +653,7 @@ impl Exporter {
         };
         node.na |= na;
         node.null |= null;
+        node.optional |= na;
         node
     }
 }
