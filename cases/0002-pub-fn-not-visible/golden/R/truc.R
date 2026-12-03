@@ -24,7 +24,9 @@ validate_Object <- function(x) {
     stop(paste0("Validation failed for type Object: missing fields: ", paste(missing_fields, collapse = ", ")))
   }
   if (!inherits(x[["a"]], "integer")) stop("Validation failed for type Object: field 'a' must be of class integer")
+  if (anyNA(x[["a"]])) stop("Validation failed for type Object: field 'a' must not contain NA")
   if (!inherits(x[["b"]], "logical")) stop("Validation failed for type Object: field 'b' must be of class logical")
+  if (anyNA(x[["b"]])) stop("Validation failed for type Object: field 'b' must not contain NA")
   x
 }
 # @case : public function defined

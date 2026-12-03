@@ -75,6 +75,10 @@ prints the install command (`cargo install --git https://github.com/nbafrank/uvr
 R itself, if missing, is installed on request with `typr setup-r` (rig in user mode, no admin
 rights; `--version`, `--yes`, `--check`). Nothing is installed without that command.
 
+Already installed with the install script? `typr upgrade` replaces the binary with the latest
+release (`--check`, `--dry-run`, `--version vX.Y.Z`, `--channel beta`). Cargo, Homebrew, Scoop and
+Docker installs update through their own manager. See [install/README.md](install/README.md#mettre-à-jour).
+
 All channels are published from the same tag and carry the same version number.
 See [RELEASING.md](RELEASING.md).
 
@@ -113,6 +117,10 @@ The server also offers a `tutor` **prompt**: pick it in your client (in Claude C
 `/mcp__typr__tutor`) and the assistant becomes a tutor that walks you through the lessons,
 grades your attempts without writing them for you, and points you to the documentation
 pages each lesson opens onto.
+
+The read-only resource `typr://release-notes` lists what changed in the release the server
+was built from (new behaviour and fixes since the previous release), so a client can explain
+why code that worked on an older TypR now behaves differently.
 
 Point a client at the `typr` binary with the `mcp` argument. After `cargo install typr`,
 `typr` is on `PATH`, so a client config (e.g. Claude Desktop's/Claude Code's `mcpServers`

@@ -1,5 +1,5 @@
 //! Finding R, and saying so when it is not there. R itself is provisioned by
-//! [rig](https://rig.r-lib.org/) (see `rfcs/0000-rig-r-provisioning.md`); this
+//! [rig](https://rig.r-lib.org/) (see `rfcs/0036-rig-r-provisioning.md`); this
 //! file holds the detection half. Nothing here installs anything.
 
 use super::cmd::Cmd;
@@ -169,14 +169,78 @@ fn probe(program: &Path) -> Option<Version> {
         .or_else(|| parse_r_version(&String::from_utf8_lossy(&out.stderr)))
 }
 
+/// The home directory rig itself uses: `%USERPROFILE%` on Windows (where
+/// `HOME` may be a Git Bash/MSYS value rig never reads), `$HOME` elsewhere.
+pub fn user_home() -> Option<PathBuf> {
+    let (first, second) = if cfg!(windows) {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
+    };
+    std::env::var_os(first)
+        .or_else(|| std::env::var_os(second))
+        .map(PathBuf::from)
+}
+
+/// Where rig puts R in user mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigLayout {
+    /// rig's quick links (`R`, `Rscript`), also where `typr setup-r` puts rig.
+    pub bin: PathBuf,
+    /// One sub-directory per installed R version.
+    pub r_root: PathBuf,
+    /// `""` or `".exe"`.
+    pub exe: &'static str,
+}
+
+impl RigLayout {
+    /// Linux and macOS: `~/.local/bin`, `~/.local/share/rig/r/<v>/bin/R`.
+    pub fn unix(home: &Path) -> RigLayout {
+        RigLayout {
+            bin: home.join(".local").join("bin"),
+            r_root: home.join(".local").join("share").join("rig").join("r"),
+            exe: "",
+        }
+    }
+
+    /// Windows: `%USERPROFILE%\.local\bin` (rig adds it to the user `PATH`),
+    /// `%APPDATA%\rig\data\r\<v>\bin\R.exe`.
+    pub fn windows(home: &Path, appdata: &Path) -> RigLayout {
+        RigLayout {
+            bin: home.join(".local").join("bin"),
+            r_root: appdata.join("rig").join("data").join("r"),
+            exe: ".exe",
+        }
+    }
+
+    /// This machine's layout; `None` without a home directory.
+    pub fn current() -> Option<RigLayout> {
+        let home = user_home()?;
+        if cfg!(windows) {
+            let appdata = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+            Some(RigLayout::windows(&home, &appdata))
+        } else {
+            Some(RigLayout::unix(&home))
+        }
+    }
+
+    /// `name` with this platform's executable suffix.
+    pub fn exe_name(&self, name: &str) -> String {
+        format!("{name}{}", self.exe)
+    }
+}
+
 /// `R` binaries rig leaves in user mode, outside the `PATH` until the profile
 /// is re-read: the quick link first, then each installed version, newest last.
-fn rig_candidates(home: &Path) -> Vec<PathBuf> {
-    let mut out = vec![home.join(".local/bin/R")];
-    if let Ok(entries) = std::fs::read_dir(home.join(".local/share/rig/r")) {
+fn rig_candidates(layout: &RigLayout) -> Vec<PathBuf> {
+    let r = layout.exe_name("R");
+    let mut out = vec![layout.bin.join(&r)];
+    if let Ok(entries) = std::fs::read_dir(&layout.r_root) {
         let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         dirs.sort();
-        out.extend(dirs.into_iter().rev().map(|d| d.join("bin/R")));
+        out.extend(dirs.into_iter().rev().map(|d| d.join("bin").join(&r)));
     }
     out
 }
@@ -190,8 +254,7 @@ pub fn find_r() -> Option<FoundR> {
             on_path: true,
         });
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    rig_candidates(Path::new(&home)).into_iter().find_map(|path| {
+    rig_candidates(&RigLayout::current()?).into_iter().find_map(|path| {
         let version = probe(&path)?;
         Some(FoundR {
             path,
@@ -394,10 +457,24 @@ mod tests {
         for v in ["4.3.3", "4.4.3"] {
             std::fs::create_dir_all(home.join(".local/share/rig/r").join(v)).unwrap();
         }
-        let c = rig_candidates(&home);
+        let c = rig_candidates(&RigLayout::unix(&home));
         assert_eq!(c[0], home.join(".local/bin/R"));
         assert_eq!(c[1], home.join(".local/share/rig/r/4.4.3/bin/R"));
         assert_eq!(c[2], home.join(".local/share/rig/r/4.3.3/bin/R"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn windows_rig_layout_uses_appdata_and_exe_names() {
+        let base = std::env::temp_dir().join(format!("typr-rig-win-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (home, appdata) = (base.join("home"), base.join("appdata"));
+        std::fs::create_dir_all(appdata.join("rig/data/r/4.4.3")).unwrap();
+        let layout = RigLayout::windows(&home, &appdata);
+        assert_eq!(layout.exe_name("rig"), "rig.exe");
+        let c = rig_candidates(&layout);
+        assert_eq!(c[0], home.join(".local").join("bin").join("R.exe"));
+        assert_eq!(c[1], appdata.join("rig/data/r/4.4.3").join("bin").join("R.exe"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

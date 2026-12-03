@@ -10,4 +10,4 @@ second défaut : `typing_container` (`type_checking/mod.rs`) imprimait puis re-p
 éléments, et `[a]` avec `a: T` (rigide `__rigid_0`) devenait `Variable(".RIGID_0")`. Le type
 d'élément est maintenant repris tel quel.
 
-Prérequis de `rfcs/0000-record-bound-generics.md`.
+Prérequis de `rfcs/0035-record-bound-generics.md`.

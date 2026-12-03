@@ -16,6 +16,9 @@
 //! way — don't paraphrase a `TypeError`/`SyntaxError` variant's doc comment
 //! into an entry without running it through `check_source`.
 //!
+//! `T058`-`T062` are warnings (`gen_annotations`): their `bad` example
+//! type-checks and raises them.
+//!
 //! As of 2026-09-10 this covers 54 of the 60 declared codes (17 `S0xx` + 43
 //! `T0xx`) — every one with at least one live call site in `typr-core`. The
 //! 6 missing codes are dead code, not gaps in this table: each variant is
@@ -652,6 +655,41 @@ pub const ENTRIES: &[ExplainEntry] = &[
             record being built, so `e` must itself be a record.",
         bad: "let v <- [1, 2];\nlet r <- :{ a: 1, ...v };",
         good: "let v <- :{ b: 2 };\nlet r <- :{ a: 1, ...v };",
+    },
+    ExplainEntry {
+        code: "T058",
+        title: "Unreadable `#! gen` annotation",
+        explanation: "A `#! gen` line above a type is neither `column: law(...)`, `column: na = p`, `column ~ category: law(...)`, `column ~ formula` nor `corr(a, b) = r`, or it gives a column a second law. This is a warning: the program still builds, but a generator cannot use the line.",
+        bad: "#! gen qte poisson(3)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+        good: "#! gen qte: poisson(3)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+    },
+    ExplainEntry {
+        code: "T059",
+        title: "Annotation cites an unknown column",
+        explanation: "A `#! gen` line names a column the annotated type does not have. This is a warning.",
+        bad: "#! gen qty: poisson(3)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+        good: "#! gen qte: poisson(3)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+    },
+    ExplainEntry {
+        code: "T060",
+        title: "Unknown law or bad parameter in an annotation",
+        explanation: "The known laws are `uniforme`, `normale`, `lognormale`, `poisson`, `binomiale`, `categorie` and `table`; each accepts only its own parameters, within their range. This is a warning.",
+        bad: "#! gen qte: poisson(lambda = -1)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+        good: "#! gen qte: poisson(lambda = 3)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+    },
+    ExplainEntry {
+        code: "T061",
+        title: "Law incompatible with the column's type",
+        explanation: "The law cannot respect the column's type: an unbounded `normale` on a refined column, a numeric law on text, or `na = p` on a type without `| na`. This is a warning.",
+        bad: "#! gen qte: normale(10, 2)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+        good: "#! gen qte: poisson(10)\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+    },
+    ExplainEntry {
+        code: "T062",
+        title: "Relation between columns of the wrong kind",
+        explanation: "A formula or a correlation needs numeric columns, `column ~ parent` needs a categorical parent, and no column depends on itself. This is a warning.",
+        bad: "#! gen corr(qte, produit) = 0.5\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
+        good: "#! gen corr(qte, prix) = 0.5\ntype Vente <- list { produit: \"a\" | \"b\", qte: int & (> 0), prix: num };",
     },
 ];
 

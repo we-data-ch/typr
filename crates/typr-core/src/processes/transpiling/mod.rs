@@ -1,6 +1,7 @@
 pub mod checked_assertions;
 pub mod refinement_checks;
 pub mod translatable;
+pub mod validators;
 
 use crate::components::context::config::Environment;
 use crate::components::context::Context;
@@ -27,6 +28,8 @@ use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
+use std::ops::ControlFlow;
+use std::path::Path;
 use translatable::RTranslatable;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,13 +48,16 @@ use std::collections::HashMap;
 /// how to escape for the R target: backslashes and double quotes must be
 /// escaped, control characters are emitted as escape sequences.
 pub fn escape_r_string(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
+    format!("\"{}\"", escape_r_string_content(s))
+}
+
+/// `escape_r_string` without the surrounding quotes.
+fn escape_r_string_content(s: &str) -> String {
+    s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\t', "\\t")
-        .replace('\r', "\\r");
-    format!("\"{}\"", escaped)
+        .replace('\r', "\\r")
 }
 
 /// Raw `typed_vec(...)` R code for an array literal, without the trailing
@@ -90,6 +96,15 @@ fn r_symbol(name: String) -> String {
     } else {
         name
     }
+}
+
+fn test_file_name_from_source(source_path: &str) -> String {
+    let source_name = Path::new(source_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unknown");
+    let source_stem = source_name.strip_suffix(".ty").unwrap_or(source_name);
+    format!("test-{}.R", source_stem)
 }
 
 fn atomic_array_literal(array: &Lang, cont: &Context, elem: &Type) -> String {
@@ -335,6 +350,99 @@ fn extern_lift_fn(typ: &Type) -> Option<&'static str> {
         Type::Alias(name, _, _, _) if name == "Option" => Some("from_nullable"),
         _ => None,
     }
+}
+
+/// Is `typ`, as declared in the signature of a native R function, polymorphic: `Any`, a type
+/// variable, an interface, or a composite type holding one of these? Only such parameters can
+/// receive a value whose TypR tags differ from its static type (RFC erasure-at-the-native-boundary,
+/// rule 1); a concrete parameter (`int`, `[#N, num]`) already fixes the R shape.
+fn is_polymorphic_param(typ: &Type, cont: &Context) -> bool {
+    match typ {
+        Type::Any(_) | Type::Interface(_, _) => true,
+        Type::Vec(_, _, elem, _) => is_polymorphic_param(elem, cont),
+        Type::Record(fields, _) => fields.iter().any(|f| is_polymorphic_param(&f.get_type(), cont)),
+        Type::Function(_, _, _) => false,
+        _ if typ.has_generic() || crate::processes::type_checking::signature_normalization::has_bounded(typ) => true,
+        Type::Alias(_, _, _, _) => {
+            let reduced = typ.reduce(cont);
+            !matches!(reduced, Type::Alias(_, _, _, _)) && reduced != *typ && is_polymorphic_param(&reduced, cont)
+        }
+        _ => false,
+    }
+}
+
+/// `as.T` (no parentheses) re-tagging a value with `typ`, or `None` when TypR attaches no S3 tag
+/// to it (generics, foreign values, atomic arrays).
+fn retag_fn(typ: &Type, cont: &Context) -> Option<String> {
+    let annotation = cont.get_type_anotation(typ);
+    let name = annotation.strip_suffix("()")?;
+    (name != "identity" && name != "as.Generic").then(|| name.to_string())
+}
+
+/// Rule 2: the R function returns a value typed by a type variable of its signature that this call
+/// site instantiates with a tagged type (an alias): put the tag, and so the validator, back.
+fn retag_native_result(call: String, declared: &Type, instantiated: &Type, cont: &Context) -> String {
+    if !is_polymorphic_param(declared, cont) || !matches!(instantiated, Type::Alias(_, _, _, _)) {
+        return call;
+    }
+    match retag_fn(instantiated, cont) {
+        Some(f) => format!("{} |> {}()", call, f),
+        None => call,
+    }
+}
+
+/// Rule 3: a TypR function handed to a native R function. R calls it with bare values and keeps
+/// what it returns, so the wrapper re-tags each parameter with its declared type (dispatch and
+/// validators need the tags) and erases the result.
+fn wrap_callback_for_native(val: &Lang, cont: &Context) -> Option<String> {
+    let fn_t = FunctionType::try_from(val.typing(cont).value).ok()?;
+    let params = fn_t.get_param_types();
+    if params.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = if params.len() == 1 {
+        vec!["x".to_string()]
+    } else {
+        (1..=params.len()).map(|i| format!("x{}", i)).collect()
+    };
+    // A named function is called through its generic (`move`), not the method the argument was
+    // resolved to (`move.Coords`): the wrapper re-tags, so S3 dispatch finds the method again.
+    let callee = match Var::from_language(val.clone()) {
+        Some(var) if matches!(val, Lang::Variable { .. }) => r_symbol(var.get_name().replace("__", ".")),
+        _ => format!("({})", val.to_r(cont).0),
+    };
+    let call_args = names
+        .iter()
+        .zip(params.iter())
+        .map(|(n, t)| match retag_fn(t, cont) {
+            Some(f) => format!("{}({})", f, n),
+            None => n.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "function({}) erase({}({}))",
+        names.join(", "),
+        callee,
+        call_args
+    ))
+}
+
+/// Native-call argument: rule 3 for a function, rule 1 for a polymorphic parameter, otherwise as is.
+fn native_argument(
+    original: &Lang,
+    prepared: &Lang,
+    declared: Option<&Type>,
+    lower: bool,
+    cont: &Context,
+) -> (String, Context) {
+    if let Some(wrapper) = wrap_callback_for_native(original, cont) {
+        return (wrapper, cont.clone());
+    }
+    let (code, c2) = prepared.to_r(cont);
+    let code = if lower { format!("to_native({})", code) } else { code };
+    let erased = declared.map(|t| is_polymorphic_param(t, cont)).unwrap_or(false);
+    (if erased { format!("erase({})", code) } else { code }, c2)
 }
 
 fn type_to_r_check(typ: &Type) -> Option<&'static str> {
@@ -651,2238 +759,95 @@ fn pattern_to_condition(pattern: &Lang, match_var: &str, _context: &Context) -> 
 }
 
 impl RTranslatable<(String, Context)> for Lang {
+    /// Dispatches on the variant; each arm is a single call. A body written
+    /// inline here grows the frame of every nested expression in a debug
+    /// build (about 285 KiB before the split, enough to overflow a 2 MiB test
+    /// thread): add new arms as a method of the `impl Lang` block below.
     fn to_r(&self, cont: &Context) -> (String, Context) {
         let result = match self {
-            Lang::Bool { value: b, .. } => {
-                let (typ, _, _) = typing(cont, self).to_tuple();
-                let anotation = cont.get_type_anotation(&typ);
-                (
-                    format!("{} |> {}", b.to_string().to_uppercase(), anotation),
-                    cont.clone(),
-                )
-            }
-            Lang::Number { value: n, .. } => {
-                let (typ, _, _) = typing(cont, self).to_tuple();
-                let anotation = cont.get_type_anotation(&typ);
-                (format!("{} |> {}", n, anotation), cont.clone())
-            }
-            Lang::Integer { value: i, .. } => {
-                let (typ, _, _) = typing(cont, self).to_tuple();
-                let anotation = cont.get_type_anotation(&typ);
-                (format!("{}L |> {}", i, anotation), cont.clone())
-            }
-            Lang::Char { value: s, .. } => {
-                let (typ, _, _) = typing(cont, self).to_tuple();
-                let anotation = cont.get_type_anotation(&typ);
-                (format!("{} |> {}", escape_r_string(s), anotation), cont.clone())
-            }
+            Lang::Bool { .. } => self.to_r_bool(cont),
+            Lang::Number { .. } => self.to_r_number(cont),
+            Lang::Integer { .. } => self.to_r_integer(cont),
+            Lang::Char { .. } => self.to_r_char(cont),
             Lang::Operator {
-                operator: op @ (Op::Dot(_) | Op::Pipe(_)),
-                rhs: e1,
-                lhs: e2,
+                operator: Op::Dot(_) | Op::Pipe(_),
                 ..
-            } => {
-                // `rhs` is the syntactic-left operand, `lhs` is the
-                // syntactic-right operand (same convention as `Op::Dollar`
-                // and the generic operator case below: `e1.to_r() <op>
-                // e2.to_r()`). For plain field access (`p.x`, `e2` a bare
-                // `Lang::Variable` field name and `e1` not an `Integer`),
-                // that means the receiver `e1` must render first:
-                // `e1[['e2']]`, not `e2[['e1']]`. The `Lang::Integer`
-                // sub-case is the synthetic tuple-destructuring node built
-                // in `parsing/mod.rs` (`rhs: Integer(index), lhs: tmp_var`),
-                // which already has the receiver/index roles swapped
-                // relative to that convention on purpose — left as-is, and
-                // `Op::Pipe` keeps its prior (separate, untouched) ordering
-                // since a bare-variable pipe target (`a |> f`) means
-                // something else entirely (`f(a)`, not field indexing).
-                let is_dot = matches!(op, Op::Dot(_));
-                let e1 = (**e1).clone();
-                let e2 = (**e2).clone();
-                match e2.clone() {
-                    Lang::Variable { .. } => match e1 {
-                        Lang::Integer { .. } => Translatable::from(cont.clone())
-                            .to_r(&e2)
-                            .add("[[")
-                            .to_r(&e1)
-                            .add("]]")
-                            .into(),
-                        // The field name is a string here, not a symbol: no
-                        // backticks, no S3 suffix — only `__` → `.`.
-                        _ if is_dot => {
-                            let field = match &e2 {
-                                Lang::Variable { name, .. } => r_name_string(name),
-                                _ => unreachable!(),
-                            };
-                            Translatable::from(cont.clone())
-                                .to_r(&e1)
-                                .add(&format!("[['{}']]", field))
-                                .into()
-                        }
-                        _ => Translatable::from(cont.clone())
-                            .to_r(&e2)
-                            .add("[['")
-                            .to_r(&e1)
-                            .add("']]")
-                            .into(),
-                    },
-                    Lang::List { value: fields, .. } => {
-                        let at = fields[0].clone();
-                        Translatable::from(cont.clone())
-                            .add("within(")
-                            .to_r(&e2)
-                            .add(", { ")
-                            .add(&at.get_argument())
-                            .add(" <- ")
-                            .to_r(&at.get_value())
-                            .add(" })")
-                            .into()
-                    }
-                    Lang::DataFrame { value: fields, .. } => {
-                        let at = fields[0].clone();
-                        Translatable::from(cont.clone())
-                            .add("within(")
-                            .to_r(&e2)
-                            .add(", { ")
-                            .add(&at.get_argument())
-                            .add(" <- ")
-                            .to_r(&at.get_value())
-                            .add(" })")
-                            .into()
-                    }
-                    Lang::FunctionApp {
-                        identifier: var,
-                        arguments: v,
-                        help_data: h,
-                    } => {
-                        let v = [e1].iter().chain(v.iter()).cloned().collect();
-                        Lang::FunctionApp {
-                            identifier: var,
-                            arguments: v,
-                            help_data: h,
-                        }
-                        .to_r(cont)
-                    }
-                    _ => Translatable::from(cont.clone())
-                        .to_r(&e2)
-                        .add("[[")
-                        .add("]]")
-                        .to_r(&e1)
-                        .into(),
-                }
-            }
+            } => self.to_r_dot_pipe(cont),
             Lang::Operator {
                 operator: Op::Dollar(_),
-                rhs: e1,
-                lhs: e2,
                 ..
-            } => {
-                let e1 = (**e1).clone();
-                let e2 = (**e2).clone();
-                let t1 = typing(cont, &e1).value;
-                let val = match (t1.clone(), e2.clone()) {
-                    (Type::Vec(vtype, _, _, _), Lang::Variable { name, .. }) if vtype.is_array() => {
-                        format!("vec_apply(get, {}, typed_vec('{}'))", e1.to_r(cont).0, name)
-                    }
-                    (Type::Vec(VecType::S3, _, _, _), Lang::Variable { name, .. }) => {
-                        let name_str = name.replace("__", ".");
-                        format!("get({}, '{}')", e1.to_r(cont).0, name_str)
-                    }
-                    // A module member (`M::my__v`) or a record field
-                    // (`r$a__b`): the R name its definition binds.
-                    (_, Lang::Variable { name, .. }) => format!("{}${}", e1.to_r(cont).0, r_name_symbol(&name)),
-                    _ => format!("{}${}", e1.to_r(cont).0, e2.to_r(cont).0),
-                };
-                (val, cont.clone())
-            }
-            Lang::Operator {
-                operator: op,
-                rhs: e1,
-                lhs: e2,
-                ..
-            } => {
-                let op_str = format!(" {} ", op);
-                Translatable::from(cont.clone()).to_r(e1).add(&op_str).to_r(e2).into()
-            }
-            Lang::Scope { body: exps, .. } => Translatable::from(cont.clone())
-                .add("{\n")
-                .join(exps, "\n")
-                .add("\n}")
-                .into(),
-            Lang::Function {
-                parameters: params,
-                body,
-                help_data,
-                ..
-            } => {
-                let fn_type = FunctionType::try_from(typing(cont, self).value.clone())
-                    .expect("function expression should have a function type");
-                let return_type = fn_type.get_return_type();
-
-                // Record alias constructors take specific named fields — calling
-                // TypeName(single_value) would fail.  The body already constructs
-                // the correct type (via ConstructorCall or List), so skip the
-                // output conversion for record aliases.
-                let is_record_alias_return = match &return_type {
-                    // `cont.aliases()` only has aliases explicitly `use`d (or
-                    // declared) in this module's own scope. A return type can
-                    // name a record alias that was never imported by name here
-                    // (only its constructor/functions were), resolved instead
-                    // through the whole-program `record_aliases` registry — the
-                    // same fallback `get_matching_alias_signature` relies on.
-                    Type::Alias(alias_name, _, _, _) => cont
-                        .aliases()
-                        .find(|(var, _)| var.get_name() == *alias_name)
-                        .map(|(_, t)| t.clone())
-                        .or_else(|| {
-                            cont.record_aliases
-                                .iter()
-                                .find(|(name, _)| name == alias_name)
-                                .map(|(_, t)| t.clone())
-                        })
-                        .map(|t| matches!(t, Type::Record(_, _)))
-                        .unwrap_or(false),
-                    _ => false,
-                };
-                let output_conversion = if is_record_alias_return {
-                    "".to_string()
-                } else {
-                    cont.get_type_anotation(&return_type)
-                };
-
-                let has_variadic = params.last().map(|p| p.is_variadic()).unwrap_or(false);
-                let list_of_types = params.iter().map(ArgumentType::body_type).collect::<Vec<_>>();
-                let sub_context = params
-                    .iter()
-                    .map(|arg_typ| arg_typ.clone().set_type(arg_typ.body_type()).to_var(cont))
-                    .zip(list_of_types.clone())
-                    .fold(cont.clone(), |context: Context, (var, typ)| {
-                        context.clone().push_var_type(var, typ, &context)
-                    });
-                let res = if output_conversion.is_empty() {
-                    "".to_string()
-                } else {
-                    " |> ".to_owned() + &output_conversion
-                };
-                let body_r = body.to_r(&sub_context).0;
-                let with_variadic_collector = if has_variadic {
-                    let vname = params.last().unwrap().get_argument_str();
-                    // The body sees the variadic param as `[#N, T]`, so collect
-                    // the R `...` into a `typed_vec` to match the S3 dispatch the
-                    // stdlib array functions (`sum`, `map`, `length`, …) rely on.
-                    let collector = "typed_vec(..., dim = c(...length()))";
-                    // inject `vname <- typed_vec(...)` after opening `{`
-                    if let Some(rest) = body_r.strip_prefix('{') {
-                        format!("{{\n{} <- {}{}", vname, collector, rest)
-                    } else {
-                        body_r
-                    }
-                } else {
-                    body_r
-                };
-                // --checked (soundness_transpilation.md Phase A): assert each
-                // typed param on entry, and the returned value against the
-                // declared return type. No-op when checked mode is off.
-                let checked_prologue: String = params
-                    .iter()
-                    .filter(|p| !p.is_variadic())
-                    .filter_map(|p| {
-                        checked_assertions::param_assertion(cont, &p.get_argument_str(), &p.body_type(), help_data)
-                    })
-                    .collect();
-                let final_body_r = if checked_prologue.is_empty() {
-                    with_variadic_collector
-                } else if let Some(rest) = with_variadic_collector.strip_prefix('{') {
-                    format!("{{\n{}{}", checked_prologue, rest)
-                } else {
-                    with_variadic_collector
-                };
-                let final_body_r =
-                    checked_assertions::wrap_checked(cont, final_body_r, &return_type, help_data, "return");
-                (
-                    format!(
-                        "(function({}) {}{}) |> {}",
-                        params.iter().map(|x| x.to_r(cont)).collect::<Vec<_>>().join(", "),
-                        final_body_r,
-                        res,
-                        cont.get_type_anotation(&fn_type.into())
-                    ),
-                    cont.clone(),
-                )
-            }
-            Lang::Variable { .. } => {
-                //Here we only keep the variable name, the path and the type
-                let var = Var::from_language(self.clone()).unwrap();
-                let name = if var.contains("__") {
-                    var.replace("__", ".").get_name()
-                } else {
-                    var.display_type(cont).get_name()
-                };
-                (r_symbol(name), cont.clone())
-            }
-            Lang::FunctionApp {
-                identifier: exp,
-                arguments: vals,
-                ..
-            } => {
-                // The vector lift decided at type-check time (this node
-                // becoming a `Lang::VecFunctionApp`) never survives inside a
-                // function body: `function()` returns the original expression
-                // and `Lines`/`Scope` typing only rebuilds its last statement,
-                // so a lifted call reaches transpilation as a plain
-                // FunctionApp again. Re-derive it on the fly — same pattern
-                // as the Module arm's PartialApp desugaring — and transpile
-                // the lifted node instead (no recursion back here: we only
-                // delegate when the variant changed).
-                let retyped = typing(cont, self).lang;
-                if matches!(retyped, Lang::VecFunctionApp { .. }) {
-                    return retyped.to_r(cont);
-                }
-                let var = Var::try_from(exp.clone()).unwrap();
-
-                let (exp_str, cont1) = exp.to_r(cont);
-                // Callee may be resolved purely structurally (e.g. an interface
-                // method called as a plain function on a rigid-generic/interface
-                // receiver, §5 elimination — `try_constrained_variable_match` in
-                // function_application.rs), with no directly registered
-                // `(name, FunctionType)` entry to look up here. The R call is
-                // still just `name(args...)`: S3 dispatch on the first argument
-                // resolves the concrete implementation at runtime, wherever it's
-                // defined. In that case skip the param-type reduction/annotation
-                // below (it only matters for annotating a variable *argument*
-                // that is itself an overloaded top-level function reference) and
-                // pass the arguments through unchanged.
-                let fn_t_opt = cont1
-                    .get_type_from_variable(&var)
-                    .ok()
-                    .and_then(|t| FunctionType::try_from(t).ok())
-                    .map(|ft| ft.adjust_nb_parameters(vals.len()));
-                let new_vals = match &fn_t_opt {
-                    Some(fn_t) => {
-                        let new_args = fn_t
-                            .get_param_types()
-                            .iter()
-                            .map(|arg| reduce_type(&cont1, arg))
-                            .collect::<Vec<_>>();
-                        vals.iter()
-                            .zip(new_args.iter())
-                            .map(set_related_type_if_variable)
-                            .collect::<Vec<_>>()
-                    }
-                    None => vals.clone(),
-                };
-                let cont1_fallback = cont1.clone();
-                Var::from_language(*exp.clone())
-                    .map(|var| {
-                        let name = var.get_name();
-                        let new_name = if &name[0..1] == "%" {
-                            format!("`{}`", name.replace("__", "."))
-                        } else {
-                            name.replace("__", ".")
-                        };
-                        if cont1.is_extern_fn(&name) {
-                            let r_name = cont1.get_extern_r_name(&name).unwrap_or_else(|| new_name.clone());
-                            let return_type = fn_t_opt
-                                .as_ref()
-                                .map(|ft| ft.get_return_type())
-                                .expect("extern function application identifier should have a function type");
-                            let lift_fn = extern_lift_fn(&return_type);
-                            let (args_vec, current_cont): (Vec<String>, Context) =
-                                new_vals.iter().fold((Vec::new(), cont1.clone()), |(mut v, c), val| {
-                                    let (s, c2) = val.to_r(&c);
-                                    v.push(format!("to_native({})", s));
-                                    (v, c2)
-                                });
-                            let args = args_vec.join(", ");
-                            let call = format!("{}({})", r_name, args);
-                            let result = match lift_fn {
-                                Some(f) => format!("{}({})", f, call),
-                                None => call,
-                            };
-                            (result, current_cont)
-                        } else if cont1.is_import_from_fn(&name) {
-                            let r_name = cont1.get_import_from_r_name(&name).unwrap_or_else(|| new_name.clone());
-                            let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
-                            (format!("{}({})", r_name, args), current_cont)
-                        } else {
-                            // `name<Type>(...)` (turbofish-style forced dispatch):
-                            // the callee's `related_type` is only ever non-Empty
-                            // here when the user wrote an explicit `<Type>`
-                            // annotation on this identifier (never set by
-                            // unification or argument-position inference, which
-                            // only ever touch `vals`/`new_vals`, not `exp`
-                            // itself) — so it's always safe to bind straight to
-                            // the concrete S3 method, skipping `UseMethod` at
-                            // runtime. `Any` maps to `.default`, mirroring the
-                            // definition-site precedent (`Lang::Let` arm above)
-                            // rather than relying on `get_class`, which
-                            // deliberately leaves `Any` unsuffixed.
-                            let forced_name = match var.get_type() {
-                                Type::Empty(_) => new_name.clone(),
-                                Type::Any(_) => format!("{}.default", new_name),
-                                ty => format!("{}.{}", new_name, cont1.get_class_unquoted(&ty)),
-                            };
-                            let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
-                            (format!("{}({})", r_symbol(forced_name), args), current_cont)
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        let (args, current_cont) = Translatable::from(cont1_fallback).join(&new_vals, ", ").into();
-                        (format!("{}({})", exp_str, args), current_cont)
-                    })
-            }
-            Lang::VecFunctionApp {
-                vector_type,
-                identifier: exp,
-                arguments: vals,
-                ..
-            } => {
-                let var = Var::try_from(exp.clone()).unwrap();
-                let name = var.get_name();
-                let str_vals = vals.iter().map(|x| x.to_r(cont).0).collect::<Vec<_>>().join(", ");
-                // Step ③ (unification_arrays.md): primitive-element arrays
-                // share the bare-atomic-vector representation with `Vec`, so
-                // a lifted call over them takes the same vapply/direct-call
-                // path. `vec_apply` (the list-based lift) only remains for
-                // composite-element (typed_vec) arrays.
-                let has_atomic_array_arg = vals
-                    .iter()
-                    .any(|val| cont.atomic_array_elem(&val.typing(cont).value).is_some());
-                if *vector_type == VecType::Vector || has_atomic_array_arg {
-                    // `Vec[N, T]` values transpile to plain R atomic vectors (see
-                    // vectors.md). Base-R/stdlib callees (no user declaration in
-                    // scope — NB `is_an_untyped_function` returns *false* for
-                    // them) keep the plain call: their R implementations are
-                    // natively vectorized. A user-declared scalar function must
-                    // NOT be called directly though: any `if`/`match` in its
-                    // transpiled body is scalar-only (`if` on a length > 1
-                    // condition is a fatal R error since 4.2), even when the
-                    // type-checker vector-lifted the call. The element-wise lift
-                    // is made explicit with a `vapply` whose `FUN.VALUE` comes
-                    // from the callee's static scalar return type (composite or
-                    // unresolved return → `lapply`). Exception (step 2 of the
-                    // vector/array unification plan): a user function whose
-                    // body was proven element-wise at declaration time
-                    // (`Context::is_vectorizable_fn`, computed by
-                    // `type_checking::vectorizability`) is called directly —
-                    // R runs the body once over the whole vector at native
-                    // speed, with identical element-wise semantics.
-                    if cont.is_an_untyped_function(&name)
-                        && !cont.is_vectorizable_fn(&name)
-                        && !crate::processes::type_checking::vectorizability::is_natively_vectorized_callee(&name)
-                    {
-                        let (_, cont1) = exp.to_r(cont);
-                        let fn_t_opt = cont1
-                            .get_type_from_variable(&var)
-                            .ok()
-                            .and_then(|t| FunctionType::try_from(t).ok());
-                        let new_vals = match &fn_t_opt {
-                            Some(fn_t) => {
-                                let new_args = fn_t
-                                    .get_param_types()
-                                    .iter()
-                                    .map(|arg| reduce_type(&cont1, arg))
-                                    .collect::<Vec<_>>();
-                                vals.iter()
-                                    .zip(new_args.iter())
-                                    .map(set_related_type_if_variable)
-                                    .collect::<Vec<_>>()
-                            }
-                            None => vals.clone(),
-                        };
-                        let (arg_strs, current_cont) = new_vals.iter().fold(
-                            (Vec::new(), cont1.clone()),
-                            |(mut acc, c): (Vec<String>, Context), val| {
-                                let (s, c2) = val.to_r(&c);
-                                acc.push(s);
-                                (acc, c2)
-                            },
-                        );
-                        let dotted = name.replace("__", ".");
-                        let new_name = if &dotted[0..1] == "%" {
-                            format!("`{}`", dotted)
-                        } else {
-                            r_symbol(dotted)
-                        };
-                        // Which argument positions actually carry the vector
-                        // being mapped over (the others are passed through as
-                        // scalar constants).
-                        let vec_positions: Vec<usize> = new_vals
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, val)| {
-                                let t = reduce_type(&cont1, &val.typing(&cont1).value);
-                                matches!(&t, Type::Vec(vt, _, _, _) if vt.is_vector())
-                                    || cont1.atomic_array_elem(&t).is_some()
-                            })
-                            .map(|(i, _)| i)
-                            .collect();
-                        let fun_value = fn_t_opt
-                            .as_ref()
-                            .map(|fn_t| reduce_type(&cont1, &fn_t.get_return_type()))
-                            .and_then(|ret| match ret {
-                                Type::Boolean(_, _) => Some("logical(1)"),
-                                Type::Integer(_, _) => Some("integer(1)"),
-                                Type::Number(_, _) => Some("numeric(1)"),
-                                Type::Char(_, _) => Some("character(1)"),
-                                _ => None,
-                            });
-                        let code = match vec_positions.as_slice() {
-                            [] => format!("{}({})", new_name, arg_strs.join(", ")),
-                            [i] => {
-                                let inner_args = arg_strs
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(j, s)| if j == *i { ".typr_x".to_string() } else { s.clone() })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                let fun = format!("function(.typr_x) {}({})", new_name, inner_args);
-                                match fun_value {
-                                    Some(fv) => format!("vapply({}, {}, {}, USE.NAMES = FALSE)", arg_strs[*i], fun, fv),
-                                    None => format!("lapply({}, {})", arg_strs[*i], fun),
-                                }
-                            }
-                            many => {
-                                let first = &arg_strs[many[0]];
-                                let inner_args = arg_strs
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(j, s)| {
-                                        if many.contains(&j) {
-                                            format!("{}[[.typr_i]]", s)
-                                        } else {
-                                            s.clone()
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                let fun = format!("function(.typr_i) {}({})", new_name, inner_args);
-                                match fun_value {
-                                    Some(fv) => {
-                                        format!("vapply(seq_along({}), {}, {}, USE.NAMES = FALSE)", first, fun, fv)
-                                    }
-                                    None => format!("lapply(seq_along({}), {})", first, fun),
-                                }
-                            }
-                        };
-                        (code, current_cont)
-                    } else {
-                        let (exp_str, cont1) = exp.to_r(cont);
-                        // See the comment on the analogous fallback in
-                        // `Lang::FunctionApp` above: a structurally-resolved
-                        // (interface/generic-dispatched) callee has no
-                        // registered signature to look up here.
-                        let new_vals = match cont1
-                            .get_type_from_variable(&var)
-                            .ok()
-                            .and_then(|t| FunctionType::try_from(t).ok())
-                        {
-                            Some(fn_t) => {
-                                let new_args = fn_t
-                                    .get_param_types()
-                                    .iter()
-                                    .map(|arg| reduce_type(&cont1, arg))
-                                    .collect::<Vec<_>>();
-                                vals.iter()
-                                    .zip(new_args.iter())
-                                    .map(set_related_type_if_variable)
-                                    .collect::<Vec<_>>()
-                            }
-                            None => vals.clone(),
-                        };
-                        let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
-                        Var::from_language(*exp.clone())
-                            .map(|var| {
-                                let name = var.get_name();
-                                let new_name = if &name[0..1] == "%" {
-                                    format!("`{}`", name.replace("__", "."))
-                                } else {
-                                    r_symbol(name.replace("__", "."))
-                                };
-                                (format!("{}({})", new_name, args), current_cont.clone())
-                            })
-                            .unwrap_or((format!("{}({})", exp_str, args), current_cont))
-                    }
-                } else if name == "reduce" {
-                    (format!("vec_reduce({})", str_vals), cont.clone())
-                } else if name == "extend" {
-                    (format!("vec_extend({})", str_vals), cont.clone())
-                } else if cont.is_an_untyped_function(&name) {
-                    let name = name.replace("__", ".");
-                    let new_name = if &name[0..1] == "%" {
-                        format!("`{}`", name)
-                    } else {
-                        name.to_string()
-                    };
-                    let s = format!("vec_apply({}, {})", new_name, str_vals);
-                    (s, cont.clone())
-                } else {
-                    let (exp_str, cont1) = exp.to_r(cont);
-                    // See the comment on the analogous fallback in
-                    // `Lang::FunctionApp` above.
-                    let new_vals = match cont1
-                        .get_type_from_variable(&var)
-                        .ok()
-                        .and_then(|t| FunctionType::try_from(t).ok())
-                    {
-                        Some(fn_t) => {
-                            let new_args = fn_t
-                                .get_param_types()
-                                .iter()
-                                .map(|arg| reduce_type(&cont1, arg))
-                                .collect::<Vec<_>>();
-                            vals.iter()
-                                .zip(new_args.iter())
-                                .map(set_related_type_if_variable)
-                                .collect::<Vec<_>>()
-                        }
-                        None => vals.clone(),
-                    };
-                    let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
-                    Var::from_language(*exp.clone())
-                        .map(|var| {
-                            let name = var.get_name();
-                            let new_name = if &name[0..1] == "%" {
-                                format!("`{}`", name.replace("__", "."))
-                            } else {
-                                r_symbol(name.replace("__", "."))
-                            };
-                            (format!("vec_apply({}, {})", new_name, args), current_cont.clone())
-                        })
-                        .unwrap_or((format!("vec_apply({}, {})", exp_str, args), current_cont))
-                }
-            }
-            Lang::ArrayIndexing {
-                identifier: exp,
-                indexing: val,
-                ..
-            } => {
-                let (exp_str, _) = exp.to_r(cont);
-                // v[-n] → v[[length(v) + (1 - n)]] (count from end)
-                let negative_idx = val.get_members_if_array().and_then(|members| {
-                    if members.len() == 1 {
-                        if let Lang::Integer { value: i, .. } = &members[0] {
-                            if *i < 0 {
-                                Some(*i)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                });
-                let res = if let Some(neg) = negative_idx {
-                    let offset = 1 + neg; // e.g. -1 → 0, -2 → -1
-                    if offset == 0 {
-                        format!("{}[[length({})]]", exp_str, exp_str)
-                    } else if offset < 0 {
-                        format!("{}[[length({}) - {}L]]", exp_str, exp_str, -offset)
-                    } else {
-                        format!("{}[[length({}) + {}L]]", exp_str, exp_str, offset)
-                    }
-                } else {
-                    let (val_str, _) = val.to_simple_r(cont);
-                    // `v[1:3]` / `v[mask]` select a sub-vector: single bracket
-                    // (`v[[1:3]]` would index recursively in R).
-                    let selects_subvector = matches!(reduce_type(cont, &typing(cont, exp).value), Type::Vec(..))
-                        && matches!(val.get_members_if_array().as_deref(), Some([m])
-                            if !matches!(m, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. })
-                                && matches!(reduce_type(cont, &typing(cont, m).value), Type::Vec(..)));
-                    if selects_subvector {
-                        format!("{}[{}]", exp_str, val_str)
-                    } else {
-                        format!("{}[[{}]]", exp_str, val_str)
-                    }
-                };
-                (res, cont.clone())
-            }
-            Lang::GenFunc { name: func, .. } => (format!("function(x, ...) UseMethod('{}')", func), cont.clone()),
-            Lang::Let {
-                variable: expr,
-                r#type: ttype,
-                expression: body,
-                is_public: _,
-                is_testable: _,
-                is_export,
-                help_data,
-            } => {
-                let (body_str, new_cont) = body.to_r(cont);
-                // --checked (soundness_transpilation.md Phase A): only
-                // annotated `let x: T <- expr` are instrumented, matching the
-                // plan's v1 boundary table — un-annotated lets and function
-                // definitions (which have no `let`-level type annotation)
-                // stay untouched here (functions get their own check via the
-                // `Lang::Function` return-type wrap).
-                let body_str = if ttype.is_empty() {
-                    body_str
-                } else {
-                    let what = format!("let {}", Var::try_from(expr).map(|v| v.get_name()).unwrap_or_default());
-                    checked_assertions::wrap_checked(&new_cont, body_str, ttype, help_data, &what)
-                };
-                let new_name = format_backtick(expr.clone().to_r(cont).0);
-
-                let (r_code, _new_name2) = Function::try_from((**body).clone())
-                    .map(|_| {
-                        let related_type = Var::try_from(expr)
-                            .ok()
-                            .map(|v| v.get_type())
-                            .filter(|t| !matches!(t, Type::Empty(_) | Type::UnknownFunction(_)))
-                            .unwrap_or_else(|| typing(cont, expr).value);
-                        // `Lovable@A` dispatches as its bound `Lovable`.
-                        let related_type = match related_type {
-                            Type::Bounded(_, bound, _) => *bound,
-                            other => other,
-                        };
-                        let method = match cont.get_environment() {
-                            // `generic.Class` → `@method generic Class`. Only the
-                            // class suffix is split off: the generic itself may
-                            // hold dots (`.helper`, `as__x` → `as.x`).
-                            Environment::Project => {
-                                let bare = new_name.replace("`", "");
-                                let suffix = cont.get_class_unquoted(&related_type);
-                                match bare.strip_suffix(&format!(".{}", suffix)) {
-                                    Some(generic) => format!("#' @method {} {}\n", generic, suffix),
-                                    None => format!("#' @method {}\n", bare.replace(".", " ")),
-                                }
-                            }
-                            _ => "".to_string(),
-                        };
-                        match related_type {
-                            Type::Empty(_) => {
-                                (format!("{} <- {}", new_name, body_str), new_name.clone())
-                            }
-                            // `Type::Any` is the one case `display_type` (which produced
-                            // `new_name` above) deliberately leaves unsuffixed — see its
-                            // own `Type::Empty(_) | Type::Any(_) => ""` arm — so `.default`
-                            // must be appended explicitly here. Bare/kinded generics
-                            // (`Type::Generic`, `Type::KindedGen`) are NOT special-cased:
-                            // `display_type` already resolved them to `name.default` via
-                            // `get_class`'s "default" fallback, so they fall through to
-                            // the catch-all `_` arm below and use `new_name` as-is.
-                            Type::Any(_) => (
-                                format!(
-                                    "{} <- {}",
-                                    format_backtick(format!(
-                                        "{}.default",
-                                        new_name.trim_matches('`')
-                                    )),
-                                    body_str
-                                ),
-                                new_name.clone(),
-                            ),
-                            _ => {
-                                let mut code = format!("{}{} <- {}", method, new_name, body_str);
-                                // Interfaces are satisfied structurally at compile
-                                // time, but R dispatches nominally on the runtime
-                                // class vector. Constructed records carry the
-                                // interface class (see the record-alias arm), but
-                                // primitives (`integer`, `character`, …) and values
-                                // built outside TypR constructors never do — so a
-                                // method whose dispatch parameter is a *pure*
-                                // interface (interface facet, no record facet) also
-                                // registers itself as the `.default` fallback.
-                                // `UseMethod` only reaches `.default` when no more
-                                // specific method matches, so this never overrides
-                                // a concrete-type method.
-                                //
-                                // Same reasoning for a `Foreign<T>`-family dispatch
-                                // parameter (soundness_transpilation.md Phase D):
-                                // the emitted method's suffix is the TypR-side
-                                // alias's own (possibly monomorphized) name (e.g.
-                                // `Foreign0`), but a real foreign value's runtime
-                                // class is whatever R/S4/R6/… gave it (`lm`,
-                                // `Matrix`, a user S4 class, …) — never that
-                                // synthetic name — so a plain `name.Foreign0`
-                                // method is dead code no call can ever reach
-                                // without this `.default` fallback.
-                                let suffix = cont.get_class_unquoted(&related_type);
-                                let is_foreign_dispatch = matches!(&related_type, Type::Alias(name, _, _, _) if cont.resolves_to_foreign_alias(name));
-                                if suffix != "default"
-                                    && (is_foreign_dispatch
-                                        || (facets::interface_facet(cont, &related_type).is_some()
-                                            && facets::record_facet(cont, &related_type).is_none()))
-                                {
-                                    // `new_name` may be backtick-wrapped (dotted
-                                    // method names always are) — strip them before
-                                    // splitting off the suffix, re-wrap on emit.
-                                    if let Some(base) = new_name
-                                        .trim_matches('`')
-                                        .strip_suffix(&format!(".{}", suffix))
-                                    {
-                                        let default_method = match cont.get_environment() {
-                                            Environment::Project => {
-                                                format!("#' @method {} default\n", base)
-                                            }
-                                            _ => "".to_string(),
-                                        };
-                                        code = format!(
-                                            "{}\n{}{} <- {}",
-                                            code,
-                                            default_method,
-                                            format_backtick(format!("{}.default", base)),
-                                            new_name
-                                        );
-                                    }
-                                }
-                                (code, new_name.clone())
-                            }
-                        }
-                    })
-                    .unwrap_or((format!("{} <- {}", new_name, body_str), new_name));
-                let code = if !ttype.is_empty() {
-                    let type_annotation = new_cont.get_type_anotation(ttype);
-                    format!("{} |> {}\n", r_code, type_annotation)
-                } else {
-                    r_code + "\n"
-                };
-                // RFC-TR-032: @export prepends `#' @export` for R package API
-                let code = if *is_export {
-                    format!("#' @export\n{}", code)
-                } else {
-                    code
-                };
-                (code, new_cont)
-            }
-            Lang::Array { .. } => {
-                let typ = self.typing(cont).value;
-                let array = array_literal_raw(self, cont);
-                (
-                    format!("{} |> {}", array, cont.get_type_anotation(&typ)),
-                    cont.to_owned(),
-                )
-            }
-            Lang::List {
-                value: args, spreads, ..
-            } if spreads.is_empty() => {
-                let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(args, ",\n ").into();
-                let (typ, _, _) = typing(cont, self).to_tuple();
-                // For record-alias types use the constructor directly
-                if let Type::Alias(alias_name, _, _, _) = &typ {
-                    let is_record = cont
-                        .aliases()
-                        .find(|(var, _)| var.get_name() == *alias_name)
-                        .map(|(_, t)| matches!(t, Type::Record(_, _)))
-                        .unwrap_or(false);
-                    if is_record {
-                        return (format!("{}({})", alias_name, body), current_cont);
-                    }
-                }
-                let anotation = cont.get_type_anotation(&typ);
-                cont.get_classes(&typ)
-                    .map(|_| format!("list({}) |> {}", body, anotation))
-                    .unwrap_or(format!("list({}) |> {}", body, anotation))
-                    .to_some()
-                    .map(|s| (s, current_cont))
-                    .unwrap()
-            }
+            } => self.to_r_dollar(cont),
+            Lang::Operator { .. } => self.to_r_operator(cont),
+            Lang::Scope { .. } => self.to_r_scope(cont),
+            Lang::Function { .. } => self.to_r_function(cont),
+            Lang::Variable { .. } => self.to_r_variable(cont),
+            Lang::FunctionApp { .. } => match self.to_r_function_app(cont) {
+                ControlFlow::Break(done) => return done,
+                ControlFlow::Continue(result) => result,
+            },
+            Lang::VecFunctionApp { .. } => self.to_r_vec_function_app(cont),
+            Lang::ArrayIndexing { .. } => self.to_r_array_indexing(cont),
+            Lang::Let { .. } => self.to_r_let(cont),
+            Lang::Array { .. } => self.to_r_array(cont),
+            Lang::List { spreads, .. } if spreads.is_empty() => match self.to_r_record_literal(cont) {
+                ControlFlow::Break(done) => return done,
+                ControlFlow::Continue(result) => result,
+            },
             // Record literal with one or more `...source` spreads
             // (spread_operator2.md): merge spreads sequentially into `base`
             // with the runtime `spread()` helper, then apply explicit
             // fields as the final override — never via static field
             // expansion, so unknown/row-polymorphic fields carried by the
             // runtime value of `source` are preserved (§5-§7).
-            Lang::List {
-                value: args, spreads, ..
-            } => {
-                let mut spreads_iter = spreads.iter();
-                let first = spreads_iter.next().expect("checked non-empty above");
-                let (mut base, mut current_cont) = first.to_r(cont);
-                for spread_expr in spreads_iter {
-                    let (next, next_cont) = spread_expr.to_r(&current_cont);
-                    base = format!("spread({}, {})", base, next);
-                    current_cont = next_cont;
-                }
-                if args.is_empty() {
-                    return (base, current_cont);
-                }
-                let (overrides, current_cont) = Translatable::from(current_cont).join_arg_val(args, ", ").into();
-                (format!("spread({}, list({}))", base, overrides), current_cont)
+            Lang::List { .. } => match self.to_r_record_spread(cont) {
+                ControlFlow::Break(done) => return done,
+                ControlFlow::Continue(result) => result,
+            },
+            Lang::DataFrame { .. } => self.to_r_data_frame(cont),
+            Lang::If { else_block: els, .. } if els == &Box::new(Lang::Empty(HelpData::default())) => {
+                self.to_r_if_without_else(cont)
             }
-            Lang::DataFrame { value: args, .. } => {
-                let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(args, ",\n ").into();
-                let (typ, _, _) = typing(cont, self).to_tuple();
-                let anotation = cont.get_type_anotation(&typ);
-                cont.get_classes(&typ)
-                    .map(|_| format!("data.frame({}) |> {}", body, anotation))
-                    .unwrap_or(format!("data.frame({}) |> {}", body, anotation))
-                    .to_some()
-                    .map(|s| (s, current_cont))
-                    .unwrap()
-            }
-            Lang::If {
-                condition: cond,
-                if_block: exp,
-                else_block: els,
-                ..
-            } if els == &Box::new(Lang::Empty(HelpData::default())) => Translatable::from(cont.clone())
-                .add("if(")
-                .to_r(cond)
-                .add(") {\n")
-                .to_r(exp)
-                .add(" \n}")
-                .into(),
-            Lang::If {
-                condition: cond,
-                if_block: exp,
-                else_block: els,
-                help_data: _,
-            } => Translatable::from(cont.clone())
-                .add("if(")
-                .to_r(cond)
-                .add(") {\n")
-                .to_r(exp)
-                .add(" \n} else ")
-                .to_r(els)
-                .into(),
-            Lang::Tuple { value: vals, .. } => {
-                // Attach the registered TupleN alias class on top of the bare
-                // 'Tuple' marker — S3 methods on tuple-typed parameters are
-                // emitted as `name.TupleN`, so the runtime value must carry
-                // that class for UseMethod dispatch to find them.
-                let typ = self.typing(cont).value;
-                let (body, current_cont): (String, Context) = Translatable::from(cont.clone())
-                    .add("struct(list(")
-                    .join(vals, ", ")
-                    .add("), 'Tuple')")
-                    .into();
-                (format!("{} |> {}", body, cont.get_type_anotation(&typ)), current_cont)
-            }
-            Lang::Assign {
-                identifier: var,
-                expression: exp,
-                ..
-            } => Translatable::from(cont.clone()).to_r(var).add(" <- ").to_r(exp).into(),
-            Lang::Comment { value: txt, .. } => ("#".to_string() + txt, cont.clone()),
-            Lang::Tag { name: s, value: t, .. } => {
-                let (t_str, new_cont) = t.to_r(cont);
-                let is_empty = matches!(t.as_ref(), Lang::Empty(_));
-                // Canonical representation (see validation_variant_d_union.md §2):
-                // tag identity in position 1, payload under `body`, class enriched
-                // with the union name (when the tag belongs to a declared union)
-                // plus `Tag`/`list`. This makes the literal interchangeable with
-                // the value produced by the variant constructor `V(...)`, so
-                // `match` and the variant validators apply to both origins.
-                let class = match find_union_for_tag(s, cont) {
-                    Some(union_name) => format!("c('{}', '{}', 'Tag', 'list')", s, union_name),
-                    None => format!("c('{}', 'Tag', 'list')", s),
-                };
-                let value = if is_empty {
-                    format!("structure(list('{}'), class = {})", s, class)
-                } else {
-                    format!("structure(list('{}', body = {}), class = {})", s, t_str, class)
-                };
-                (value, new_cont)
-            }
-            Lang::Null(_) => ("NULL".to_string(), cont.clone()),
-            Lang::Empty(_) => ("NA".to_string(), cont.clone()),
-            Lang::Lines { value: exps, .. } => Translatable::from(cont.clone()).join(exps, "\n").into(),
+            Lang::If { .. } => self.to_r_if(cont),
+            Lang::Tuple { .. } => self.to_r_tuple(cont),
+            Lang::Assign { .. } => self.to_r_assign(cont),
+            Lang::Tag { .. } => self.to_r_tag(cont),
             // `return X` is a syntax error in R — `return` is an ordinary
             // function there, not a statement keyword, so the argument must
             // be parenthesized (`return(X)`).
-            Lang::Return { value: exp, .. } => Translatable::from(cont.clone())
-                .add("return(")
-                .to_r(exp)
-                .add(")")
-                .into(),
-            Lang::Lambda {
-                parameters: params,
-                body: bloc,
-                ..
-            } => {
-                let param_names: Vec<String> = params
-                    .iter()
-                    .map(|p: &Lang| match p {
-                        Lang::Variable { name, .. } => name.clone(),
-                        _ => "x".to_string(),
-                    })
-                    .collect();
-                (
-                    format!("function({}) {{ {} }}", param_names.join(", "), bloc.to_r(cont).0),
-                    cont.clone(),
-                )
-            }
-            Lang::VecBlock { value: bloc, .. } => (bloc.to_string(), cont.clone()),
-            Lang::RBlock { value: bloc, .. } => (bloc.to_string(), cont.clone()),
-            Lang::Library { value: name, .. } => (format!("library({})", name), cont.clone()),
-            Lang::Match {
-                target: exp, branches, ..
-            } => (
-                to_pattern_match_statement((**exp).clone(), branches, cont),
-                cont.clone(),
-            ),
-            Lang::Exp { value: exp, .. } => (exp.clone(), cont.clone()),
-            Lang::ForLoop {
-                identifier: var,
-                expression: iterator,
-                body,
-                ..
-            } => Translatable::from(cont.clone())
-                .add("for (")
-                .to_r_safe(var)
-                .add(" in ")
-                .to_r_safe(iterator)
-                .add(") {\n")
-                .to_r_safe(body)
-                .add("\n}")
-                .into(),
-            Lang::RFunction {
-                parameters: vars, body, ..
-            } => Translatable::from(cont.clone())
-                .add("function (")
-                .join(vars, ", ")
-                .add(") \n")
-                .add(body)
-                .add("\n")
-                .into(),
-            Lang::ExternBlock {
-                parameters: params,
-                body,
-                ..
-            } => {
-                let param_names = params.iter().map(|p| p.to_r(cont)).collect::<Vec<_>>().join(", ");
-                (format!("function({}) {{\n{}\n}}", param_names, body), cont.clone())
-            }
-            Lang::Signature { .. } => ("".to_string(), cont.clone()),
-            Lang::TypeConstructor { .. } => ("".to_string(), cont.clone()),
-            Lang::Alias {
-                identifier: ident,
-                target_type: typ,
-                is_export,
-                ..
-            } => {
-                let name = Var::from_language(*ident.clone())
-                    .map(|v| v.get_name())
-                    .unwrap_or_default();
-                // An intersection alias (`A & B`, `%T & list {...}`, ...) has
-                // no fixed runtime shape on any non-record member — TypR
-                // doesn't monomorphize generics, R has no class for "any
-                // record", and interface members contribute methods, not
-                // fields — but every `Record`/list member found anywhere in
-                // the intersection does have fields worth constructing and
-                // validating. `facets::record_facet` flattens the whole
-                // intersection and merges all such members into one field
-                // set (see its doc comment for why a simple pairwise
-                // `norm_intersection` reduction isn't enough on its own), so
-                // substituting that merged record here routes any list-
-                // bearing intersection into the existing `Type::Record`
-                // pipeline below (constructor/annotator/validator) instead
-                // of the unrelated union-alias `Type::Operator` catch-all,
-                // which doesn't apply here and previously produced no R code
-                // at all for these shapes, leaving `validate_X`/`as.X`
-                // referenced elsewhere but never defined.
-                let typ_for_dispatch: Type = match typ {
-                    Type::Operator(TypeOperator::Intersection, _, _, h) => facets::record_facet(cont, typ)
-                        .map(|fields| Type::Record(fields, h.clone()))
-                        .unwrap_or_else(|| typ.clone()),
-                    _ => typ.clone(),
-                };
-                let (alias_code, alias_cont) = match &typ_for_dispatch {
-                    Type::Record(fields, _) => {
-                        let mut sorted_fields: Vec<&ArgumentType> = fields.iter().collect();
-                        sorted_fields.sort_by_key(|f| f.get_argument_str());
-                        let params = sorted_fields
-                            .iter()
-                            .map(|f| r_name_symbol(&f.get_argument_str()))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        // Each field is only added to `explicit` when the caller
-                        // actually supplied it (`missing()`, not a NULL default):
-                        // a record-typed `.spread` (spread_operator3.md) may cover
-                        // the field instead, and `missing()` never forces the
-                        // argument promise, so unsupplied fields stay lazy/unevaluated.
-                        let explicit_lines = sorted_fields
-                            .iter()
-                            .map(|f| {
-                                let n = r_name_string(&f.get_argument_str());
-                                let sym = r_name_symbol(&f.get_argument_str());
-                                format!("  if (!missing({sym})) explicit[[\"{n}\"]] <- {sym}")
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        // Constructor: collect the explicitly-supplied fields, merge
-                        // them over `.spread` (explicit wins, extra spread fields are
-                        // kept), then delegate entirely to the annotator. It neither
-                        // adds classes nor validates.
-                        let constructor = format!(
-                            "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  as.{name}(x)\n}}"
-                        );
-                        // Structural supertypes: any record alias whose fields are a
-                        // strict subset of this alias's fields. They are included in
-                        // the S3 class vector so that methods defined on the supertype
-                        // dispatch correctly to subtype values.
-                        //
-                        // Candidates come from the whole-program `record_aliases`
-                        // registry, not just `cont.aliases()`: the latter is scoped
-                        // to the current module body, so a supertype declared in a
-                        // sibling `mod` file (e.g. `Position` while transpiling
-                        // `Circle` in another file) would otherwise never be found,
-                        // even though R's S3 classes have no module privacy.
-                        // Built as an ordered Vec (not a HashMap) and deduplicated by
-                        // first occurrence, so candidate order — and therefore the
-                        // final sort below — stays deterministic across runs.
-                        let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-                        let candidates: Vec<(String, Type)> = cont
-                            .aliases()
-                            .map(|(var, typ)| (var.get_name(), typ.clone()))
-                            .chain(cont.record_aliases.iter().cloned())
-                            .filter(|(other_name, _)| seen_names.insert(other_name.clone()))
-                            .collect();
-                        let mut supertype_entries: Vec<(String, usize)> = candidates
-                            .into_iter()
-                            .filter_map(|(other_name, typ)| {
-                                if other_name == name {
-                                    return None;
-                                }
-                                if let Type::Record(other_fields, _) = typ {
-                                    if fields.is_superset(&other_fields) && other_fields != *fields {
-                                        Some((other_name, other_fields.len()))
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-                        // More-specific supertypes (more fields) first for correct S3
-                        // dispatch order; ties broken by name for determinism.
-                        supertype_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                        // Interfaces-as-classes: any named interface alias — or an
-                        // intersection alias with an interface facet, e.g.
-                        // `Combined <- list {...} & interface {...}` — that this
-                        // record structurally satisfies is also added to the class
-                        // vector, so functions dispatching on the interface name
-                        // (`describe.Viewable`) apply to values of this type through
-                        // normal S3 dispatch. Satisfaction is checked against the
-                        // final whole-program context (transpiling runs after all
-                        // typing), so implementing functions declared later in the
-                        // source are already visible here.
-                        let self_alias = Type::Alias(name.clone(), vec![], false, HelpData::default());
-                        let mut seen_ifaces: std::collections::HashSet<String> = std::collections::HashSet::new();
-                        let mut interface_entries: Vec<(String, usize)> = cont
-                            .aliases()
-                            .filter(|(var, _)| var.get_name() != name)
-                            .filter(|(_, alias_typ)| !alias_typ.has_generic())
-                            .filter_map(|(var, alias_typ)| {
-                                let methods = facets::interface_facet(cont, alias_typ)?;
-                                // An empty interface constrains nothing: no runtime class.
-                                if methods.is_empty() {
-                                    return None;
-                                }
-                                (seen_ifaces.insert(var.get_name()) && self_alias.is_subtype_raw(alias_typ, cont))
-                                    .then(|| (var.get_name(), methods.len()))
-                            })
-                            .collect();
-                        // More methods = more specific; ties broken by name.
-                        interface_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                        // Record supertypes (structural field subsets) first, then
-                        // interfaces: a record supertype is always at least as
-                        // specific a match as an interface constraint.
-                        let all_super_names: Vec<String> = supertype_entries
-                            .iter()
-                            .chain(interface_entries.iter())
-                            .map(|(n, _)| format!("\"{n}\""))
-                            .collect();
-                        let supertype_class_str = if all_super_names.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", {}", all_super_names.join(", "))
-                        };
-                        // Annotator: the single entry point that adds the class
-                        // (idempotently), runs the internal validator, then the
-                        // user validator (`validate` S3 generic, default = identity).
-                        let annotator = format!(
-                            "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
-                        );
-                        let fields_quoted = sorted_fields
-                            .iter()
-                            .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        // Per-field type invariants, checked by class (`inherits`).
-                        // Fields whose type has no reliable nominal class are only
-                        // checked for presence (above).
-                        let field_checks = sorted_fields
-                            .iter()
-                            .filter_map(|f| {
-                                let n = r_name_string(&f.get_argument_str());
-                                record_field_class(&f.body_type(), cont).map(|cls| {
-                                    format!(
-                                        "  if (!inherits(x[[\"{n}\"]], \"{cls}\")) stop(\"Validation failed for type {name}: field '{n}' must be of class {cls}\")"
-                                    )
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let field_checks_block = if field_checks.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{field_checks}\n")
-                        };
-                        // Internal validator: pure structural invariants only.
-                        // It must not reconstruct the value (that would recurse
-                        // back through the constructor / annotator).
-                        let validator = format!(
-                            "validate_{name} <- function(x) {{\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    stop(paste0(\"Validation failed for type {name}: missing fields: \", paste(missing_fields, collapse = \", \")))\n  }}\n{field_checks_block}  x\n}}"
-                        );
-                        (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
-                    }
-                    // Dataframe alias (`type Df <- dataframe[#N]{ ... }` /
-                    // `df[3]{ ... }`): same constructor/annotator/validator
-                    // pipeline as a record alias, but columns are assembled
-                    // into a `data.frame` instead of a `list`, the class
-                    // chain carries `"data.frame"`, and a concrete size
-                    // index (`df[3]{...}`) additionally checks `nrow(x)`.
-                    Type::Vec(VecType::DataFrame, _, fields_type, _)
-                        if matches!(fields_type.as_ref(), Type::Record(_, _)) =>
-                    {
-                        use crate::components::r#type::tint::Tint;
-                        let fields = match fields_type.as_ref() {
-                            Type::Record(fields, _) => fields,
-                            _ => unreachable!(),
-                        };
-                        let mut sorted_fields: Vec<&ArgumentType> = fields.iter().collect();
-                        sorted_fields.sort_by_key(|f| f.get_argument_str());
-                        let params = sorted_fields
-                            .iter()
-                            .map(|f| r_name_symbol(&f.get_argument_str()))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        let explicit_lines = sorted_fields
-                            .iter()
-                            .map(|f| {
-                                let n = r_name_string(&f.get_argument_str());
-                                let sym = r_name_symbol(&f.get_argument_str());
-                                format!("  if (!missing({sym})) explicit[[\"{n}\"]] <- {sym}")
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        // Constructor: collect the explicitly-supplied columns,
-                        // merge them over `.spread`, assemble into a
-                        // `data.frame`, then delegate to the annotator.
-                        let constructor = format!(
-                            "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  as.{name}(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))\n}}"
-                        );
-                        // Annotator: adds the class (idempotently), runs the
-                        // internal validator, then the user validator.
-                        let annotator = format!(
-                            "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\", \"data.frame\", \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
-                        );
-                        let fields_quoted = sorted_fields
-                            .iter()
-                            .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        // Per-column type invariants, checked by class
-                        // (`inherits`) on the column vector.
-                        let field_checks = sorted_fields
-                            .iter()
-                            .filter_map(|f| {
-                                let n = r_name_string(&f.get_argument_str());
-                                record_field_class(&f.body_type(), cont).map(|cls| {
-                                    format!(
-                                        "  if (!inherits(x[[\"{n}\"]], \"{cls}\")) stop(\"Validation failed for type {name}: column '{n}' must be of class {cls}\")"
-                                    )
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let field_checks_block = if field_checks.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{field_checks}\n")
-                        };
-                        // Row-count check: only emitted when the size index is
-                        // a concrete literal (`df[3]{...}`); a generic (`#N`)
-                        // or unconstrained (`df{...}`) size imposes no check.
-                        let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
-                            format!(
-                                "  if (nrow(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected {n} rows, got \", nrow(x)))\n"
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let validator = format!(
-                            "validate_{name} <- function(x) {{\n  if (!is.data.frame(x)) stop(\"Validation failed for type {name}: expected a data.frame\")\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    stop(paste0(\"Validation failed for type {name}: missing columns: \", paste(missing_fields, collapse = \", \")))\n  }}\n{field_checks_block}{size_check}  x\n}}"
-                        );
-                        (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
-                    }
-                    // Vector alias (`type V <- Vec[#N, T]` / `Vec[3, T]` /
-                    // `Vec[T]`): no class is added (R already distinguishes
-                    // atomic vector kinds via `is.*`/implicit class), so the
-                    // pipeline is the same shape as a primitive alias —
-                    // constructor delegates straight to the validator — plus
-                    // an optional length check when the size index is a
-                    // concrete literal.
-                    Type::Vec(VecType::Vector, _, elem_type, _) => {
-                        use crate::components::r#type::tint::Tint;
-                        let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
-                        let elem_check = record_field_class(elem_type.as_ref(), cont).map(|cls| {
-                            format!(
-                                "  if (!inherits(x, \"{cls}\")) stop(\"Validation failed for type {name}: expected vector of {cls}\")\n"
-                            )
-                        }).unwrap_or_default();
-                        let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
-                            format!(
-                                "  if (length(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected length {n}, got \", length(x)))\n"
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let validator = format!("validate_{name} <- function(x) {{\n{elem_check}{size_check}  x\n}}");
-                        (format!("{constructor}\n{validator}"), cont.clone())
-                    }
-                    // Array alias (`type A <- [#N, T]` / `[3, T]` / bare
-                    // brackets, and the explicit `Array[#N, T]` spelling —
-                    // both `VecType::S3` and `VecType::Array` produce the
-                    // same runtime shape): the literal/constructor-call
-                    // transpilation already wraps elements in `typed_vec`
-                    // (see `Lang::Array`/`Lang::ArrayConstructorCall`), so
-                    // this alias just needs to register the alias name as a
-                    // `typed_vec` subclass — same annotator/validator shape
-                    // as a record alias — so generic functions written
-                    // against `typed_vec` dispatch on it.
-                    // Atomic-representation array alias (step ③,
-                    // unification_arrays.md): the runtime value is a bare R
-                    // atomic vector, so the pipeline must neither coerce to
-                    // `typed_vec` nor validate against it. The annotator
-                    // still appends the alias class (S3 dispatch for
-                    // alias-typed parameters relies on it); `c()`/subsetting
-                    // strip it, but TypR re-annotates from the static type.
-                    Type::Vec(VecType::S3, _, elem_type, _) | Type::Vec(VecType::Array, _, elem_type, _)
-                        if cont.atomic_array_elem(typ).is_some() =>
-                    {
-                        use crate::components::r#type::tint::Tint;
-                        let constructor = format!("{name} <- function(x) {{\n  as.{name}(x)\n}}");
-                        let supertype_class_str = array_supertype_class_str(&name, typ, cont);
-                        let annotator = format!(
-                            "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
-                        );
-                        let elem_check = match cont.atomic_array_elem(typ) {
-                            Some(Type::Integer(_, _)) => format!(
-                                "  if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x))))) stop(\"Validation failed for type {name}: expected an integer vector\")\n"
-                            ),
-                            Some(Type::Char(_, _)) => format!(
-                                "  if (!is.character(x)) stop(\"Validation failed for type {name}: expected a character vector\")\n"
-                            ),
-                            Some(Type::Boolean(_, _)) => format!(
-                                "  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected a logical vector\")\n"
-                            ),
-                            _ => format!(
-                                "  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected a numeric vector\")\n"
-                            ),
-                        };
-                        let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
-                            format!(
-                                "  if (length(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected length {n}, got \", length(x)))\n"
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let validator = format!("validate_{name} <- function(x) {{\n{elem_check}{size_check}  x\n}}");
-                        (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
-                    }
-                    Type::Vec(VecType::S3, _, elem_type, _) | Type::Vec(VecType::Array, _, elem_type, _) => {
-                        use crate::components::r#type::tint::Tint;
-                        let constructor = format!(
-                            "{name} <- function(x) {{\n  if (!inherits(x, \"typed_vec\")) x <- typed_vec(x)\n  as.{name}(x)\n}}"
-                        );
-                        let supertype_class_str = array_supertype_class_str(&name, typ, cont);
-                        let annotator = format!(
-                            "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
-                        );
-                        let elem_check = record_field_class(elem_type.as_ref(), cont).map(|cls| {
-                            format!(
-                                "  if (!all(vapply(x$data, inherits, logical(1), \"{cls}\"))) stop(\"Validation failed for type {name}: expected elements of class {cls}\")\n"
-                            )
-                        }).unwrap_or_default();
-                        let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
-                            format!(
-                                "  if (length(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected length {n}, got \", length(x)))\n"
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let validator = format!(
-                            "validate_{name} <- function(x) {{\n  if (!inherits(x, \"typed_vec\")) stop(\"Validation failed for type {name}: expected typed_vec\")\n{elem_check}{size_check}  x\n}}"
-                        );
-                        (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
-                    }
-                    Type::Operator(_, _, _, _) => {
-                        // Union alias: generate the full constructor/annotator/
-                        // validator pipeline for each variant (see
-                        // validation_variant_d_union.md).
-                        let union_name = &name;
-                        let members = flatten_operator_union(typ);
-                        // Sort for deterministic output
-                        let mut members_vec: Vec<Type> = members.into_iter().collect();
-                        members_vec.sort_by_key(|t| t.pretty2());
-                        let constructors: Vec<String> = members_vec
-                            .iter()
-                            .filter_map(|member| match member {
-                                Type::Tag(variant_name, inner, _) => Some(tag_variant_pipeline(
-                                    variant_name,
-                                    union_name,
-                                    inner.as_ref(),
-                                )),
-                                Type::Alias(alias_name, _, _, _) => {
-                                    // Look up the record fields for this alias
-                                    let record_fields = cont
-                                        .aliases()
-                                        .find(|(var, _)| var.get_name() == *alias_name)
-                                        .and_then(|(_, t)| {
-                                            if let Type::Record(fields, _) = t {
-                                                Some(fields.clone())
-                                            } else {
-                                                None
-                                            }
-                                        });
-                                    if let Some(fields) = record_fields {
-                                        let mut sorted: Vec<&ArgumentType> =
-                                            fields.iter().collect();
-                                        sorted.sort_by_key(|f| f.get_argument_str());
-                                        let params = sorted
-                                            .iter()
-                                            .map(|f| f.get_argument_str())
-                                            .collect::<Vec<_>>()
-                                            .join(", ");
-                                        let field_args = sorted
-                                            .iter()
-                                            .map(|f| {
-                                                let n = f.get_argument_str();
-                                                format!("{n} = {n}")
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join(", ");
-                                        Some(format!(
-                                            "{alias_name} <- function({params}) {{\n  structure(list({field_args}), class = c(\"{alias_name}\", \"{union_name}\", \"list\"))\n}}"
-                                        ))
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        (constructors.join("\n"), cont.clone())
-                    }
-                    Type::Integer(tint, _) => {
-                        use crate::components::r#type::tint::Tint;
-                        let validator = match tint {
-                            Tint::Val(i) => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.integer(x)) stop(\"Validation failed for type {name}: expected int\")\n  if (x != {i}L) stop(\"Validation failed for type {name}: expected literal {i}\")\n  x\n}}"
-                            ),
-                            Tint::Unknown => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.integer(x)) stop(\"Validation failed for type {name}: expected int\")\n  x\n}}"
-                            ),
-                        };
-                        let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
-                        (format!("{constructor}\n{validator}"), cont.clone())
-                    }
-                    Type::Char(tchar, _) => {
-                        use crate::components::r#type::tchar::Tchar;
-                        let validator = match tchar {
-                            Tchar::Val(s) => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.character(x)) stop(\"Validation failed for type {name}: expected char\")\n  if (x != '{s}') stop(\"Validation failed for type {name}: expected literal '{s}'\")\n  x\n}}"
-                            ),
-                            Tchar::Unknown => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.character(x)) stop(\"Validation failed for type {name}: expected char\")\n  x\n}}"
-                            ),
-                        };
-                        let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
-                        (format!("{constructor}\n{validator}"), cont.clone())
-                    }
-                    Type::Boolean(tbool, _) => {
-                        use crate::components::r#type::tbool::Tbool;
-                        let validator = match tbool {
-                            Tbool::Val(b) => {
-                                let r_val = if *b { "TRUE" } else { "FALSE" };
-                                format!(
-                                    "validate_{name} <- function(x) {{\n  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected bool\")\n  if (x != {r_val}) stop(\"Validation failed for type {name}: expected literal {r_val}\")\n  x\n}}"
-                                )
-                            }
-                            Tbool::Unknown => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected bool\")\n  x\n}}"
-                            ),
-                        };
-                        let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
-                        (format!("{constructor}\n{validator}"), cont.clone())
-                    }
-                    Type::Number(tnum, _) => {
-                        use crate::components::r#type::tnumber::Tnum;
-                        let validator = match tnum {
-                            Tnum::Val(v) => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected num\")\n  if (x != {v}) stop(\"Validation failed for type {name}: expected literal {v}\")\n  x\n}}"
-                            ),
-                            Tnum::Unknown => format!(
-                                "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected num\")\n  x\n}}"
-                            ),
-                        };
-                        let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
-                        (format!("{constructor}\n{validator}"), cont.clone())
-                    }
-                    Type::Tag(tag_name, inner_type, _) => {
-                        let body_validation = tag_body_validation(&name, inner_type.as_ref());
-                        let validator = format!(
-                            "validate_{name} <- function(x) {{\n  if (x[[1]] != '{tag_name}') stop(\"Validation failed for type {name}: expected tag '{tag_name}'\")\n{body_validation}\n  x\n}}"
-                        );
-                        (validator, cont.clone())
-                    }
-                    // Alias-to-alias (`type Object <- Circle;`): transparent, so reuse
-                    // the target's own constructor/validator pipeline under this name
-                    // instead of generating nothing — otherwise the module export step
-                    // below (`module$Object <- Object`) would reference a binding that
-                    // was never created.
-                    Type::Alias(target_name, ..) => (format!("{name} <- {target_name}"), cont.clone()),
-                    _ => ("".to_string(), cont.clone()),
-                };
-                // RFC-TR-032 parity with `Lang::Let`: `@export` prepends
-                // `#' @export` so the generated constructor becomes real R
-                // package API (picked up by roxygen2/NAMESPACE), instead of
-                // just being visible to other TypR modules like plain `@pub`.
-                let alias_code = if *is_export && !alias_code.is_empty() {
-                    format!("#' @export\n{}", alias_code)
-                } else {
-                    alias_code
-                };
-                (alias_code, alias_cont)
-            }
-            Lang::UnionConstructor {
-                variant_name, fields, ..
-            } => {
-                if fields.is_empty() {
-                    (format!("{}()", variant_name), cont.clone())
-                } else {
-                    let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(fields, ", ").into();
-                    (format!("{}({})", variant_name, body), current_cont)
-                }
-            }
-            Lang::KeyValue { key: k, value: v, .. } => (format!("{} = {}", k, v.to_r(cont).0), cont.clone()),
-            Lang::Vector { value: vals, .. } => {
-                let res = "c(".to_string()
-                    + &vals
-                        .iter()
-                        .map(|x: &Lang| x.to_r(cont).0)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                    + ")";
-                (res, cont.to_owned())
-            }
-            Lang::Not { value: exp, .. } => (format!("!{}", exp.to_r(cont).0), cont.clone()),
-            Lang::Sequence { body: vals, .. } => {
-                let res = if !vals.is_empty() {
-                    "c(".to_string()
-                        + &vals
-                            .iter()
-                            .map(|x: &Lang| "list(".to_string() + &x.to_r(cont).0 + ")")
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                        + ")"
-                } else {
-                    "c(list())".to_string()
-                };
-                (res, cont.to_owned())
-            }
-            Lang::TestBlock {
-                value: body,
-                help_data: h,
-            } => {
-                let file_name = h
-                    .get_file_data()
-                    .map(|(name, _)| format!("test-{}", name))
-                    .unwrap_or_else(|| "test-unknown".to_string())
-                    .replace("TypR/", "")
-                    .replace(".ty", ".R");
-
-                let file_path = format!("tests/testthat/{}", file_name);
-                let body_str = body.to_r(cont).0;
-                // RFC-TR-031: bring `@testable` private members of the enclosing
-                // module into scope (e.g. `sq <- Math$.test_sq`) so the test body
-                // can call them by their bare names.
-                let content = if cont.test_preamble.is_empty() {
-                    body_str
-                } else {
-                    format!("{}\n{}", cont.test_preamble.join("\n"), body_str)
-                };
-
-                let _ = write_output_file(&file_path, &content);
-                ("".to_string(), cont.clone())
-            }
-            Lang::JSBlock(exp, _id, _h) => {
-                let js_cont = Context::default(); //TODO get js context from memory
-                let res = exp.to_js(&js_cont).0;
-                (format!("'{}{}'", JS_HEADER, res), cont.clone())
-            }
-            Lang::WhileLoop { condition, body, .. } => (
-                format!("while ({}) {{\n{}\n}}", condition.to_r(cont).0, body.to_r(cont).0),
-                cont.clone(),
-            ),
-            Lang::Loop { body, .. } => (format!("while (TRUE) {{\n{}\n}}", body.to_r(cont).0), cont.clone()),
-            Lang::Break(_) => ("break".to_string(), cont.clone()),
-            Lang::Next(_) => ("next".to_string(), cont.clone()),
-            Lang::NA(_) => ("NA".to_string(), cont.clone()),
-            Lang::Module {
-                name,
-                body,
-                module_position: position,
-                config,
-                ..
-            } => {
-                let name_str = if (name == "main") && (config.environment == Environment::Project) {
-                    "a_main"
-                } else {
-                    name
-                };
-
-                // A module that writes its own roxygen2 file (External in Project)
-                // gets a dedicated frame so the `@include` deps generated inside its
-                // body land in *its* header rather than the enclosing file's.
-                let writes_own_file =
-                    matches!(position, ModulePosition::External) && config.environment == Environment::Project;
-                if writes_own_file {
-                    push_include_frame();
-                    push_import_from_frame();
-                }
-
-                // Use the inner context cached during type-checking when available.
-                // Fallback: re-run typing() on the module body (only happens if the
-                // cached context is missing, e.g. in isolated transpile-only calls).
-                let mut inner_cont = if let Some(cached) = cont.get_module_inner_context(name) {
-                    // The cached snapshot was taken while typing *this* module's
-                    // body, mid-compilation — it can't see whole-program registries
-                    // (record_aliases, the subtype graph) as they stood after later
-                    // sibling modules were typed (e.g. `Position` declared in a
-                    // module processed after this one). `cont`, the ambient context
-                    // at transpile time, has the final, fully-merged picture, so
-                    // overlay those registries onto the cheap cached snapshot rather
-                    // than trusting its stale copies.
-                    let mut cached = cached.clone();
-                    cached.record_aliases = cont.record_aliases.clone();
-                    cached.subtypes = cont.subtypes.clone();
-                    // Same staleness problem for auto-generated structural
-                    // aliases (`ArrayN`/`RecordN`/…) hoisted into the outer
-                    // scope from *other* modules after this one was typed —
-                    // pull those in too so this module's own class chains
-                    // (`class(x) <- c(..., "Record1", ...)`) still see them.
-                    cached.typing_context = cached.typing_context.clone().hoist_aliases(&cont.typing_context);
-                    cached
-                } else {
-                    let module_expr = if body.len() > 1 {
-                        Lang::Lines {
-                            value: body.to_vec(),
-                            help_data: HelpData::default(),
-                        }
-                    } else {
-                        body.first().cloned().unwrap_or(Lang::Empty(HelpData::default()))
-                    };
-                    typing(&cont.clone().set_in_module_body(), &module_expr).context
-                };
-
-                // RFC-TR-031: in a test build, give any `Test { ... }` block in this
-                // module access to its `@testable` private members by binding their
-                // bare names to the exposed `M$.test_<name>` aliases at the top of the
-                // generated test file (see `Lang::TestBlock` below).
-                if cont.get_test_mode() {
-                    let preamble: Vec<String> = body
-                        .iter()
-                        .filter_map(|lang| match lang {
-                            Lang::Let {
-                                variable: var,
-                                is_testable: true,
-                                ..
-                            } => Var::from_language(*var.clone()).map(|v| {
-                                let raw = module_member_name(&v);
-                                format!("{} <- {}$`.test_{}`", raw, name_str, raw.trim_matches('`'))
-                            }),
-                            _ => None,
-                        })
-                        .collect();
-                    inner_cont = inner_cont.set_test_preamble(preamble);
-                }
-
-                // C1: partition body into file-level imports (mod foo; / External sub-modules)
-                // and runtime content. Imports are processed first so their side-effects
-                // (file writes, register_include) happen before the new.env binding, and
-                // their output is emitted outside the local({}) block.
-                let (import_langs, runtime_langs): (Vec<_>, Vec<_>) = body.iter().partition(|lang| {
-                    matches!(
-                        lang,
-                        Lang::ModuleImport { .. }
-                            | Lang::ImportFrom { .. }
-                            | Lang::Module {
-                                module_position: ModulePosition::External,
-                                ..
-                            }
-                    )
-                });
-
-                let imports_parts: Vec<String> = import_langs
-                    .iter()
-                    .map(|lang| lang.to_r(&inner_cont).0)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                let imports_preamble = if imports_parts.is_empty() {
-                    String::new()
-                } else {
-                    imports_parts.join("\n") + "\n"
-                };
-
-                let body_content = runtime_langs
-                    .iter()
-                    .map(|lang| lang.to_r(&inner_cont).0)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-
-                // Build exports (inside local) and generics (outside local) for @pub/@export members
-                let mut exports: Vec<String> = Vec::new();
-                let mut generics: Vec<String> = Vec::new();
-                let mut generic_exports: Vec<String> = Vec::new();
-                // RFC-TR-032: @export members also get a top-level #' @export re-export
-                let mut package_exports: Vec<String> = Vec::new();
-
-                for lang in body.iter() {
-                    if let Lang::Let {
-                        variable: var,
-                        is_public: true,
-                        is_export,
-                        ..
-                    } = lang
-                    {
-                        if let Some(v) = Var::from_language(*var.clone()) {
-                            let raw_name = module_member_name(&v);
-                            // Use `inner_cont`, not `cont`: `body_content` above rendered
-                            // this same `Let` via `inner_cont` (the re-typed module-body
-                            // context), so `display_type`'s alias lookup must use the same
-                            // context here or it can resolve the same structural type to a
-                            // *different* auto-named alias (e.g. the function gets defined
-                            // as `animate_move.Record4` but exported/registered as
-                            // `animate_move.Record1` — a dangling reference at R runtime).
-                            let typed_name = module_member_binding(&v, &inner_cont);
-
-                            // Export the (possibly type-suffixed) member into the module env
-                            exports.push(format!("{}${} <- {}", name_str, typed_name, typed_name));
-
-                            // RFC-TR-032: @export also surfaces as a package-level function
-                            if *is_export {
-                                package_exports
-                                    .push(format!("#' @export\n{} <- {}${}", raw_name, name_str, typed_name));
-                            }
-
-                            // For typed functions: register as S3 method and create generic
-                            let var_type = v.get_type();
-                            if !var_type.is_empty() && typed_name != raw_name {
-                                let class_name = inner_cont.get_class_unquoted(&var_type);
-                                exports.push(format!(
-                                    "registerS3method(\"{}\", \"{}\", {})",
-                                    raw_name.trim_matches('`'),
-                                    class_name,
-                                    typed_name
-                                ));
-
-                                let generic_def = format!(
-                                    "{} <- function(x, ...) UseMethod(\"{}\")",
-                                    raw_name,
-                                    raw_name.trim_matches('`')
-                                );
-                                if !generics.contains(&generic_def) {
-                                    generics.push(generic_def);
-                                    generic_exports.push(format!("{}${} <- {}", name_str, raw_name, raw_name));
-                                }
-
-                                // The method implementation itself (e.g. `do.Object`) is only
-                                // bound inside `local({...})`, so it never becomes a top-level
-                                // binding that load_module.R's dependency-copy step can see.
-                                // `registerS3method` alone doesn't help here either: it relies
-                                // on a real package namespace, which a `sys.source`'d module env
-                                // is not. Re-expose it at top level (outside local) from the
-                                // module env so UseMethod can find `typed_name` via normal
-                                // lexical scoping from any file that imports this module.
-                                generic_exports.push(format!("{} <- {}${}", typed_name, name_str, typed_name));
-
-                                // Same gap as above, but for the `.default` fallback (soundness_plan.md
-                                // D.2): the `Lang::Let` arm above emits `raw_name.default <-
-                                // typed_name` right next to `typed_name` itself whenever the dispatch
-                                // param is a pure interface or a `Foreign<T>`-family alias (see the
-                                // matching condition there) — that binding is just as local-only as
-                                // `typed_name`, so it needs the identical export + re-expose treatment
-                                // or it's unreachable from outside the module (a real foreign value's
-                                // runtime class never matches `typed_name`'s suffix, so calls from
-                                // outside this module can only ever reach it via `.default`).
-                                let is_foreign_dispatch = matches!(&var_type, Type::Alias(alias_name, _, _, _) if inner_cont.resolves_to_foreign_alias(alias_name));
-                                if class_name != "default"
-                                    && (is_foreign_dispatch
-                                        || (facets::interface_facet(&inner_cont, &var_type).is_some()
-                                            && facets::record_facet(&inner_cont, &var_type).is_none()))
-                                {
-                                    exports.push(format!("{}${}.default <- {}.default", name_str, raw_name, raw_name));
-                                    generic_exports
-                                        .push(format!("{}.default <- {}${}.default", raw_name, name_str, raw_name));
-                                }
-                            }
-                        }
-                    }
-                    // A *private* typed function is also emitted as an S3 method
-                    // (`snapshot.StoryBoard`), and its call sites transpile to the
-                    // bare generic (`snapshot(...)`) — so a generic stub must
-                    // exist for them too. It stays inside `local({...})`: the
-                    // sibling methods' closures resolve it lexically, and nothing
-                    // leaks into the module env or the top level.
-                    if let Lang::Let {
-                        variable: var,
-                        is_public: false,
-                        ..
-                    } = lang
-                    {
-                        if let Some(v) = Var::from_language(*var.clone()) {
-                            let raw_name = module_member_name(&v);
-                            let typed_name = module_member_binding(&v, &inner_cont);
-                            let var_type = v.get_type();
-                            if !var_type.is_empty() && typed_name != raw_name {
-                                let class_name = inner_cont.get_class_unquoted(&var_type);
-                                let generic_def = format!(
-                                    "{} <- function(x, ...) UseMethod(\"{}\")",
-                                    raw_name,
-                                    raw_name.trim_matches('`')
-                                );
-                                if !generics.contains(&generic_def) && !exports.contains(&generic_def) {
-                                    exports.push(generic_def);
-                                }
-                                exports.push(format!(
-                                    "registerS3method(\"{}\", \"{}\", {})",
-                                    raw_name.trim_matches('`'),
-                                    class_name,
-                                    typed_name
-                                ));
-                            }
-                        }
-                    }
-                    // RFC-TR-032: in a test build, expose `@testable` (and implied-testable
-                    // `@pub`/`@export`) members as `M$.test_<name>` while keeping them
-                    // private in the module's regular API.
-                    if cont.get_test_mode() {
-                        if let Lang::Let {
-                            variable: var,
-                            is_testable: true,
-                            ..
-                        } = lang
-                        {
-                            if let Some(v) = Var::from_language(*var.clone()) {
-                                let raw_name = module_member_name(&v);
-                                // Reference the actual (possibly type-suffixed)
-                                // binding emitted in the module body. Must use
-                                // `inner_cont` for the same reason as above.
-                                let typed_name = module_member_binding(&v, &inner_cont);
-                                exports.push(format!(
-                                    "{}$`.test_{}` <- {}",
-                                    name_str,
-                                    raw_name.trim_matches('`'),
-                                    typed_name
-                                ));
-                            }
-                        }
-                    }
-                    // Export @pub opaque type constructors into the module environment.
-                    // Interfaces are compile-time-only structural validators (see CLAUDE.md
-                    // "Interface Constructors") and generate no R binding at all, so exporting
-                    // them here would reference an undefined variable (e.g. `object$Animable <-
-                    // Animable` with `Animable` never assigned).
-                    if let Lang::Alias {
-                        identifier: var,
-                        is_public: true,
-                        is_export,
-                        target_type,
-                        ..
-                    } = lang
-                    {
-                        if !target_type.is_interface() {
-                            if let Some(v) = Var::from_language(*var.clone()) {
-                                let alias_name = v.get_name();
-                                exports.push(format!("{}${} <- {}", name_str, alias_name, alias_name));
-
-                                // RFC-TR-032 parity: @export type aliases also get a
-                                // top-level package-level re-export, same as @export
-                                // functions above.
-                                if *is_export {
-                                    package_exports
-                                        .push(format!("#' @export\n{} <- {}${}", alias_name, name_str, alias_name));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let exports_str = if exports.is_empty() {
-                    String::new()
-                } else {
-                    "\n".to_string() + &exports.join("\n")
-                };
-
-                let generics_defs_str = if generics.is_empty() {
-                    String::new()
-                } else {
-                    generics.join("\n") + "\n"
-                };
-
-                let generic_exports_str = if generic_exports.is_empty() {
-                    String::new()
-                } else {
-                    "\n".to_string() + &generic_exports.join("\n")
-                };
-
-                let package_exports_str = if package_exports.is_empty() {
-                    String::new()
-                } else {
-                    "\n".to_string() + &package_exports.join("\n")
-                };
-
-                let content = format!(
-                    "{}{}{} <- new.env(parent = emptyenv())\nlocal({{\n{}{}\n}}){}{}",
-                    generics_defs_str,
-                    imports_preamble,
-                    name_str,
-                    body_content,
-                    exports_str,
-                    generic_exports_str,
-                    package_exports_str
-                );
-
-                match (position, config.environment) {
-                    (ModulePosition::Internal, _) => (content, cont.clone()),
-                    // In WASM mode, inline all external modules instead of writing files
-                    (ModulePosition::External, Environment::Wasm) => {
-                        let file_path = format!("{}.R", name_str);
-                        let _ = write_output_file(&file_path, &content);
-                        (content, cont.clone())
-                    }
-                    (ModulePosition::External, Environment::StandAlone)
-                    | (ModulePosition::External, Environment::Repl) => {
-                        let file_path = format!("{}.R", name_str);
-                        let _ = write_output_file(&file_path, &content);
-                        (format!("source('{}')", file_path), cont.clone())
-                    }
-                    (ModulePosition::External, Environment::Project) => {
-                        let file_path = format!("R/{}.R", name_str);
-                        // Drain the deps collected within this module's body and emit
-                        // them as top-level `@include` tags in this file's header.
-                        let nested = pop_include_frame();
-                        let nested_includes = nested
-                            .iter()
-                            .map(|f| format!("#' @include {}\n", f))
-                            .collect::<String>();
-                        let nested_imports = pop_import_from_frame()
-                            .iter()
-                            .map(|e| format!("#' @importFrom {}\n", e))
-                            .collect::<String>();
-                        let project_preamble =
-                            "#' @include std.R\n#' @include generic_functions.R\n#' @include types.R\n";
-                        let _ = write_output_file(
-                            &file_path,
-                            &format!("{}{}{}{}", project_preamble, nested_includes, nested_imports, content),
-                        );
-                        // The enclosing file depends on this one: hoist the tag to its
-                        // header instead of emitting it inline inside a `local({...})`.
-                        register_include(&format!("{}.R", name_str));
-                        (String::new(), cont.clone())
-                    }
-                }
-            }
-            Lang::UseModule {
-                module_path, selector, ..
-            } => {
-                use crate::components::language::use_lang::UseSelector;
-
-                // Build the R accessor prefix: A::B::C → A$B$C
-                let r_path = module_path.join("$");
-
-                // Resolve the module type from context to enumerate public members for wildcards
-                let mod_type_opt = (|| {
-                    let root = cont.get_type_from_variable(&Var::from_name(&module_path[0])).ok()?;
-                    let mut current = root;
-                    for seg in module_path.iter().skip(1) {
-                        current = current.to_module_type().ok()?.get_type_from_name(seg).ok()?;
-                    }
-                    current.to_module_type().ok()
-                })();
-
-                let bindings: Vec<String> = match selector {
-                    UseSelector::Wildcard => mod_type_opt
-                        .map(|mt| {
-                            mt.get_public_members()
-                                .iter()
-                                .map(|m| {
-                                    let name = m.get_argument_str();
-                                    format!("{} <- {}${}", name, r_path, name)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    UseSelector::Items(items) => items
-                        .iter()
-                        .map(|item| {
-                            let local_name = item.alias.as_deref().unwrap_or(&item.name);
-                            format!("{} <- {}${}", local_name, r_path, item.name)
-                        })
-                        .collect(),
-                };
-
-                (bindings.join("\n"), cont.clone())
-            }
-            Lang::ModuleImport { .. } => ("".to_string(), cont.clone()),
-            Lang::ImportFrom { package, functions, .. } => {
-                let entry = format!("{} {}", package, functions.join(" "));
-                register_import_from(&entry);
-                ("".to_string(), cont.clone())
-            }
+            Lang::Return { .. } => self.to_r_return(cont),
+            Lang::Lambda { .. } => self.to_r_lambda(cont),
+            Lang::Match { .. } => self.to_r_match(cont),
+            Lang::ForLoop { .. } => self.to_r_for_loop(cont),
+            Lang::RFunction { .. } => self.to_r_r_function(cont),
+            Lang::ExternBlock { .. } => self.to_r_extern_block(cont),
+            Lang::Alias { .. } => self.to_r_alias(cont),
+            Lang::UnionConstructor { .. } => self.to_r_union_constructor(cont),
+            Lang::Vector { .. } => self.to_r_vector(cont),
+            Lang::Sequence { .. } => self.to_r_sequence(cont),
+            Lang::TestBlock { .. } => self.to_r_test_block(cont),
+            Lang::JSBlock(..) => self.to_r_js_block(cont),
+            Lang::WhileLoop { .. } => self.to_r_while_loop(cont),
+            Lang::Module { .. } => self.to_r_module(cont),
+            Lang::UseModule { .. } => self.to_r_use_module(cont),
+            Lang::ImportFrom { .. } => self.to_r_import_from(cont),
             // `Self:{ field = expr, ...base }` (generic_constructor.md §5):
             // resolve the actual R constructor straight from `base`'s type
             // rather than from the literal name "Self" — by the
             // type-checking rule `base`'s type is always Self or a subtype
             // of it, so this is exactly the constructor that should run.
-            Lang::ConstructorCall {
-                type_name,
-                fields,
-                spreads,
-                ..
-            } if type_name == "Self" => {
-                let base_typ = spreads
-                    .first()
-                    .map(|e| typing(cont, e).value)
-                    .unwrap_or_else(|| Type::Any(HelpData::default()));
-                let resolved_name = match &base_typ {
-                    Type::Alias(alias_name, ..) => cont
-                        .aliases()
-                        .find(|(var, _)| var.get_name() == *alias_name)
-                        .map(|(_, t)| matches!(t, Type::Record(_, _)))
-                        .unwrap_or(false)
-                        .then(|| alias_name.clone()),
-                    _ => None,
-                };
-                match (resolved_name, spreads.first()) {
-                    (Some(name), Some(spread_expr)) => {
-                        // Same codegen as the plain runtime-spread
-                        // ConstructorCall path below, with the resolved
-                        // alias name substituted for "Self".
-                        let (spread_r, current_cont) = spread_expr.to_r(cont);
-                        let (body, current_cont) = if fields.is_empty() {
-                            (format!(".spread = {}", spread_r), current_cont)
-                        } else {
-                            let (overrides, next_cont) =
-                                Translatable::from(current_cont).join_arg_val(fields, ", ").into();
-                            (format!("{}, .spread = {}", overrides, spread_r), next_cont)
-                        };
-                        (format!("{}({})", name, body), current_cont)
-                    }
-                    (None, Some(spread_expr)) => {
-                        // No nominal constructor to call: fall back to the
-                        // generic spread()-merge used for plain `{ f=e, ...x }`
-                        // record literals.
-                        let (base, current_cont) = spread_expr.to_r(cont);
-                        if fields.is_empty() {
-                            (base, current_cont)
-                        } else {
-                            let (overrides, current_cont) =
-                                Translatable::from(current_cont).join_arg_val(fields, ", ").into();
-                            (format!("spread({}, list({}))", base, overrides), current_cont)
-                        }
-                    }
-                    // No spread: ill-typed (type-checking already reports
-                    // SelfOutsideContext); nothing sensible to emit.
-                    (_, None) => ("NULL".to_string(), cont.clone()),
-                }
-            }
-            Lang::ConstructorCall {
-                module_path,
-                type_name,
-                fields,
-                spreads,
-                ..
-            } if !spreads.is_empty() => {
-                // Single runtime `...source` spread (spread_operator3.md): pass the
-                // explicit fields plus the spread source straight to the generated
-                // constructor's `.spread` parameter — it merges them at runtime via
-                // `typr_spread_record` (explicit fields win, extra fields on the
-                // source are preserved, unlike the old do.call/spread/select).
-                let spread_expr = spreads.first().expect("checked non-empty above");
-                let (spread_r, current_cont) = spread_expr.to_r(cont);
-                let qualified = if module_path.is_empty() {
-                    type_name.clone()
-                } else {
-                    format!("{}${}", module_path.join("$"), type_name)
-                };
-                let (body, current_cont) = if fields.is_empty() {
-                    (format!(".spread = {}", spread_r), current_cont)
-                } else {
-                    let (overrides, next_cont) = Translatable::from(current_cont).join_arg_val(fields, ", ").into();
-                    (format!("{}, .spread = {}", overrides, spread_r), next_cont)
-                };
-                (format!("{}({})", qualified, body), current_cont)
-            }
-            Lang::ConstructorCall {
-                module_path,
-                type_name,
-                fields,
-                spread,
-                help_data: h,
-                ..
-            } => {
-                // With a spread present, statically expand every record field absent
-                // from `fields` into a `source$field` access (RFC-TR-033 §5: static
-                // expansion, no runtime merge so the record's R class is preserved).
-                let all_fields: Vec<ArgumentValue> = match spread {
-                    Some((spread_path, spread_var, _)) => {
-                        let resolved_alias = if module_path.is_empty() {
-                            cont.get_type_from_aliases(&Var::from_name(type_name))
-                        } else {
-                            resolve_module_member_type(cont, module_path, type_name)
-                        };
-                        let record_fields = resolved_alias.and_then(|t| match t.reduce(cont) {
-                            Type::Record(fields, _) => Some(fields),
-                            _ => None,
-                        });
-                        let receiver = {
-                            let qualifier = spread_path.split_first().map(|(first, rest)| {
-                                rest.iter()
-                                    .fold(Var::from_name(first).to_language(), |acc, seg| Lang::Operator {
-                                        operator: Op::Dollar(h.clone()),
-                                        rhs: Box::new(acc),
-                                        lhs: Box::new(Var::from_name(seg).to_language()),
-                                        help_data: h.clone(),
-                                    })
-                            });
-                            match qualifier {
-                                Some(qualifier) => Lang::Operator {
-                                    operator: Op::Dollar(h.clone()),
-                                    rhs: Box::new(qualifier),
-                                    lhs: Box::new(Var::from_name(spread_var).to_language()),
-                                    help_data: h.clone(),
-                                },
-                                None => Var::from_name(spread_var).to_language(),
-                            }
-                        };
-                        let provided: std::collections::HashSet<String> =
-                            fields.iter().map(|f| f.get_argument()).collect();
-                        let synthetic = record_fields
-                            .into_iter()
-                            .flatten()
-                            .filter(|rf| !provided.contains(&rf.get_argument_str()))
-                            .map(|rf| {
-                                let field_access = Lang::Operator {
-                                    operator: Op::Dollar(h.clone()),
-                                    rhs: Box::new(receiver.clone()),
-                                    lhs: Box::new(Var::from_name(&rf.get_argument_str()).to_language()),
-                                    help_data: h.clone(),
-                                };
-                                ArgumentValue(rf.get_argument_str(), field_access)
-                            });
-                        fields.iter().cloned().chain(synthetic).collect()
-                    }
-                    None => fields.clone(),
-                };
-                let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(&all_fields, ", ").into();
-                let qualified = if module_path.is_empty() {
-                    type_name.clone()
-                } else {
-                    format!("{}${}", module_path.join("$"), type_name)
-                };
-                (format!("{}({})", qualified, body), current_cont)
-            }
-            Lang::ArrayConstructorCall {
-                type_name,
-                elements,
-                help_data: h,
-            } => {
-                let resolved_alias = cont
-                    .get_type_from_aliases(&Var::from_name(type_name))
-                    .map(|t| t.reduce(cont));
-                let is_atomic_repr = match &resolved_alias {
-                    Some(Type::Vec(vt, _, _, _)) if vt.is_vector() => true,
-                    // Step ③ (unification_arrays.md): primitive-element array
-                    // aliases share the bare-atomic representation.
-                    Some(t @ Type::Vec(_, _, _, _)) => cont.atomic_array_elem(t).is_some(),
-                    _ => false,
-                };
-                if is_atomic_repr {
-                    // Plain vector alias (`type V <- Vec[#N, T]`): the runtime
-                    // value is a bare R vector (no `dim`/`typed_vec` wrapper, see
-                    // the Vec constructor pipeline in `Lang::Alias`), so the
-                    // elements are simply collected with `c(...)`.
-                    let inner = elements.iter().map(|el| el.to_r(cont).0).collect::<Vec<_>>().join(", ");
-                    (format!("{}(c({}))", type_name, inner), cont.clone())
-                } else {
-                    let temp_array = Lang::Array {
-                        value: elements.clone(),
-                        help_data: h.clone(),
-                    };
-                    let typ = temp_array.typing(cont).value;
-                    let dimension = ArrayType::try_from(typ)
-                        .expect("array constructor call should have an array type")
-                        .get_shape()
-                        .map(|sha| format!("c({})", sha))
-                        .unwrap_or_else(|| "c(0)".to_string());
-                    let lin_array = temp_array
-                        .linearize_array()
-                        .iter()
-                        .map(|lang| lang.to_r(cont).0)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let inner = if lin_array.is_empty() {
-                        format!("typed_vec(dim = {})", dimension)
-                    } else {
-                        format!("typed_vec({}, dim = {})", lin_array, dimension)
-                    };
-                    (format!("{}({})", type_name, inner), cont.clone())
-                }
-            }
-            Lang::Import { .. } | Lang::Test { .. } | Lang::Use { .. } => ("".to_string(), cont.clone()),
+            Lang::ConstructorCall { type_name, .. } if type_name == "Self" => self.to_r_self_constructor(cont),
+            Lang::ConstructorCall { spreads, .. } if !spreads.is_empty() => self.to_r_spread_constructor(cont),
+            Lang::ConstructorCall { .. } => self.to_r_constructor_call(cont),
+            Lang::ArrayConstructorCall { .. } => self.to_r_array_constructor_call(cont),
             // `PartialApp` is desugared into a `Lang::Function` during typing and
             // normally never reaches transpilation — except when an enclosing
             // node re-transpiles its *original* parsed body (the `Lang::Module`
             // arm above renders `body.iter()`, not the typed AST). Desugar on
             // the fly here; the guard keeps a failed desugaring (unknown
             // function) from recursing back into this arm.
-            Lang::PartialApp { .. } => {
-                let typed = typing(cont, self).lang;
-                if matches!(typed, Lang::PartialApp { .. }) {
-                    ("".to_string(), cont.clone())
-                } else {
-                    typed.to_r(cont)
-                }
-            }
-            Lang::ValidatingCast {
-                expression,
-                type_name,
-                literal_type,
-                ..
-            } => {
-                // An array literal under a cast emits its raw typed_vec: the
-                // cast supplies the annotation, and the literal's own (based
-                // on its inferred type, e.g. `[0, Empty]` for `[]`) would be
-                // a redundant — usually unregistered → `as.Generic()` — cast.
-                // When the cast *target* is an atomic-representation array
-                // (step ③), the literal must take the atomic shape driven by
-                // the target's element type — an empty literal's own inferred
-                // type (`[0, Empty]`) would otherwise pick `typed_vec`.
-                let expr_r = if matches!(expression.as_ref(), Lang::Array { .. }) {
-                    match literal_type.as_ref().and_then(|t| cont.atomic_array_elem(t)) {
-                        Some(elem) => atomic_array_literal(expression, cont, &elem),
-                        None => array_literal_raw(expression, cont),
-                    }
-                } else {
-                    expression.to_r(cont).0
-                };
-                match literal_type {
-                    // Inline structural type (`as! [Any, int]` and friends):
-                    // call the auto-generated `as.ArrayN`-style cast (see
-                    // `Context::get_type_anotations`) registered for it at
-                    // typing time, instead of a named `validate_<name>`.
-                    Some(t) => (format!("{} |> {}", expr_r, cont.get_type_anotation(t)), cont.clone()),
-                    None => (format!("validate_{}({})", type_name, expr_r), cont.clone()),
-                }
-            }
-            _ => ("".to_string(), cont.clone()),
+            Lang::PartialApp { .. } => self.to_r_partial_app(cont),
+            Lang::ValidatingCast { .. } => self.to_r_validating_cast(cont),
+            _ => self.to_r_leaf(cont),
         };
 
         // --checked (soundness_transpilation.md Phase A): assert the class
@@ -2925,14 +890,2489 @@ impl RTranslatable<(String, Context)> for Lang {
     }
 }
 
+/// The arms of `<Lang as RTranslatable>::to_r`, one `#[inline(never)]` method
+/// each so that the dispatcher frame, entered once per nested expression,
+/// stays small in a debug build (see `typing_impl` in type_checking).
+impl Lang {
+    /// The one-line arms of `to_r`, and its fallback for every other variant.
+    #[inline(never)]
+    fn to_r_leaf(&self, cont: &Context) -> (String, Context) {
+        match self {
+            Lang::GenFunc { name: func, .. } => (format!("function(x, ...) UseMethod('{}')", func), cont.clone()),
+            Lang::Comment { value: txt, .. } => ("#".to_string() + txt, cont.clone()),
+            Lang::Null(_) => ("NULL".to_string(), cont.clone()),
+            Lang::Empty(_) => ("NA".to_string(), cont.clone()),
+            Lang::Lines { value: exps, .. } => Translatable::from(cont.clone()).join(exps, "\n").into(),
+            Lang::VecBlock { value: bloc, .. } => (bloc.to_string(), cont.clone()),
+            Lang::RBlock { value: bloc, .. } => (bloc.to_string(), cont.clone()),
+            Lang::Library { value: name, .. } => (format!("library({})", name), cont.clone()),
+            Lang::Exp { value: exp, .. } => (exp.clone(), cont.clone()),
+            Lang::Signature { .. } => ("".to_string(), cont.clone()),
+            Lang::TypeConstructor { .. } => ("".to_string(), cont.clone()),
+            Lang::KeyValue { key: k, value: v, .. } => (format!("{} = {}", k, v.to_r(cont).0), cont.clone()),
+            Lang::Not { value: exp, .. } => (format!("!{}", exp.to_r(cont).0), cont.clone()),
+            Lang::Loop { body, .. } => (format!("while (TRUE) {{\n{}\n}}", body.to_r(cont).0), cont.clone()),
+            Lang::Break(_) => ("break".to_string(), cont.clone()),
+            Lang::Next(_) => ("next".to_string(), cont.clone()),
+            Lang::NA(_) => ("NA".to_string(), cont.clone()),
+            Lang::ModuleImport { .. } => ("".to_string(), cont.clone()),
+            Lang::Import { .. } | Lang::Test { .. } | Lang::Use { .. } => ("".to_string(), cont.clone()),
+            _ => ("".to_string(), cont.clone()),
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_bool(&self, cont: &Context) -> (String, Context) {
+        let Lang::Bool { value: b, .. } = self else {
+            unreachable!("to_r_bool: called on a non-matching expression")
+        };
+        let (typ, _, _) = typing(cont, self).to_tuple();
+        let anotation = cont.get_type_anotation(&typ);
+        (
+            format!("{} |> {}", b.to_string().to_uppercase(), anotation),
+            cont.clone(),
+        )
+    }
+
+    #[inline(never)]
+    fn to_r_number(&self, cont: &Context) -> (String, Context) {
+        let Lang::Number { value: n, .. } = self else {
+            unreachable!("to_r_number: called on a non-matching expression")
+        };
+        let (typ, _, _) = typing(cont, self).to_tuple();
+        let anotation = cont.get_type_anotation(&typ);
+        (format!("{} |> {}", n, anotation), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_integer(&self, cont: &Context) -> (String, Context) {
+        let Lang::Integer { value: i, .. } = self else {
+            unreachable!("to_r_integer: called on a non-matching expression")
+        };
+        let (typ, _, _) = typing(cont, self).to_tuple();
+        let anotation = cont.get_type_anotation(&typ);
+        (format!("{}L |> {}", i, anotation), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_char(&self, cont: &Context) -> (String, Context) {
+        let Lang::Char { value: s, .. } = self else {
+            unreachable!("to_r_char: called on a non-matching expression")
+        };
+        let (typ, _, _) = typing(cont, self).to_tuple();
+        let anotation = cont.get_type_anotation(&typ);
+        (format!("{} |> {}", escape_r_string(s), anotation), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_dot_pipe(&self, cont: &Context) -> (String, Context) {
+        let Lang::Operator {
+            operator: op @ (Op::Dot(_) | Op::Pipe(_)),
+            rhs: e1,
+            lhs: e2,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_dot_pipe: called on a non-matching expression")
+        };
+        // `rhs` is the syntactic-left operand, `lhs` is the
+        // syntactic-right operand (same convention as `Op::Dollar`
+        // and the generic operator case below: `e1.to_r() <op>
+        // e2.to_r()`). For plain field access (`p.x`, `e2` a bare
+        // `Lang::Variable` field name and `e1` not an `Integer`),
+        // that means the receiver `e1` must render first:
+        // `e1[['e2']]`, not `e2[['e1']]`. The `Lang::Integer`
+        // sub-case is the synthetic tuple-destructuring node built
+        // in `parsing/mod.rs` (`rhs: Integer(index), lhs: tmp_var`),
+        // which already has the receiver/index roles swapped
+        // relative to that convention on purpose — left as-is, and
+        // `Op::Pipe` keeps its prior (separate, untouched) ordering
+        // since a bare-variable pipe target (`a |> f`) means
+        // something else entirely (`f(a)`, not field indexing).
+        let is_dot = matches!(op, Op::Dot(_));
+        let e1 = (**e1).clone();
+        let e2 = (**e2).clone();
+        match e2.clone() {
+            Lang::Variable { .. } => match e1 {
+                Lang::Integer { .. } => Translatable::from(cont.clone())
+                    .to_r(&e2)
+                    .add("[[")
+                    .to_r(&e1)
+                    .add("]]")
+                    .into(),
+                // The field name is a string here, not a symbol: no
+                // backticks, no S3 suffix — only `__` → `.`.
+                _ if is_dot => {
+                    let field = match &e2 {
+                        Lang::Variable { name, .. } => r_name_string(name),
+                        _ => unreachable!(),
+                    };
+                    Translatable::from(cont.clone())
+                        .to_r(&e1)
+                        .add(&format!("[['{}']]", field))
+                        .into()
+                }
+                _ => Translatable::from(cont.clone())
+                    .to_r(&e2)
+                    .add("[['")
+                    .to_r(&e1)
+                    .add("']]")
+                    .into(),
+            },
+            Lang::List { value: fields, .. } => {
+                let at = fields[0].clone();
+                Translatable::from(cont.clone())
+                    .add("within(")
+                    .to_r(&e2)
+                    .add(", { ")
+                    .add(&at.get_argument())
+                    .add(" <- ")
+                    .to_r(&at.get_value())
+                    .add(" })")
+                    .into()
+            }
+            Lang::DataFrame { value: fields, .. } => {
+                let at = fields[0].clone();
+                Translatable::from(cont.clone())
+                    .add("within(")
+                    .to_r(&e2)
+                    .add(", { ")
+                    .add(&at.get_argument())
+                    .add(" <- ")
+                    .to_r(&at.get_value())
+                    .add(" })")
+                    .into()
+            }
+            Lang::FunctionApp {
+                identifier: var,
+                arguments: v,
+                help_data: h,
+            } => {
+                let v = [e1].iter().chain(v.iter()).cloned().collect();
+                Lang::FunctionApp {
+                    identifier: var,
+                    arguments: v,
+                    help_data: h,
+                }
+                .to_r(cont)
+            }
+            _ => Translatable::from(cont.clone())
+                .to_r(&e2)
+                .add("[[")
+                .add("]]")
+                .to_r(&e1)
+                .into(),
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_dollar(&self, cont: &Context) -> (String, Context) {
+        let Lang::Operator {
+            operator: Op::Dollar(_),
+            rhs: e1,
+            lhs: e2,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_dollar: called on a non-matching expression")
+        };
+        let e1 = (**e1).clone();
+        let e2 = (**e2).clone();
+        let t1 = typing(cont, &e1).value;
+        let val = match (t1.clone(), e2.clone()) {
+            (Type::Vec(vtype, _, _, _), Lang::Variable { name, .. }) if vtype.is_array() => {
+                format!("vec_apply(get, {}, typed_vec('{}'))", e1.to_r(cont).0, name)
+            }
+            (Type::Vec(VecType::S3, _, _, _), Lang::Variable { name, .. }) => {
+                let name_str = name.replace("__", ".");
+                format!("get({}, '{}')", e1.to_r(cont).0, name_str)
+            }
+            // A module member (`M::my__v`) or a record field
+            // (`r$a__b`): the R name its definition binds.
+            (_, Lang::Variable { name, .. }) => format!("{}${}", e1.to_r(cont).0, r_name_symbol(&name)),
+            _ => format!("{}${}", e1.to_r(cont).0, e2.to_r(cont).0),
+        };
+        (val, cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_operator(&self, cont: &Context) -> (String, Context) {
+        let Lang::Operator {
+            operator: op,
+            rhs: e1,
+            lhs: e2,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_operator: called on a non-matching expression")
+        };
+        let op_str = format!(" {} ", op);
+        Translatable::from(cont.clone()).to_r(e1).add(&op_str).to_r(e2).into()
+    }
+
+    #[inline(never)]
+    fn to_r_scope(&self, cont: &Context) -> (String, Context) {
+        let Lang::Scope { body: exps, .. } = self else {
+            unreachable!("to_r_scope: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone())
+            .add("{\n")
+            .join(exps, "\n")
+            .add("\n}")
+            .into()
+    }
+
+    #[inline(never)]
+    fn to_r_function(&self, cont: &Context) -> (String, Context) {
+        let Lang::Function {
+            parameters: params,
+            body,
+            help_data,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_function: called on a non-matching expression")
+        };
+        let fn_type = FunctionType::try_from(typing(cont, self).value.clone())
+            .expect("function expression should have a function type");
+        let return_type = fn_type.get_return_type();
+
+        // Record alias constructors take specific named fields — calling
+        // TypeName(single_value) would fail.  The body already constructs
+        // the correct type (via ConstructorCall or List), so skip the
+        // output conversion for record aliases.
+        let is_record_alias_return = match &return_type {
+            // `cont.aliases()` only has aliases explicitly `use`d (or
+            // declared) in this module's own scope. A return type can
+            // name a record alias that was never imported by name here
+            // (only its constructor/functions were), resolved instead
+            // through the whole-program `record_aliases` registry — the
+            // same fallback `get_matching_alias_signature` relies on.
+            Type::Alias(alias_name, _, _, _) => cont
+                .aliases()
+                .find(|(var, _)| var.get_name() == *alias_name)
+                .map(|(_, t)| t.clone())
+                .or_else(|| {
+                    cont.record_aliases
+                        .iter()
+                        .find(|(name, _)| name == alias_name)
+                        .map(|(_, t)| t.clone())
+                })
+                .map(|t| matches!(t, Type::Record(_, _)))
+                .unwrap_or(false),
+            _ => false,
+        };
+        let output_conversion = if is_record_alias_return {
+            "".to_string()
+        } else {
+            cont.get_type_anotation(&return_type)
+        };
+
+        let has_variadic = params.last().map(|p| p.is_variadic()).unwrap_or(false);
+        let list_of_types = params.iter().map(ArgumentType::body_type).collect::<Vec<_>>();
+        let sub_context = params
+            .iter()
+            .map(|arg_typ| arg_typ.clone().set_type(arg_typ.body_type()).to_var(cont))
+            .zip(list_of_types.clone())
+            .fold(cont.clone(), |context: Context, (var, typ)| {
+                context.clone().push_var_type(var, typ, &context)
+            });
+        let res = if output_conversion.is_empty() {
+            "".to_string()
+        } else {
+            " |> ".to_owned() + &output_conversion
+        };
+        let body_r = body.to_r(&sub_context).0;
+        let with_variadic_collector = if has_variadic {
+            let vname = params.last().unwrap().get_argument_str();
+            // The body sees the variadic param as `[#N, T]`, so collect
+            // the R `...` into a `typed_vec` to match the S3 dispatch the
+            // stdlib array functions (`sum`, `map`, `length`, …) rely on.
+            let collector = "typed_vec(..., dim = c(...length()))";
+            // inject `vname <- typed_vec(...)` after opening `{`
+            if let Some(rest) = body_r.strip_prefix('{') {
+                format!("{{\n{} <- {}{}", vname, collector, rest)
+            } else {
+                body_r
+            }
+        } else {
+            body_r
+        };
+        // --checked (soundness_transpilation.md Phase A): assert each
+        // typed param on entry, and the returned value against the
+        // declared return type. No-op when checked mode is off.
+        let checked_prologue: String = params
+            .iter()
+            .filter(|p| !p.is_variadic())
+            .filter_map(|p| checked_assertions::param_assertion(cont, &p.get_argument_str(), &p.body_type(), help_data))
+            .collect();
+        let final_body_r = if checked_prologue.is_empty() {
+            with_variadic_collector
+        } else if let Some(rest) = with_variadic_collector.strip_prefix('{') {
+            format!("{{\n{}{}", checked_prologue, rest)
+        } else {
+            with_variadic_collector
+        };
+        let final_body_r = checked_assertions::wrap_checked(cont, final_body_r, &return_type, help_data, "return");
+        (
+            format!(
+                "(function({}) {}{}) |> {}",
+                params.iter().map(|x| x.to_r(cont)).collect::<Vec<_>>().join(", "),
+                final_body_r,
+                res,
+                cont.get_type_anotation(&fn_type.into())
+            ),
+            cont.clone(),
+        )
+    }
+
+    #[inline(never)]
+    fn to_r_variable(&self, cont: &Context) -> (String, Context) {
+        let Lang::Variable { .. } = self else {
+            unreachable!("to_r_variable: called on a non-matching expression")
+        };
+        //Here we only keep the variable name, the path and the type
+        let var = Var::from_language(self.clone()).unwrap();
+        let name = if var.contains("__") {
+            var.replace("__", ".").get_name()
+        } else {
+            var.display_type(cont).get_name()
+        };
+        (r_symbol(name), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_function_app(&self, cont: &Context) -> ControlFlow<(String, Context), (String, Context)> {
+        let Lang::FunctionApp {
+            identifier: exp,
+            arguments: vals,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_function_app: called on a non-matching expression")
+        };
+        ControlFlow::Continue({
+            // The vector lift decided at type-check time (this node
+            // becoming a `Lang::VecFunctionApp`) never survives inside a
+            // function body: `function()` returns the original expression
+            // and `Lines`/`Scope` typing only rebuilds its last statement,
+            // so a lifted call reaches transpilation as a plain
+            // FunctionApp again. Re-derive it on the fly — same pattern
+            // as the Module arm's PartialApp desugaring — and transpile
+            // the lifted node instead (no recursion back here: we only
+            // delegate when the variant changed).
+            let retyped_typing = typing(cont, self);
+            let retyped_value = retyped_typing.value.clone();
+            let retyped = retyped_typing.lang;
+            if matches!(retyped, Lang::VecFunctionApp { .. }) {
+                return ControlFlow::Break(retyped.to_r(cont));
+            }
+            let var = Var::try_from(exp.clone()).unwrap();
+
+            let (exp_str, cont1) = exp.to_r(cont);
+            // Callee may be resolved purely structurally (e.g. an interface
+            // method called as a plain function on a rigid-generic/interface
+            // receiver, §5 elimination — `try_constrained_variable_match` in
+            // function_application.rs), with no directly registered
+            // `(name, FunctionType)` entry to look up here. The R call is
+            // still just `name(args...)`: S3 dispatch on the first argument
+            // resolves the concrete implementation at runtime, wherever it's
+            // defined. In that case skip the param-type reduction/annotation
+            // below (it only matters for annotating a variable *argument*
+            // that is itself an overloaded top-level function reference) and
+            // pass the arguments through unchanged.
+            let fn_t_opt = cont1
+                .get_type_from_variable(&var)
+                .ok()
+                .and_then(|t| FunctionType::try_from(t).ok())
+                .map(|ft| ft.adjust_nb_parameters(vals.len()));
+            let new_vals = match &fn_t_opt {
+                Some(fn_t) => {
+                    let new_args = fn_t
+                        .get_param_types()
+                        .iter()
+                        .map(|arg| reduce_type(&cont1, arg))
+                        .collect::<Vec<_>>();
+                    vals.iter()
+                        .zip(new_args.iter())
+                        .map(set_related_type_if_variable)
+                        .collect::<Vec<_>>()
+                }
+                None => vals.clone(),
+            };
+            let cont1_fallback = cont1.clone();
+            Var::from_language(*exp.clone())
+                .map(|var| {
+                    let name = var.get_name();
+                    let new_name = if &name[0..1] == "%" {
+                        format!("`{}`", name.replace("__", "."))
+                    } else {
+                        name.replace("__", ".")
+                    };
+                    if cont1.is_extern_fn(&name) {
+                        let r_name = cont1.get_extern_r_name(&name).unwrap_or_else(|| new_name.clone());
+                        let return_type = fn_t_opt
+                            .as_ref()
+                            .map(|ft| ft.get_return_type())
+                            .expect("extern function application identifier should have a function type");
+                        let lift_fn = extern_lift_fn(&return_type);
+                        let declared = fn_t_opt.as_ref().map(|ft| ft.get_param_types()).unwrap_or_default();
+                        let (args_vec, current_cont): (Vec<String>, Context) = vals
+                            .iter()
+                            .zip(new_vals.iter())
+                            .enumerate()
+                            .fold((Vec::new(), cont1.clone()), |(mut v, c), (i, (orig, val))| {
+                                let (s, c2) = native_argument(orig, val, declared.get(i), true, &c);
+                                v.push(s);
+                                (v, c2)
+                            });
+                        let args = args_vec.join(", ");
+                        let call = format!("{}({})", r_name, args);
+                        let result = match lift_fn {
+                            Some(f) => format!("{}({})", f, call),
+                            None => retag_native_result(call, &return_type, &retyped_value, &current_cont),
+                        };
+                        (result, current_cont)
+                    } else if cont1.is_import_from_fn(&name) {
+                        let r_name = cont1.get_import_from_r_name(&name).unwrap_or_else(|| new_name.clone());
+                        let declared = fn_t_opt.as_ref().map(|ft| ft.get_param_types()).unwrap_or_default();
+                        let (args_vec, current_cont): (Vec<String>, Context) = vals
+                            .iter()
+                            .zip(new_vals.iter())
+                            .enumerate()
+                            .fold((Vec::new(), cont1.clone()), |(mut v, c), (i, (orig, val))| {
+                                let (s, c2) = native_argument(orig, val, declared.get(i), false, &c);
+                                v.push(s);
+                                (v, c2)
+                            });
+                        let call = format!("{}({})", r_name, args_vec.join(", "));
+                        let result = match fn_t_opt.as_ref() {
+                            Some(ft) => retag_native_result(call, &ft.get_return_type(), &retyped_value, &current_cont),
+                            None => call,
+                        };
+                        (result, current_cont)
+                    } else {
+                        // `name<Type>(...)` (turbofish-style forced dispatch):
+                        // the callee's `related_type` is only ever non-Empty
+                        // here when the user wrote an explicit `<Type>`
+                        // annotation on this identifier (never set by
+                        // unification or argument-position inference, which
+                        // only ever touch `vals`/`new_vals`, not `exp`
+                        // itself) — so it's always safe to bind straight to
+                        // the concrete S3 method, skipping `UseMethod` at
+                        // runtime. `Any` maps to `.default`, mirroring the
+                        // definition-site precedent (`Lang::Let` arm above)
+                        // rather than relying on `get_class`, which
+                        // deliberately leaves `Any` unsuffixed.
+                        let forced_name = match var.get_type() {
+                            Type::Empty(_) => new_name.clone(),
+                            Type::Any(_) => format!("{}.default", new_name),
+                            ty => format!("{}.{}", new_name, cont1.get_class_unquoted(&ty)),
+                        };
+                        let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
+                        (format!("{}({})", r_symbol(forced_name), args), current_cont)
+                    }
+                })
+                .unwrap_or_else(|| {
+                    let (args, current_cont) = Translatable::from(cont1_fallback).join(&new_vals, ", ").into();
+                    (format!("{}({})", exp_str, args), current_cont)
+                })
+        })
+    }
+
+    #[inline(never)]
+    fn to_r_vec_function_app(&self, cont: &Context) -> (String, Context) {
+        let Lang::VecFunctionApp {
+            vector_type,
+            identifier: exp,
+            arguments: vals,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_vec_function_app: called on a non-matching expression")
+        };
+        let var = Var::try_from(exp.clone()).unwrap();
+        let name = var.get_name();
+        let str_vals = vals.iter().map(|x| x.to_r(cont).0).collect::<Vec<_>>().join(", ");
+        // Step ③ (unification_arrays.md): primitive-element arrays
+        // share the bare-atomic-vector representation with `Vec`, so
+        // a lifted call over them takes the same vapply/direct-call
+        // path. `vec_apply` (the list-based lift) only remains for
+        // composite-element (typed_vec) arrays.
+        let has_atomic_array_arg = vals
+            .iter()
+            .any(|val| cont.atomic_array_elem(&val.typing(cont).value).is_some());
+        if *vector_type == VecType::Vector || has_atomic_array_arg {
+            // `Vec[N, T]` values transpile to plain R atomic vectors (see
+            // vectors.md). Base-R/stdlib callees (no user declaration in
+            // scope — NB `is_an_untyped_function` returns *false* for
+            // them) keep the plain call: their R implementations are
+            // natively vectorized. A user-declared scalar function must
+            // NOT be called directly though: any `if`/`match` in its
+            // transpiled body is scalar-only (`if` on a length > 1
+            // condition is a fatal R error since 4.2), even when the
+            // type-checker vector-lifted the call. The element-wise lift
+            // is made explicit with a `vapply` whose `FUN.VALUE` comes
+            // from the callee's static scalar return type (composite or
+            // unresolved return → `lapply`). Exception (step 2 of the
+            // vector/array unification plan): a user function whose
+            // body was proven element-wise at declaration time
+            // (`Context::is_vectorizable_fn`, computed by
+            // `type_checking::vectorizability`) is called directly —
+            // R runs the body once over the whole vector at native
+            // speed, with identical element-wise semantics.
+            if cont.is_an_untyped_function(&name)
+                && !cont.is_vectorizable_fn(&name)
+                && !crate::processes::type_checking::vectorizability::is_natively_vectorized_callee(&name)
+            {
+                let (_, cont1) = exp.to_r(cont);
+                let fn_t_opt = cont1
+                    .get_type_from_variable(&var)
+                    .ok()
+                    .and_then(|t| FunctionType::try_from(t).ok());
+                let new_vals = match &fn_t_opt {
+                    Some(fn_t) => {
+                        let new_args = fn_t
+                            .get_param_types()
+                            .iter()
+                            .map(|arg| reduce_type(&cont1, arg))
+                            .collect::<Vec<_>>();
+                        vals.iter()
+                            .zip(new_args.iter())
+                            .map(set_related_type_if_variable)
+                            .collect::<Vec<_>>()
+                    }
+                    None => vals.clone(),
+                };
+                let (arg_strs, current_cont) = new_vals.iter().fold(
+                    (Vec::new(), cont1.clone()),
+                    |(mut acc, c): (Vec<String>, Context), val| {
+                        let (s, c2) = val.to_r(&c);
+                        acc.push(s);
+                        (acc, c2)
+                    },
+                );
+                let dotted = name.replace("__", ".");
+                let new_name = if &dotted[0..1] == "%" {
+                    format!("`{}`", dotted)
+                } else {
+                    r_symbol(dotted)
+                };
+                // Which argument positions actually carry the vector
+                // being mapped over (the others are passed through as
+                // scalar constants).
+                let vec_positions: Vec<usize> = new_vals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, val)| {
+                        let t = reduce_type(&cont1, &val.typing(&cont1).value);
+                        matches!(&t, Type::Vec(vt, _, _, _) if vt.is_vector()) || cont1.atomic_array_elem(&t).is_some()
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                let fun_value = fn_t_opt
+                    .as_ref()
+                    .map(|fn_t| reduce_type(&cont1, &fn_t.get_return_type()))
+                    .and_then(|ret| match ret {
+                        Type::Boolean(_, _) => Some("logical(1)"),
+                        Type::Integer(_, _) => Some("integer(1)"),
+                        Type::Number(_, _) => Some("numeric(1)"),
+                        Type::Char(_, _) => Some("character(1)"),
+                        _ => None,
+                    });
+                let code = match vec_positions.as_slice() {
+                    [] => format!("{}({})", new_name, arg_strs.join(", ")),
+                    [i] => {
+                        let inner_args = arg_strs
+                            .iter()
+                            .enumerate()
+                            .map(|(j, s)| if j == *i { ".typr_x".to_string() } else { s.clone() })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let fun = format!("function(.typr_x) {}({})", new_name, inner_args);
+                        match fun_value {
+                            Some(fv) => format!("vapply({}, {}, {}, USE.NAMES = FALSE)", arg_strs[*i], fun, fv),
+                            None => format!("lapply({}, {})", arg_strs[*i], fun),
+                        }
+                    }
+                    many => {
+                        let first = &arg_strs[many[0]];
+                        let inner_args = arg_strs
+                            .iter()
+                            .enumerate()
+                            .map(|(j, s)| {
+                                if many.contains(&j) {
+                                    format!("{}[[.typr_i]]", s)
+                                } else {
+                                    s.clone()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let fun = format!("function(.typr_i) {}({})", new_name, inner_args);
+                        match fun_value {
+                            Some(fv) => {
+                                format!("vapply(seq_along({}), {}, {}, USE.NAMES = FALSE)", first, fun, fv)
+                            }
+                            None => format!("lapply(seq_along({}), {})", first, fun),
+                        }
+                    }
+                };
+                (code, current_cont)
+            } else {
+                let (exp_str, cont1) = exp.to_r(cont);
+                // See the comment on the analogous fallback in
+                // `Lang::FunctionApp` above: a structurally-resolved
+                // (interface/generic-dispatched) callee has no
+                // registered signature to look up here.
+                let new_vals = match cont1
+                    .get_type_from_variable(&var)
+                    .ok()
+                    .and_then(|t| FunctionType::try_from(t).ok())
+                {
+                    Some(fn_t) => {
+                        let new_args = fn_t
+                            .get_param_types()
+                            .iter()
+                            .map(|arg| reduce_type(&cont1, arg))
+                            .collect::<Vec<_>>();
+                        vals.iter()
+                            .zip(new_args.iter())
+                            .map(set_related_type_if_variable)
+                            .collect::<Vec<_>>()
+                    }
+                    None => vals.clone(),
+                };
+                let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
+                Var::from_language(*exp.clone())
+                    .map(|var| {
+                        let name = var.get_name();
+                        let new_name = if &name[0..1] == "%" {
+                            format!("`{}`", name.replace("__", "."))
+                        } else {
+                            r_symbol(name.replace("__", "."))
+                        };
+                        (format!("{}({})", new_name, args), current_cont.clone())
+                    })
+                    .unwrap_or((format!("{}({})", exp_str, args), current_cont))
+            }
+        } else if name == "reduce" {
+            (format!("vec_reduce({})", str_vals), cont.clone())
+        } else if name == "extend" {
+            (format!("vec_extend({})", str_vals), cont.clone())
+        } else if cont.is_an_untyped_function(&name) {
+            let name = name.replace("__", ".");
+            let new_name = if &name[0..1] == "%" {
+                format!("`{}`", name)
+            } else {
+                name.to_string()
+            };
+            let s = format!("vec_apply({}, {})", new_name, str_vals);
+            (s, cont.clone())
+        } else {
+            let (exp_str, cont1) = exp.to_r(cont);
+            // See the comment on the analogous fallback in
+            // `Lang::FunctionApp` above.
+            let new_vals = match cont1
+                .get_type_from_variable(&var)
+                .ok()
+                .and_then(|t| FunctionType::try_from(t).ok())
+            {
+                Some(fn_t) => {
+                    let new_args = fn_t
+                        .get_param_types()
+                        .iter()
+                        .map(|arg| reduce_type(&cont1, arg))
+                        .collect::<Vec<_>>();
+                    vals.iter()
+                        .zip(new_args.iter())
+                        .map(set_related_type_if_variable)
+                        .collect::<Vec<_>>()
+                }
+                None => vals.clone(),
+            };
+            let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
+            Var::from_language(*exp.clone())
+                .map(|var| {
+                    let name = var.get_name();
+                    let new_name = if &name[0..1] == "%" {
+                        format!("`{}`", name.replace("__", "."))
+                    } else {
+                        r_symbol(name.replace("__", "."))
+                    };
+                    (format!("vec_apply({}, {})", new_name, args), current_cont.clone())
+                })
+                .unwrap_or((format!("vec_apply({}, {})", exp_str, args), current_cont))
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_array_indexing(&self, cont: &Context) -> (String, Context) {
+        let Lang::ArrayIndexing {
+            identifier: exp,
+            indexing: val,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_array_indexing: called on a non-matching expression")
+        };
+        let (exp_str, _) = exp.to_r(cont);
+        // v[-n] → v[[length(v) + (1 - n)]] (count from end)
+        let negative_idx = val.get_members_if_array().and_then(|members| {
+            if members.len() == 1 {
+                if let Lang::Integer { value: i, .. } = &members[0] {
+                    if *i < 0 {
+                        Some(*i)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        });
+        let res = if let Some(neg) = negative_idx {
+            let offset = 1 + neg; // e.g. -1 → 0, -2 → -1
+            if offset == 0 {
+                format!("{}[[length({})]]", exp_str, exp_str)
+            } else if offset < 0 {
+                format!("{}[[length({}) - {}L]]", exp_str, exp_str, -offset)
+            } else {
+                format!("{}[[length({}) + {}L]]", exp_str, exp_str, offset)
+            }
+        } else {
+            let (val_str, _) = val.to_simple_r(cont);
+            // `v[1:3]` / `v[mask]` select a sub-vector: single bracket
+            // (`v[[1:3]]` would index recursively in R).
+            let selects_subvector = matches!(reduce_type(cont, &typing(cont, exp).value), Type::Vec(..))
+                && matches!(val.get_members_if_array().as_deref(), Some([m])
+                    if !matches!(m, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. })
+                        && matches!(reduce_type(cont, &typing(cont, m).value), Type::Vec(..)));
+            if selects_subvector {
+                format!("{}[{}]", exp_str, val_str)
+            } else {
+                format!("{}[[{}]]", exp_str, val_str)
+            }
+        };
+        (res, cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_let(&self, cont: &Context) -> (String, Context) {
+        let Lang::Let {
+            variable: expr,
+            r#type: ttype,
+            expression: body,
+            is_public: _,
+            is_testable: _,
+            is_export,
+            help_data,
+        } = self
+        else {
+            unreachable!("to_r_let: called on a non-matching expression")
+        };
+        let (body_str, new_cont) = body.to_r(cont);
+        // --checked (soundness_transpilation.md Phase A): only
+        // annotated `let x: T <- expr` are instrumented, matching the
+        // plan's v1 boundary table — un-annotated lets and function
+        // definitions (which have no `let`-level type annotation)
+        // stay untouched here (functions get their own check via the
+        // `Lang::Function` return-type wrap).
+        let body_str = if ttype.is_empty() {
+            body_str
+        } else {
+            let what = format!("let {}", Var::try_from(expr).map(|v| v.get_name()).unwrap_or_default());
+            checked_assertions::wrap_checked(&new_cont, body_str, ttype, help_data, &what)
+        };
+        let new_name = format_backtick(expr.clone().to_r(cont).0);
+
+        let (r_code, _new_name2) = Function::try_from((**body).clone())
+            .map(|func| {
+                let arity_zero = func.get_arg_types().is_empty();
+                let related_type = Var::try_from(expr)
+                    .ok()
+                    .map(|v| v.get_type())
+                    .filter(|t| !matches!(t, Type::Empty(_) | Type::UnknownFunction(_)))
+                    .unwrap_or_else(|| typing(cont, expr).value);
+                // `Lovable@A` dispatches as its bound `Lovable`.
+                let related_type = match related_type {
+                    Type::Bounded(_, bound, _) => *bound,
+                    other => other,
+                };
+                let method = match cont.get_environment() {
+                    // `generic.Class` → `@method generic Class`. Only the
+                    // class suffix is split off: the generic itself may
+                    // hold dots (`.helper`, `as__x` → `as.x`).
+                    // A zero-parameter function has no argument to dispatch
+                    // on, so it is a plain module function, not an S3 method.
+                    // roxygen2 also rejects `@method` with fewer than two
+                    // words, so the tag is only emitted when both a generic
+                    // and a class are known.
+                    Environment::Project if arity_zero => "".to_string(),
+                    Environment::Project => {
+                        let bare = new_name.replace("`", "");
+                        let suffix = cont.get_class_unquoted(&related_type);
+                        match bare.strip_suffix(&format!(".{}", suffix)) {
+                            Some(generic) if !generic.is_empty() => {
+                                format!("#' @method {} {}\n", generic, suffix)
+                            }
+                            _ => {
+                                let words = bare.replace(".", " ");
+                                if words.split_whitespace().count() >= 2 {
+                                    format!("#' @method {}\n", words)
+                                } else {
+                                    "".to_string()
+                                }
+                            }
+                        }
+                    }
+                    _ => "".to_string(),
+                };
+                match related_type {
+                    Type::Empty(_) => (format!("{} <- {}", new_name, body_str), new_name.clone()),
+                    // `Type::Any` is the one case `display_type` (which produced
+                    // `new_name` above) deliberately leaves unsuffixed — see its
+                    // own `Type::Empty(_) | Type::Any(_) => ""` arm — so `.default`
+                    // must be appended explicitly here. Bare/kinded generics
+                    // (`Type::Generic`, `Type::KindedGen`) are NOT special-cased:
+                    // `display_type` already resolved them to `name.default` via
+                    // `get_class`'s "default" fallback, so they fall through to
+                    // the catch-all `_` arm below and use `new_name` as-is.
+                    Type::Any(_) => (
+                        format!(
+                            "{} <- {}",
+                            format_backtick(format!("{}.default", new_name.trim_matches('`'))),
+                            body_str
+                        ),
+                        new_name.clone(),
+                    ),
+                    _ => {
+                        let mut code = format!("{}{} <- {}", method, new_name, body_str);
+                        // Interfaces are satisfied structurally at compile
+                        // time, but R dispatches nominally on the runtime
+                        // class vector. Constructed records carry the
+                        // interface class (see the record-alias arm), but
+                        // primitives (`integer`, `character`, …) and values
+                        // built outside TypR constructors never do — so a
+                        // method whose dispatch parameter is a *pure*
+                        // interface (interface facet, no record facet) also
+                        // registers itself as the `.default` fallback.
+                        // `UseMethod` only reaches `.default` when no more
+                        // specific method matches, so this never overrides
+                        // a concrete-type method.
+                        //
+                        // Same reasoning for a `Foreign<T>`-family dispatch
+                        // parameter (soundness_transpilation.md Phase D):
+                        // the emitted method's suffix is the TypR-side
+                        // alias's own (possibly monomorphized) name (e.g.
+                        // `Foreign0`), but a real foreign value's runtime
+                        // class is whatever R/S4/R6/… gave it (`lm`,
+                        // `Matrix`, a user S4 class, …) — never that
+                        // synthetic name — so a plain `name.Foreign0`
+                        // method is dead code no call can ever reach
+                        // without this `.default` fallback.
+                        let suffix = cont.get_class_unquoted(&related_type);
+                        let is_foreign_dispatch =
+                            matches!(&related_type, Type::Alias(name, _, _, _) if cont.resolves_to_foreign_alias(name));
+                        if suffix != "default"
+                            && (is_foreign_dispatch
+                                || (facets::interface_facet(cont, &related_type).is_some()
+                                    && facets::record_facet(cont, &related_type).is_none()))
+                        {
+                            // `new_name` may be backtick-wrapped (dotted
+                            // method names always are) — strip them before
+                            // splitting off the suffix, re-wrap on emit.
+                            if let Some(base) = new_name.trim_matches('`').strip_suffix(&format!(".{}", suffix)) {
+                                let default_method = match cont.get_environment() {
+                                    Environment::Project => {
+                                        format!("#' @method {} default\n", base)
+                                    }
+                                    _ => "".to_string(),
+                                };
+                                code = format!(
+                                    "{}\n{}{} <- {}",
+                                    code,
+                                    default_method,
+                                    format_backtick(format!("{}.default", base)),
+                                    new_name
+                                );
+                            }
+                        }
+                        (code, new_name.clone())
+                    }
+                }
+            })
+            .unwrap_or((format!("{} <- {}", new_name, body_str), new_name));
+        let code = if !ttype.is_empty() {
+            let type_annotation = new_cont.get_type_anotation(ttype);
+            format!("{} |> {}\n", r_code, type_annotation)
+        } else {
+            r_code + "\n"
+        };
+        // RFC-TR-032: @export prepends `#' @export` for R package API
+        let code = if *is_export {
+            format!("#' @export\n{}", code)
+        } else {
+            code
+        };
+        (code, new_cont)
+    }
+
+    #[inline(never)]
+    fn to_r_array(&self, cont: &Context) -> (String, Context) {
+        let Lang::Array { .. } = self else {
+            unreachable!("to_r_array: called on a non-matching expression")
+        };
+        let typ = self.typing(cont).value;
+        let array = array_literal_raw(self, cont);
+        (
+            format!("{} |> {}", array, cont.get_type_anotation(&typ)),
+            cont.to_owned(),
+        )
+    }
+
+    #[inline(never)]
+    fn to_r_record_literal(&self, cont: &Context) -> ControlFlow<(String, Context), (String, Context)> {
+        let Lang::List { value: args, .. } = self else {
+            unreachable!("to_r_record_literal: called on a non-matching expression")
+        };
+        ControlFlow::Continue({
+            let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(args, ",\n ").into();
+            let (typ, _, _) = typing(cont, self).to_tuple();
+            // For record-alias types use the constructor directly
+            if let Type::Alias(alias_name, _, _, _) = &typ {
+                let is_record = cont
+                    .aliases()
+                    .find(|(var, _)| var.get_name() == *alias_name)
+                    .map(|(_, t)| matches!(t, Type::Record(_, _)))
+                    .unwrap_or(false);
+                if is_record {
+                    return ControlFlow::Break((format!("{}({})", alias_name, body), current_cont));
+                }
+            }
+            let anotation = cont.get_type_anotation(&typ);
+            cont.get_classes(&typ)
+                .map(|_| format!("list({}) |> {}", body, anotation))
+                .unwrap_or(format!("list({}) |> {}", body, anotation))
+                .to_some()
+                .map(|s| (s, current_cont))
+                .unwrap()
+        })
+    }
+
+    #[inline(never)]
+    fn to_r_record_spread(&self, cont: &Context) -> ControlFlow<(String, Context), (String, Context)> {
+        let Lang::List {
+            value: args, spreads, ..
+        } = self
+        else {
+            unreachable!("to_r_record_spread: called on a non-matching expression")
+        };
+        ControlFlow::Continue({
+            let mut spreads_iter = spreads.iter();
+            let first = spreads_iter.next().expect("checked non-empty above");
+            let (mut base, mut current_cont) = first.to_r(cont);
+            for spread_expr in spreads_iter {
+                let (next, next_cont) = spread_expr.to_r(&current_cont);
+                base = format!("spread({}, {})", base, next);
+                current_cont = next_cont;
+            }
+            if args.is_empty() {
+                return ControlFlow::Break((base, current_cont));
+            }
+            let (overrides, current_cont) = Translatable::from(current_cont).join_arg_val(args, ", ").into();
+            (format!("spread({}, list({}))", base, overrides), current_cont)
+        })
+    }
+
+    #[inline(never)]
+    fn to_r_data_frame(&self, cont: &Context) -> (String, Context) {
+        let Lang::DataFrame { value: args, .. } = self else {
+            unreachable!("to_r_data_frame: called on a non-matching expression")
+        };
+        let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(args, ",\n ").into();
+        let (typ, _, _) = typing(cont, self).to_tuple();
+        let anotation = cont.get_type_anotation(&typ);
+        cont.get_classes(&typ)
+            .map(|_| format!("data.frame({}) |> {}", body, anotation))
+            .unwrap_or(format!("data.frame({}) |> {}", body, anotation))
+            .to_some()
+            .map(|s| (s, current_cont))
+            .unwrap()
+    }
+
+    #[inline(never)]
+    fn to_r_if_without_else(&self, cont: &Context) -> (String, Context) {
+        let Lang::If {
+            condition: cond,
+            if_block: exp,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_if_without_else: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone())
+            .add("if(")
+            .to_r(cond)
+            .add(") {\n")
+            .to_r(exp)
+            .add(" \n}")
+            .into()
+    }
+
+    #[inline(never)]
+    fn to_r_if(&self, cont: &Context) -> (String, Context) {
+        let Lang::If {
+            condition: cond,
+            if_block: exp,
+            else_block: els,
+            help_data: _,
+        } = self
+        else {
+            unreachable!("to_r_if: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone())
+            .add("if(")
+            .to_r(cond)
+            .add(") {\n")
+            .to_r(exp)
+            .add(" \n} else ")
+            .to_r(els)
+            .into()
+    }
+
+    #[inline(never)]
+    fn to_r_tuple(&self, cont: &Context) -> (String, Context) {
+        let Lang::Tuple { value: vals, .. } = self else {
+            unreachable!("to_r_tuple: called on a non-matching expression")
+        };
+        // Attach the registered TupleN alias class on top of the bare
+        // 'Tuple' marker — S3 methods on tuple-typed parameters are
+        // emitted as `name.TupleN`, so the runtime value must carry
+        // that class for UseMethod dispatch to find them.
+        let typ = self.typing(cont).value;
+        let (body, current_cont): (String, Context) = Translatable::from(cont.clone())
+            .add("struct(list(")
+            .join(vals, ", ")
+            .add("), 'Tuple')")
+            .into();
+        (format!("{} |> {}", body, cont.get_type_anotation(&typ)), current_cont)
+    }
+
+    #[inline(never)]
+    fn to_r_assign(&self, cont: &Context) -> (String, Context) {
+        let Lang::Assign {
+            identifier: var,
+            expression: exp,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_assign: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone()).to_r(var).add(" <- ").to_r(exp).into()
+    }
+
+    #[inline(never)]
+    fn to_r_tag(&self, cont: &Context) -> (String, Context) {
+        let Lang::Tag { name: s, value: t, .. } = self else {
+            unreachable!("to_r_tag: called on a non-matching expression")
+        };
+        let (t_str, new_cont) = t.to_r(cont);
+        let is_empty = matches!(t.as_ref(), Lang::Empty(_));
+        // Canonical representation (see validation_variant_d_union.md §2):
+        // tag identity in position 1, payload under `body`, class enriched
+        // with the union name (when the tag belongs to a declared union)
+        // plus `Tag`/`list`. This makes the literal interchangeable with
+        // the value produced by the variant constructor `V(...)`, so
+        // `match` and the variant validators apply to both origins.
+        let class = match find_union_for_tag(s, cont) {
+            Some(union_name) => format!("c('{}', '{}', 'Tag', 'list')", s, union_name),
+            None => format!("c('{}', 'Tag', 'list')", s),
+        };
+        let value = if is_empty {
+            format!("structure(list('{}'), class = {})", s, class)
+        } else {
+            format!("structure(list('{}', body = {}), class = {})", s, t_str, class)
+        };
+        (value, new_cont)
+    }
+
+    #[inline(never)]
+    fn to_r_return(&self, cont: &Context) -> (String, Context) {
+        let Lang::Return { value: exp, .. } = self else {
+            unreachable!("to_r_return: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone())
+            .add("return(")
+            .to_r(exp)
+            .add(")")
+            .into()
+    }
+
+    #[inline(never)]
+    fn to_r_lambda(&self, cont: &Context) -> (String, Context) {
+        let Lang::Lambda {
+            parameters: params,
+            body: bloc,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_lambda: called on a non-matching expression")
+        };
+        let param_names: Vec<String> = params
+            .iter()
+            .map(|p: &Lang| match p {
+                Lang::Variable { name, .. } => name.clone(),
+                _ => "x".to_string(),
+            })
+            .collect();
+        (
+            format!("function({}) {{ {} }}", param_names.join(", "), bloc.to_r(cont).0),
+            cont.clone(),
+        )
+    }
+
+    #[inline(never)]
+    fn to_r_match(&self, cont: &Context) -> (String, Context) {
+        let Lang::Match {
+            target: exp, branches, ..
+        } = self
+        else {
+            unreachable!("to_r_match: called on a non-matching expression")
+        };
+        (
+            to_pattern_match_statement((**exp).clone(), branches, cont),
+            cont.clone(),
+        )
+    }
+
+    #[inline(never)]
+    fn to_r_for_loop(&self, cont: &Context) -> (String, Context) {
+        let Lang::ForLoop {
+            identifier: var,
+            expression: iterator,
+            body,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_for_loop: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone())
+            .add("for (")
+            .to_r_safe(var)
+            .add(" in ")
+            .to_r_safe(iterator)
+            .add(") {\n")
+            .to_r_safe(body)
+            .add("\n}")
+            .into()
+    }
+
+    #[inline(never)]
+    fn to_r_r_function(&self, cont: &Context) -> (String, Context) {
+        let Lang::RFunction {
+            parameters: vars, body, ..
+        } = self
+        else {
+            unreachable!("to_r_r_function: called on a non-matching expression")
+        };
+        Translatable::from(cont.clone())
+            .add("function (")
+            .join(vars, ", ")
+            .add(") \n")
+            .add(body)
+            .add("\n")
+            .into()
+    }
+
+    #[inline(never)]
+    fn to_r_extern_block(&self, cont: &Context) -> (String, Context) {
+        let Lang::ExternBlock {
+            parameters: params,
+            body,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_extern_block: called on a non-matching expression")
+        };
+        let param_names = params.iter().map(|p| p.to_r(cont)).collect::<Vec<_>>().join(", ");
+        (format!("function({}) {{\n{}\n}}", param_names, body), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_alias(&self, cont: &Context) -> (String, Context) {
+        let Lang::Alias {
+            identifier: ident,
+            target_type: typ,
+            is_export,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_alias: called on a non-matching expression")
+        };
+        let name = Var::from_language(*ident.clone())
+            .map(|v| v.get_name())
+            .unwrap_or_default();
+        // An intersection alias (`A & B`, `%T & list {...}`, ...) has
+        // no fixed runtime shape on any non-record member — TypR
+        // doesn't monomorphize generics, R has no class for "any
+        // record", and interface members contribute methods, not
+        // fields — but every `Record`/list member found anywhere in
+        // the intersection does have fields worth constructing and
+        // validating. `facets::record_facet` flattens the whole
+        // intersection and merges all such members into one field
+        // set (see its doc comment for why a simple pairwise
+        // `norm_intersection` reduction isn't enough on its own), so
+        // substituting that merged record here routes any list-
+        // bearing intersection into the existing `Type::Record`
+        // pipeline below (constructor/annotator/validator) instead
+        // of the unrelated union-alias `Type::Operator` catch-all,
+        // which doesn't apply here and previously produced no R code
+        // at all for these shapes, leaving `validate_X`/`as.X`
+        // referenced elsewhere but never defined.
+        let typ_for_dispatch: Type = match typ {
+            Type::Operator(TypeOperator::Intersection, _, _, h) => facets::record_facet(cont, typ)
+                .map(|fields| Type::Record(fields, h.clone()))
+                .unwrap_or_else(|| typ.clone()),
+            _ => typ.clone(),
+        };
+        let (alias_code, alias_cont) = match &typ_for_dispatch {
+            Type::Record(fields, _) => {
+                let mut sorted_fields: Vec<&ArgumentType> = fields.iter().collect();
+                sorted_fields.sort_by_key(|f| f.get_argument_str());
+                let params = sorted_fields
+                    .iter()
+                    .map(|f| r_name_symbol(&f.get_argument_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Each field is only added to `explicit` when the caller
+                // actually supplied it (`missing()`, not a NULL default):
+                // a record-typed `.spread` (spread_operator3.md) may cover
+                // the field instead, and `missing()` never forces the
+                // argument promise, so unsupplied fields stay lazy/unevaluated.
+                let explicit_lines = sorted_fields
+                    .iter()
+                    .map(|f| {
+                        let n = r_name_string(&f.get_argument_str());
+                        let sym = r_name_symbol(&f.get_argument_str());
+                        format!("  if (!missing({sym})) explicit[[\"{n}\"]] <- {sym}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // Constructor: collect the explicitly-supplied fields, merge
+                // them over `.spread` (explicit wins, extra spread fields are
+                // kept), then delegate entirely to the annotator. It neither
+                // adds classes nor validates.
+                let constructor = format!(
+                    "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  as.{name}(x)\n}}"
+                );
+                // Structural supertypes: any record alias whose fields are a
+                // strict subset of this alias's fields. They are included in
+                // the S3 class vector so that methods defined on the supertype
+                // dispatch correctly to subtype values.
+                //
+                // Candidates come from the whole-program `record_aliases`
+                // registry, not just `cont.aliases()`: the latter is scoped
+                // to the current module body, so a supertype declared in a
+                // sibling `mod` file (e.g. `Position` while transpiling
+                // `Circle` in another file) would otherwise never be found,
+                // even though R's S3 classes have no module privacy.
+                // Built as an ordered Vec (not a HashMap) and deduplicated by
+                // first occurrence, so candidate order — and therefore the
+                // final sort below — stays deterministic across runs.
+                let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+                let candidates: Vec<(String, Type)> = cont
+                    .aliases()
+                    .map(|(var, typ)| (var.get_name(), typ.clone()))
+                    .chain(cont.record_aliases.iter().cloned())
+                    .filter(|(other_name, _)| seen_names.insert(other_name.clone()))
+                    .collect();
+                let mut supertype_entries: Vec<(String, usize)> = candidates
+                    .into_iter()
+                    .filter_map(|(other_name, typ)| {
+                        if other_name == name {
+                            return None;
+                        }
+                        if let Type::Record(other_fields, _) = typ {
+                            if fields.is_superset(&other_fields) && other_fields != *fields {
+                                Some((other_name, other_fields.len()))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                // More-specific supertypes (more fields) first for correct S3
+                // dispatch order; ties broken by name for determinism.
+                supertype_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                // Interfaces-as-classes: any named interface alias — or an
+                // intersection alias with an interface facet, e.g.
+                // `Combined <- list {...} & interface {...}` — that this
+                // record structurally satisfies is also added to the class
+                // vector, so functions dispatching on the interface name
+                // (`describe.Viewable`) apply to values of this type through
+                // normal S3 dispatch. Satisfaction is checked against the
+                // final whole-program context (transpiling runs after all
+                // typing), so implementing functions declared later in the
+                // source are already visible here.
+                let self_alias = Type::Alias(name.clone(), vec![], false, HelpData::default());
+                let mut seen_ifaces: std::collections::HashSet<String> = std::collections::HashSet::new();
+                let mut interface_entries: Vec<(String, usize)> = cont
+                    .aliases()
+                    .filter(|(var, _)| var.get_name() != name)
+                    .filter(|(_, alias_typ)| !alias_typ.has_generic())
+                    .filter_map(|(var, alias_typ)| {
+                        let methods = facets::interface_facet(cont, alias_typ)?;
+                        // An empty interface constrains nothing: no runtime class.
+                        if methods.is_empty() {
+                            return None;
+                        }
+                        (seen_ifaces.insert(var.get_name()) && self_alias.is_subtype_raw(alias_typ, cont))
+                            .then(|| (var.get_name(), methods.len()))
+                    })
+                    .collect();
+                // More methods = more specific; ties broken by name.
+                interface_entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                // Record supertypes (structural field subsets) first, then
+                // interfaces: a record supertype is always at least as
+                // specific a match as an interface constraint.
+                let all_super_names: Vec<String> = supertype_entries
+                    .iter()
+                    .chain(interface_entries.iter())
+                    .map(|(n, _)| format!("\"{n}\""))
+                    .collect();
+                let supertype_class_str = if all_super_names.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {}", all_super_names.join(", "))
+                };
+                // Annotator: the single entry point that adds the class
+                // (idempotently), runs the internal validator, then the
+                // user validator (`validate` S3 generic, default = identity).
+                let annotator = format!(
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                );
+                let fields_quoted = sorted_fields
+                    .iter()
+                    .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Per-field type invariants. Fields whose type has no runtime
+                // shape are only checked for presence (above).
+                let field_checks_block = validators::field_checks(cont, &name, &sorted_fields, false);
+                // Internal validator: pure structural invariants only.
+                // It must not reconstruct the value (that would recurse
+                // back through the constructor / annotator).
+                let validator = format!(
+                    "validate_{name} <- function(x) {{\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    stop(paste0(\"Validation failed for type {name}: missing fields: \", paste(missing_fields, collapse = \", \")))\n  }}\n{field_checks_block}  x\n}}"
+                );
+                (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
+            }
+            // Dataframe alias (`type Df <- dataframe[#N]{ ... }` /
+            // `df[3]{ ... }`): same constructor/annotator/validator
+            // pipeline as a record alias, but columns are assembled
+            // into a `data.frame` instead of a `list`, the class
+            // chain carries `"data.frame"`, and a concrete size
+            // index (`df[3]{...}`) additionally checks `nrow(x)`.
+            Type::Vec(VecType::DataFrame, _, fields_type, _) if matches!(fields_type.as_ref(), Type::Record(_, _)) => {
+                use crate::components::r#type::tint::Tint;
+                let fields = match fields_type.as_ref() {
+                    Type::Record(fields, _) => fields,
+                    _ => unreachable!(),
+                };
+                let mut sorted_fields: Vec<&ArgumentType> = fields.iter().collect();
+                sorted_fields.sort_by_key(|f| f.get_argument_str());
+                let params = sorted_fields
+                    .iter()
+                    .map(|f| r_name_symbol(&f.get_argument_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let explicit_lines = sorted_fields
+                    .iter()
+                    .map(|f| {
+                        let n = r_name_string(&f.get_argument_str());
+                        let sym = r_name_symbol(&f.get_argument_str());
+                        format!("  if (!missing({sym})) explicit[[\"{n}\"]] <- {sym}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // Constructor: collect the explicitly-supplied columns,
+                // merge them over `.spread`, assemble into a
+                // `data.frame`, then delegate to the annotator.
+                let constructor = format!(
+                    "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  as.{name}(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))\n}}"
+                );
+                // Annotator: adds the class (idempotently), runs the
+                // internal validator, then the user validator.
+                let annotator = format!(
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\", \"data.frame\", \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                );
+                let fields_quoted = sorted_fields
+                    .iter()
+                    .map(|f| format!("\"{}\"", r_name_string(&f.get_argument_str())))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Per-column type invariants.
+                let field_checks_block = validators::field_checks(cont, &name, &sorted_fields, true);
+                // Row-count check: only emitted when the size index is
+                // a concrete literal (`df[3]{...}`); a generic (`#N`)
+                // or unconstrained (`df{...}`) size imposes no check.
+                let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
+                    format!(
+                        "  if (nrow(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected {n} rows, got \", nrow(x)))\n"
+                    )
+                } else {
+                    String::new()
+                };
+                let validator = format!(
+                    "validate_{name} <- function(x) {{\n  if (!is.data.frame(x)) stop(\"Validation failed for type {name}: expected a data.frame\")\n  required_fields <- c({fields_quoted})\n  missing_fields <- setdiff(required_fields, names(x))\n  if (length(missing_fields) > 0) {{\n    stop(paste0(\"Validation failed for type {name}: missing columns: \", paste(missing_fields, collapse = \", \")))\n  }}\n{field_checks_block}{size_check}  x\n}}"
+                );
+                (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
+            }
+            // Vector alias (`type V <- Vec[#N, T]` / `Vec[3, T]` /
+            // `Vec[T]`): no class is added (R already distinguishes
+            // atomic vector kinds via `is.*`/implicit class), so the
+            // pipeline is the same shape as a primitive alias —
+            // constructor delegates straight to the validator — plus
+            // an optional length check when the size index is a
+            // concrete literal.
+            Type::Vec(VecType::Vector, _, elem_type, _) => {
+                use crate::components::r#type::tint::Tint;
+                let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
+                let elem_check = record_field_class(elem_type.as_ref(), cont).map(|cls| {
+                    format!(
+                        "  if (!inherits(x, \"{cls}\")) stop(\"Validation failed for type {name}: expected vector of {cls}\")\n"
+                    )
+                }).unwrap_or_default();
+                let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
+                    format!(
+                        "  if (length(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected length {n}, got \", length(x)))\n"
+                    )
+                } else {
+                    String::new()
+                };
+                let validator = format!("validate_{name} <- function(x) {{\n{elem_check}{size_check}  x\n}}");
+                (format!("{constructor}\n{validator}"), cont.clone())
+            }
+            // Array alias (`type A <- [#N, T]` / `[3, T]` / bare
+            // brackets, and the explicit `Array[#N, T]` spelling —
+            // both `VecType::S3` and `VecType::Array` produce the
+            // same runtime shape): the literal/constructor-call
+            // transpilation already wraps elements in `typed_vec`
+            // (see `Lang::Array`/`Lang::ArrayConstructorCall`), so
+            // this alias just needs to register the alias name as a
+            // `typed_vec` subclass — same annotator/validator shape
+            // as a record alias — so generic functions written
+            // against `typed_vec` dispatch on it.
+            // Atomic-representation array alias (step ③,
+            // unification_arrays.md): the runtime value is a bare R
+            // atomic vector, so the pipeline must neither coerce to
+            // `typed_vec` nor validate against it. The annotator
+            // still appends the alias class (S3 dispatch for
+            // alias-typed parameters relies on it); `c()`/subsetting
+            // strip it, but TypR re-annotates from the static type.
+            Type::Vec(VecType::S3, _, elem_type, _) | Type::Vec(VecType::Array, _, elem_type, _)
+                if cont.atomic_array_elem(typ).is_some() =>
+            {
+                use crate::components::r#type::tint::Tint;
+                let constructor = format!("{name} <- function(x) {{\n  as.{name}(x)\n}}");
+                let supertype_class_str = array_supertype_class_str(&name, typ, cont);
+                let annotator = format!(
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                );
+                let elem_check = match cont.atomic_array_elem(typ) {
+                    Some(Type::Integer(_, _)) => format!(
+                        "  if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x))))) stop(\"Validation failed for type {name}: expected an integer vector\")\n"
+                    ),
+                    Some(Type::Char(_, _)) => format!(
+                        "  if (!is.character(x)) stop(\"Validation failed for type {name}: expected a character vector\")\n"
+                    ),
+                    Some(Type::Boolean(_, _)) => format!(
+                        "  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected a logical vector\")\n"
+                    ),
+                    _ => format!(
+                        "  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected a numeric vector\")\n"
+                    ),
+                };
+                let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
+                    format!(
+                        "  if (length(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected length {n}, got \", length(x)))\n"
+                    )
+                } else {
+                    String::new()
+                };
+                let validator = format!("validate_{name} <- function(x) {{\n{elem_check}{size_check}  x\n}}");
+                (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
+            }
+            Type::Vec(VecType::S3, _, elem_type, _) | Type::Vec(VecType::Array, _, elem_type, _) => {
+                use crate::components::r#type::tint::Tint;
+                let constructor = format!(
+                    "{name} <- function(x) {{\n  if (!inherits(x, \"typed_vec\")) x <- typed_vec(x)\n  as.{name}(x)\n}}"
+                );
+                let supertype_class_str = array_supertype_class_str(&name, typ, cont);
+                let annotator = format!(
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                );
+                let elem_check = record_field_class(elem_type.as_ref(), cont).map(|cls| {
+                    format!(
+                        "  if (!all(vapply(x$data, inherits, logical(1), \"{cls}\"))) stop(\"Validation failed for type {name}: expected elements of class {cls}\")\n"
+                    )
+                }).unwrap_or_default();
+                let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
+                    format!(
+                        "  if (length(x) != {n}) stop(paste0(\"Validation failed for type {name}: expected length {n}, got \", length(x)))\n"
+                    )
+                } else {
+                    String::new()
+                };
+                let validator = format!(
+                    "validate_{name} <- function(x) {{\n  if (!inherits(x, \"typed_vec\")) stop(\"Validation failed for type {name}: expected typed_vec\")\n{elem_check}{size_check}  x\n}}"
+                );
+                (format!("{constructor}\n{annotator}\n{validator}"), cont.clone())
+            }
+            Type::Operator(_, _, _, _) => {
+                // Union alias: generate the full constructor/annotator/
+                // validator pipeline for each variant (see
+                // validation_variant_d_union.md).
+                let union_name = &name;
+                let members = flatten_operator_union(typ);
+                // Sort for deterministic output
+                let mut members_vec: Vec<Type> = members.into_iter().collect();
+                members_vec.sort_by_key(|t| t.pretty2());
+                let constructors: Vec<String> = members_vec
+                    .iter()
+                    .filter_map(|member| match member {
+                        Type::Tag(variant_name, inner, _) => Some(tag_variant_pipeline(
+                            variant_name,
+                            union_name,
+                            inner.as_ref(),
+                        )),
+                        Type::Alias(alias_name, _, _, _) => {
+                            // Look up the record fields for this alias
+                            let record_fields = cont
+                                .aliases()
+                                .find(|(var, _)| var.get_name() == *alias_name)
+                                .and_then(|(_, t)| {
+                                    if let Type::Record(fields, _) = t {
+                                        Some(fields.clone())
+                                    } else {
+                                        None
+                                    }
+                                });
+                            if let Some(fields) = record_fields {
+                                let mut sorted: Vec<&ArgumentType> =
+                                    fields.iter().collect();
+                                sorted.sort_by_key(|f| f.get_argument_str());
+                                let params = sorted
+                                    .iter()
+                                    .map(|f| f.get_argument_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let field_args = sorted
+                                    .iter()
+                                    .map(|f| {
+                                        let n = f.get_argument_str();
+                                        format!("{n} = {n}")
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                Some(format!(
+                                    "{alias_name} <- function({params}) {{\n  structure(list({field_args}), class = c(\"{alias_name}\", \"{union_name}\", \"list\"))\n}}"
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (constructors.join("\n"), cont.clone())
+            }
+            Type::Integer(tint, _) => {
+                use crate::components::r#type::tint::Tint;
+                let validator = match tint {
+                    Tint::Val(i) => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.integer(x)) stop(\"Validation failed for type {name}: expected int\")\n  if (x != {i}L) stop(\"Validation failed for type {name}: expected literal {i}\")\n  x\n}}"
+                    ),
+                    Tint::Unknown => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.integer(x)) stop(\"Validation failed for type {name}: expected int\")\n  x\n}}"
+                    ),
+                };
+                let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
+                (format!("{constructor}\n{validator}"), cont.clone())
+            }
+            Type::Char(tchar, _) => {
+                use crate::components::r#type::tchar::Tchar;
+                let validator = match tchar {
+                    Tchar::Val(s) => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.character(x)) stop(\"Validation failed for type {name}: expected char\")\n  if (x != '{s}') stop(\"Validation failed for type {name}: expected literal '{s}'\")\n  x\n}}"
+                    ),
+                    Tchar::Unknown => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.character(x)) stop(\"Validation failed for type {name}: expected char\")\n  x\n}}"
+                    ),
+                };
+                let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
+                (format!("{constructor}\n{validator}"), cont.clone())
+            }
+            Type::Boolean(tbool, _) => {
+                use crate::components::r#type::tbool::Tbool;
+                let validator = match tbool {
+                    Tbool::Val(b) => {
+                        let r_val = if *b { "TRUE" } else { "FALSE" };
+                        format!(
+                            "validate_{name} <- function(x) {{\n  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected bool\")\n  if (x != {r_val}) stop(\"Validation failed for type {name}: expected literal {r_val}\")\n  x\n}}"
+                        )
+                    }
+                    Tbool::Unknown => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected bool\")\n  x\n}}"
+                    ),
+                };
+                let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
+                (format!("{constructor}\n{validator}"), cont.clone())
+            }
+            Type::Number(tnum, _) => {
+                use crate::components::r#type::tnumber::Tnum;
+                let validator = match tnum {
+                    Tnum::Val(v) => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected num\")\n  if (x != {v}) stop(\"Validation failed for type {name}: expected literal {v}\")\n  x\n}}"
+                    ),
+                    Tnum::Unknown => format!(
+                        "validate_{name} <- function(x) {{\n  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected num\")\n  x\n}}"
+                    ),
+                };
+                let constructor = format!("{name} <- function(x) {{\n  validate_{name}(x)\n}}");
+                (format!("{constructor}\n{validator}"), cont.clone())
+            }
+            Type::Tag(tag_name, inner_type, _) => {
+                let body_validation = tag_body_validation(&name, inner_type.as_ref());
+                let validator = format!(
+                    "validate_{name} <- function(x) {{\n  if (x[[1]] != '{tag_name}') stop(\"Validation failed for type {name}: expected tag '{tag_name}'\")\n{body_validation}\n  x\n}}"
+                );
+                (validator, cont.clone())
+            }
+            // Alias-to-alias (`type Object <- Circle;`): transparent, so reuse
+            // the target's own constructor/validator pipeline under this name
+            // instead of generating nothing — otherwise the module export step
+            // below (`module$Object <- Object`) would reference a binding that
+            // was never created.
+            Type::Alias(target_name, ..) => (format!("{name} <- {target_name}"), cont.clone()),
+            _ => ("".to_string(), cont.clone()),
+        };
+        // RFC-TR-032 parity with `Lang::Let`: `@export` prepends
+        // `#' @export` so the generated constructor becomes real R
+        // package API (picked up by roxygen2/NAMESPACE), instead of
+        // just being visible to other TypR modules like plain `@pub`.
+        let alias_code = if *is_export && !alias_code.is_empty() {
+            format!("#' @export\n{}", alias_code)
+        } else {
+            alias_code
+        };
+        (alias_code, alias_cont)
+    }
+
+    #[inline(never)]
+    fn to_r_union_constructor(&self, cont: &Context) -> (String, Context) {
+        let Lang::UnionConstructor {
+            variant_name, fields, ..
+        } = self
+        else {
+            unreachable!("to_r_union_constructor: called on a non-matching expression")
+        };
+        if fields.is_empty() {
+            (format!("{}()", variant_name), cont.clone())
+        } else {
+            let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(fields, ", ").into();
+            (format!("{}({})", variant_name, body), current_cont)
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_vector(&self, cont: &Context) -> (String, Context) {
+        let Lang::Vector { value: vals, .. } = self else {
+            unreachable!("to_r_vector: called on a non-matching expression")
+        };
+        let res = "c(".to_string()
+            + &vals
+                .iter()
+                .map(|x: &Lang| x.to_r(cont).0)
+                .collect::<Vec<_>>()
+                .join(", ")
+            + ")";
+        (res, cont.to_owned())
+    }
+
+    #[inline(never)]
+    fn to_r_sequence(&self, cont: &Context) -> (String, Context) {
+        let Lang::Sequence { body: vals, .. } = self else {
+            unreachable!("to_r_sequence: called on a non-matching expression")
+        };
+        let res = if !vals.is_empty() {
+            "c(".to_string()
+                + &vals
+                    .iter()
+                    .map(|x: &Lang| "list(".to_string() + &x.to_r(cont).0 + ")")
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                + ")"
+        } else {
+            "c(list())".to_string()
+        };
+        (res, cont.to_owned())
+    }
+
+    #[inline(never)]
+    fn to_r_test_block(&self, cont: &Context) -> (String, Context) {
+        let Lang::TestBlock {
+            value: body,
+            help_data: h,
+        } = self
+        else {
+            unreachable!("to_r_test_block: called on a non-matching expression")
+        };
+        let file_name = test_file_name_from_source(&h.get_file_name());
+
+        let file_path = format!("tests/testthat/{}", file_name);
+        let body_str = body.to_r(cont).0;
+        // RFC-TR-031: bring `@testable` private members of the enclosing
+        // module into scope (e.g. `sq <- Math$.test_sq`) so the test body
+        // can call them by their bare names.
+        let content = if cont.test_preamble.is_empty() {
+            body_str
+        } else {
+            format!("{}\n{}", cont.test_preamble.join("\n"), body_str)
+        };
+
+        let _ = write_output_file(&file_path, &content);
+        ("".to_string(), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_js_block(&self, cont: &Context) -> (String, Context) {
+        let Lang::JSBlock(exp, _id, _h) = self else {
+            unreachable!("to_r_js_block: called on a non-matching expression")
+        };
+        let js_cont = Context::default(); //TODO get js context from memory
+        let res = exp.to_js(&js_cont).0;
+        (format!("'{}{}'", JS_HEADER, res), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_while_loop(&self, cont: &Context) -> (String, Context) {
+        let Lang::WhileLoop { condition, body, .. } = self else {
+            unreachable!("to_r_while_loop: called on a non-matching expression")
+        };
+        (
+            format!("while ({}) {{\n{}\n}}", condition.to_r(cont).0, body.to_r(cont).0),
+            cont.clone(),
+        )
+    }
+
+    #[inline(never)]
+    fn to_r_module(&self, cont: &Context) -> (String, Context) {
+        let Lang::Module {
+            name,
+            body,
+            module_position: position,
+            config,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_module: called on a non-matching expression")
+        };
+        let name_str = if (name == "main") && (config.environment == Environment::Project) {
+            "a_main"
+        } else {
+            name
+        };
+
+        // A module that writes its own roxygen2 file (External in Project)
+        // gets a dedicated frame so the `@include` deps generated inside its
+        // body land in *its* header rather than the enclosing file's.
+        let writes_own_file =
+            matches!(position, ModulePosition::External) && config.environment == Environment::Project;
+        if writes_own_file {
+            push_include_frame();
+            push_import_from_frame();
+        }
+
+        // Use the inner context cached during type-checking when available.
+        // Fallback: re-run typing() on the module body (only happens if the
+        // cached context is missing, e.g. in isolated transpile-only calls).
+        let mut inner_cont = if let Some(cached) = cont.get_module_inner_context(name) {
+            // The cached snapshot was taken while typing *this* module's
+            // body, mid-compilation — it can't see whole-program registries
+            // (record_aliases, the subtype graph) as they stood after later
+            // sibling modules were typed (e.g. `Position` declared in a
+            // module processed after this one). `cont`, the ambient context
+            // at transpile time, has the final, fully-merged picture, so
+            // overlay those registries onto the cheap cached snapshot rather
+            // than trusting its stale copies.
+            let mut cached = cached.clone();
+            cached.record_aliases = cont.record_aliases.clone();
+            cached.subtypes = cont.subtypes.clone();
+            // Same staleness problem for auto-generated structural
+            // aliases (`ArrayN`/`RecordN`/…) hoisted into the outer
+            // scope from *other* modules after this one was typed —
+            // pull those in too so this module's own class chains
+            // (`class(x) <- c(..., "Record1", ...)`) still see them.
+            cached.typing_context = cached.typing_context.clone().hoist_aliases(&cont.typing_context);
+            cached
+        } else {
+            let module_expr = if body.len() > 1 {
+                Lang::Lines {
+                    value: body.to_vec(),
+                    help_data: HelpData::default(),
+                }
+            } else {
+                body.first().cloned().unwrap_or(Lang::Empty(HelpData::default()))
+            };
+            typing(&cont.clone().set_in_module_body(), &module_expr).context
+        };
+
+        // RFC-TR-031: in a test build, give any `Test { ... }` block in this
+        // module access to its `@testable` private members by binding their
+        // bare names to the exposed `M$.test_<name>` aliases at the top of the
+        // generated test file (see `Lang::TestBlock` below).
+        if cont.get_test_mode() {
+            let preamble: Vec<String> = body
+                .iter()
+                .filter_map(|lang| match lang {
+                    Lang::Let {
+                        variable: var,
+                        is_testable: true,
+                        ..
+                    } => Var::from_language(*var.clone()).map(|v| {
+                        let raw = module_member_name(&v);
+                        format!("{} <- {}$`.test_{}`", raw, name_str, raw.trim_matches('`'))
+                    }),
+                    _ => None,
+                })
+                .collect();
+            inner_cont = inner_cont.set_test_preamble(preamble);
+        }
+
+        // C1: partition body into file-level imports (mod foo; / External sub-modules)
+        // and runtime content. Imports are processed first so their side-effects
+        // (file writes, register_include) happen before the new.env binding, and
+        // their output is emitted outside the local({}) block.
+        let (import_langs, runtime_langs): (Vec<_>, Vec<_>) = body.iter().partition(|lang| {
+            matches!(
+                lang,
+                Lang::ModuleImport { .. }
+                    | Lang::ImportFrom { .. }
+                    | Lang::Module {
+                        module_position: ModulePosition::External,
+                        ..
+                    }
+            )
+        });
+
+        let imports_parts: Vec<String> = import_langs
+            .iter()
+            .map(|lang| lang.to_r(&inner_cont).0)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let imports_preamble = if imports_parts.is_empty() {
+            String::new()
+        } else {
+            imports_parts.join("\n") + "\n"
+        };
+
+        let body_content = runtime_langs
+            .iter()
+            .map(|lang| lang.to_r(&inner_cont).0)
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Build exports (inside local) and generics (outside local) for @pub/@export members
+        let mut exports: Vec<String> = Vec::new();
+        let mut generics: Vec<String> = Vec::new();
+        let mut generic_exports: Vec<String> = Vec::new();
+        // RFC-TR-032: @export members also get a top-level #' @export re-export
+        let mut package_exports: Vec<String> = Vec::new();
+
+        for lang in body.iter() {
+            if let Lang::Let {
+                variable: var,
+                is_public: true,
+                is_export,
+                ..
+            } = lang
+            {
+                if let Some(v) = Var::from_language(*var.clone()) {
+                    let raw_name = module_member_name(&v);
+                    // Use `inner_cont`, not `cont`: `body_content` above rendered
+                    // this same `Let` via `inner_cont` (the re-typed module-body
+                    // context), so `display_type`'s alias lookup must use the same
+                    // context here or it can resolve the same structural type to a
+                    // *different* auto-named alias (e.g. the function gets defined
+                    // as `animate_move.Record4` but exported/registered as
+                    // `animate_move.Record1` — a dangling reference at R runtime).
+                    let typed_name = module_member_binding(&v, &inner_cont);
+
+                    // Export the (possibly type-suffixed) member into the module env
+                    exports.push(format!("{}${} <- {}", name_str, typed_name, typed_name));
+
+                    // RFC-TR-032: @export also surfaces as a package-level function
+                    if *is_export {
+                        package_exports.push(format!("#' @export\n{} <- {}${}", raw_name, name_str, typed_name));
+                    }
+
+                    // For typed functions: register as S3 method and create generic
+                    let var_type = v.get_type();
+                    if !var_type.is_empty() && typed_name != raw_name {
+                        let class_name = inner_cont.get_class_unquoted(&var_type);
+                        exports.push(format!(
+                            "registerS3method(\"{}\", \"{}\", {})",
+                            raw_name.trim_matches('`'),
+                            class_name,
+                            typed_name
+                        ));
+
+                        let generic_def = format!(
+                            "{} <- function(x, ...) UseMethod(\"{}\")",
+                            raw_name,
+                            raw_name.trim_matches('`')
+                        );
+                        if !generics.contains(&generic_def) {
+                            generics.push(generic_def);
+                            generic_exports.push(format!("{}${} <- {}", name_str, raw_name, raw_name));
+                        }
+
+                        // The method implementation itself (e.g. `do.Object`) is only
+                        // bound inside `local({...})`, so it never becomes a top-level
+                        // binding that load_module.R's dependency-copy step can see.
+                        // `registerS3method` alone doesn't help here either: it relies
+                        // on a real package namespace, which a `sys.source`'d module env
+                        // is not. Re-expose it at top level (outside local) from the
+                        // module env so UseMethod can find `typed_name` via normal
+                        // lexical scoping from any file that imports this module.
+                        generic_exports.push(format!("{} <- {}${}", typed_name, name_str, typed_name));
+
+                        // Same gap as above, but for the `.default` fallback (soundness_plan.md
+                        // D.2): the `Lang::Let` arm above emits `raw_name.default <-
+                        // typed_name` right next to `typed_name` itself whenever the dispatch
+                        // param is a pure interface or a `Foreign<T>`-family alias (see the
+                        // matching condition there) — that binding is just as local-only as
+                        // `typed_name`, so it needs the identical export + re-expose treatment
+                        // or it's unreachable from outside the module (a real foreign value's
+                        // runtime class never matches `typed_name`'s suffix, so calls from
+                        // outside this module can only ever reach it via `.default`).
+                        let is_foreign_dispatch = matches!(&var_type, Type::Alias(alias_name, _, _, _) if inner_cont.resolves_to_foreign_alias(alias_name));
+                        if class_name != "default"
+                            && (is_foreign_dispatch
+                                || (facets::interface_facet(&inner_cont, &var_type).is_some()
+                                    && facets::record_facet(&inner_cont, &var_type).is_none()))
+                        {
+                            exports.push(format!("{}${}.default <- {}.default", name_str, raw_name, raw_name));
+                            generic_exports.push(format!("{}.default <- {}${}.default", raw_name, name_str, raw_name));
+                        }
+                    }
+                }
+            }
+            // A *private* typed function is also emitted as an S3 method
+            // (`snapshot.StoryBoard`), and its call sites transpile to the
+            // bare generic (`snapshot(...)`) — so a generic stub must
+            // exist for them too. It stays inside `local({...})`: the
+            // sibling methods' closures resolve it lexically, and nothing
+            // leaks into the module env or the top level.
+            if let Lang::Let {
+                variable: var,
+                is_public: false,
+                ..
+            } = lang
+            {
+                if let Some(v) = Var::from_language(*var.clone()) {
+                    let raw_name = module_member_name(&v);
+                    let typed_name = module_member_binding(&v, &inner_cont);
+                    let var_type = v.get_type();
+                    if !var_type.is_empty() && typed_name != raw_name {
+                        let class_name = inner_cont.get_class_unquoted(&var_type);
+                        let generic_def = format!(
+                            "{} <- function(x, ...) UseMethod(\"{}\")",
+                            raw_name,
+                            raw_name.trim_matches('`')
+                        );
+                        if !generics.contains(&generic_def) && !exports.contains(&generic_def) {
+                            exports.push(generic_def);
+                        }
+                        exports.push(format!(
+                            "registerS3method(\"{}\", \"{}\", {})",
+                            raw_name.trim_matches('`'),
+                            class_name,
+                            typed_name
+                        ));
+                    }
+                }
+            }
+            // RFC-TR-032: in a test build, expose `@testable` (and implied-testable
+            // `@pub`/`@export`) members as `M$.test_<name>` while keeping them
+            // private in the module's regular API.
+            if cont.get_test_mode() {
+                if let Lang::Let {
+                    variable: var,
+                    is_testable: true,
+                    ..
+                } = lang
+                {
+                    if let Some(v) = Var::from_language(*var.clone()) {
+                        let raw_name = module_member_name(&v);
+                        // Reference the actual (possibly type-suffixed)
+                        // binding emitted in the module body. Must use
+                        // `inner_cont` for the same reason as above.
+                        let typed_name = module_member_binding(&v, &inner_cont);
+                        exports.push(format!(
+                            "{}$`.test_{}` <- {}",
+                            name_str,
+                            raw_name.trim_matches('`'),
+                            typed_name
+                        ));
+                    }
+                }
+            }
+            // Export @pub opaque type constructors into the module environment.
+            // Interfaces are compile-time-only structural validators (see CLAUDE.md
+            // "Interface Constructors") and generate no R binding at all, so exporting
+            // them here would reference an undefined variable (e.g. `object$Animable <-
+            // Animable` with `Animable` never assigned).
+            if let Lang::Alias {
+                identifier: var,
+                is_public: true,
+                is_export,
+                target_type,
+                ..
+            } = lang
+            {
+                if !target_type.is_interface() {
+                    if let Some(v) = Var::from_language(*var.clone()) {
+                        let alias_name = v.get_name();
+                        exports.push(format!("{}${} <- {}", name_str, alias_name, alias_name));
+
+                        // RFC-TR-032 parity: @export type aliases also get a
+                        // top-level package-level re-export, same as @export
+                        // functions above.
+                        if *is_export {
+                            package_exports.push(format!("#' @export\n{} <- {}${}", alias_name, name_str, alias_name));
+                        }
+                    }
+                }
+            }
+        }
+
+        let exports_str = if exports.is_empty() {
+            String::new()
+        } else {
+            "\n".to_string() + &exports.join("\n")
+        };
+
+        let generics_defs_str = if generics.is_empty() {
+            String::new()
+        } else {
+            generics.join("\n") + "\n"
+        };
+
+        let generic_exports_str = if generic_exports.is_empty() {
+            String::new()
+        } else {
+            "\n".to_string() + &generic_exports.join("\n")
+        };
+
+        let package_exports_str = if package_exports.is_empty() {
+            String::new()
+        } else {
+            "\n".to_string() + &package_exports.join("\n")
+        };
+
+        let content = format!(
+            "{}{}{} <- new.env(parent = emptyenv())\nlocal({{\n{}{}\n}}){}{}",
+            generics_defs_str,
+            imports_preamble,
+            name_str,
+            body_content,
+            exports_str,
+            generic_exports_str,
+            package_exports_str
+        );
+
+        match (position, config.environment) {
+            (ModulePosition::Internal, _) => (content, cont.clone()),
+            // In WASM mode, inline all external modules instead of writing files
+            (ModulePosition::External, Environment::Wasm) => {
+                let file_path = format!("{}.R", name_str);
+                let _ = write_output_file(&file_path, &content);
+                (content, cont.clone())
+            }
+            (ModulePosition::External, Environment::StandAlone) | (ModulePosition::External, Environment::Repl) => {
+                let file_path = format!("{}.R", name_str);
+                let _ = write_output_file(&file_path, &content);
+                (format!("source('{}')", file_path), cont.clone())
+            }
+            (ModulePosition::External, Environment::Project) => {
+                let file_path = format!("R/{}.R", name_str);
+                // Drain the deps collected within this module's body and emit
+                // them as top-level `@include` tags in this file's header.
+                let nested = pop_include_frame();
+                let nested_includes = nested
+                    .iter()
+                    .map(|f| format!("#' @include {}\n", f))
+                    .collect::<String>();
+                let nested_imports = pop_import_from_frame()
+                    .iter()
+                    .map(|e| format!("#' @importFrom {}\n", e))
+                    .collect::<String>();
+                let project_preamble = "#' @include std.R\n#' @include generic_functions.R\n#' @include types.R\n";
+                let _ = write_output_file(
+                    &file_path,
+                    &format!("{}{}{}{}", project_preamble, nested_includes, nested_imports, content),
+                );
+                // The enclosing file depends on this one: hoist the tag to its
+                // header instead of emitting it inline inside a `local({...})`.
+                register_include(&format!("{}.R", name_str));
+                (String::new(), cont.clone())
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_use_module(&self, cont: &Context) -> (String, Context) {
+        let Lang::UseModule {
+            module_path, selector, ..
+        } = self
+        else {
+            unreachable!("to_r_use_module: called on a non-matching expression")
+        };
+        use crate::components::language::use_lang::UseSelector;
+
+        // Build the R accessor prefix: A::B::C → A$B$C
+        let r_path = module_path.join("$");
+
+        // Resolve the module type from context to enumerate public members for wildcards
+        let mod_type_opt = (|| {
+            let root = cont.get_type_from_variable(&Var::from_name(&module_path[0])).ok()?;
+            let mut current = root;
+            for seg in module_path.iter().skip(1) {
+                current = current.to_module_type().ok()?.get_type_from_name(seg).ok()?;
+            }
+            current.to_module_type().ok()
+        })();
+
+        let bindings: Vec<String> = match selector {
+            UseSelector::Wildcard => mod_type_opt
+                .map(|mt| {
+                    mt.get_public_members()
+                        .iter()
+                        .map(|m| {
+                            let name = m.get_argument_str();
+                            format!("{} <- {}${}", name, r_path, name)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            UseSelector::Items(items) => items
+                .iter()
+                .map(|item| {
+                    let local_name = item.alias.as_deref().unwrap_or(&item.name);
+                    format!("{} <- {}${}", local_name, r_path, item.name)
+                })
+                .collect(),
+        };
+
+        (bindings.join("\n"), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_import_from(&self, cont: &Context) -> (String, Context) {
+        let Lang::ImportFrom { package, functions, .. } = self else {
+            unreachable!("to_r_import_from: called on a non-matching expression")
+        };
+        let entry = format!("{} {}", package, functions.join(" "));
+        register_import_from(&entry);
+        ("".to_string(), cont.clone())
+    }
+
+    #[inline(never)]
+    fn to_r_self_constructor(&self, cont: &Context) -> (String, Context) {
+        let Lang::ConstructorCall { fields, spreads, .. } = self else {
+            unreachable!("to_r_self_constructor: called on a non-matching expression")
+        };
+        let base_typ = spreads
+            .first()
+            .map(|e| typing(cont, e).value)
+            .unwrap_or_else(|| Type::Any(HelpData::default()));
+        let resolved_name = match &base_typ {
+            Type::Alias(alias_name, ..) => cont
+                .aliases()
+                .find(|(var, _)| var.get_name() == *alias_name)
+                .map(|(_, t)| matches!(t, Type::Record(_, _)))
+                .unwrap_or(false)
+                .then(|| alias_name.clone()),
+            _ => None,
+        };
+        match (resolved_name, spreads.first()) {
+            (Some(name), Some(spread_expr)) => {
+                // Same codegen as the plain runtime-spread
+                // ConstructorCall path below, with the resolved
+                // alias name substituted for "Self".
+                let (spread_r, current_cont) = spread_expr.to_r(cont);
+                let (body, current_cont) = if fields.is_empty() {
+                    (format!(".spread = {}", spread_r), current_cont)
+                } else {
+                    let (overrides, next_cont) = Translatable::from(current_cont).join_arg_val(fields, ", ").into();
+                    (format!("{}, .spread = {}", overrides, spread_r), next_cont)
+                };
+                (format!("{}({})", name, body), current_cont)
+            }
+            (None, Some(spread_expr)) => {
+                // No nominal constructor to call: fall back to the
+                // generic spread()-merge used for plain `{ f=e, ...x }`
+                // record literals.
+                let (base, current_cont) = spread_expr.to_r(cont);
+                if fields.is_empty() {
+                    (base, current_cont)
+                } else {
+                    let (overrides, current_cont) = Translatable::from(current_cont).join_arg_val(fields, ", ").into();
+                    (format!("spread({}, list({}))", base, overrides), current_cont)
+                }
+            }
+            // No spread: ill-typed (type-checking already reports
+            // SelfOutsideContext); nothing sensible to emit.
+            (_, None) => ("NULL".to_string(), cont.clone()),
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_spread_constructor(&self, cont: &Context) -> (String, Context) {
+        let Lang::ConstructorCall {
+            module_path,
+            type_name,
+            fields,
+            spreads,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_spread_constructor: called on a non-matching expression")
+        };
+        // Single runtime `...source` spread (spread_operator3.md): pass the
+        // explicit fields plus the spread source straight to the generated
+        // constructor's `.spread` parameter — it merges them at runtime via
+        // `typr_spread_record` (explicit fields win, extra fields on the
+        // source are preserved, unlike the old do.call/spread/select).
+        let spread_expr = spreads.first().expect("checked non-empty above");
+        let (spread_r, current_cont) = spread_expr.to_r(cont);
+        let qualified = if module_path.is_empty() {
+            type_name.clone()
+        } else {
+            format!("{}${}", module_path.join("$"), type_name)
+        };
+        let (body, current_cont) = if fields.is_empty() {
+            (format!(".spread = {}", spread_r), current_cont)
+        } else {
+            let (overrides, next_cont) = Translatable::from(current_cont).join_arg_val(fields, ", ").into();
+            (format!("{}, .spread = {}", overrides, spread_r), next_cont)
+        };
+        (format!("{}({})", qualified, body), current_cont)
+    }
+
+    #[inline(never)]
+    fn to_r_constructor_call(&self, cont: &Context) -> (String, Context) {
+        let Lang::ConstructorCall {
+            module_path,
+            type_name,
+            fields,
+            spread,
+            help_data: h,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_constructor_call: called on a non-matching expression")
+        };
+        // With a spread present, statically expand every record field absent
+        // from `fields` into a `source$field` access (RFC-TR-033 §5: static
+        // expansion, no runtime merge so the record's R class is preserved).
+        let all_fields: Vec<ArgumentValue> = match spread {
+            Some((spread_path, spread_var, _)) => {
+                let resolved_alias = if module_path.is_empty() {
+                    cont.get_type_from_aliases(&Var::from_name(type_name))
+                } else {
+                    resolve_module_member_type(cont, module_path, type_name)
+                };
+                let record_fields = resolved_alias.and_then(|t| match t.reduce(cont) {
+                    Type::Record(fields, _) => Some(fields),
+                    _ => None,
+                });
+                let receiver = {
+                    let qualifier = spread_path.split_first().map(|(first, rest)| {
+                        rest.iter()
+                            .fold(Var::from_name(first).to_language(), |acc, seg| Lang::Operator {
+                                operator: Op::Dollar(h.clone()),
+                                rhs: Box::new(acc),
+                                lhs: Box::new(Var::from_name(seg).to_language()),
+                                help_data: h.clone(),
+                            })
+                    });
+                    match qualifier {
+                        Some(qualifier) => Lang::Operator {
+                            operator: Op::Dollar(h.clone()),
+                            rhs: Box::new(qualifier),
+                            lhs: Box::new(Var::from_name(spread_var).to_language()),
+                            help_data: h.clone(),
+                        },
+                        None => Var::from_name(spread_var).to_language(),
+                    }
+                };
+                let provided: std::collections::HashSet<String> = fields.iter().map(|f| f.get_argument()).collect();
+                let synthetic = record_fields
+                    .into_iter()
+                    .flatten()
+                    .filter(|rf| !provided.contains(&rf.get_argument_str()))
+                    .map(|rf| {
+                        let field_access = Lang::Operator {
+                            operator: Op::Dollar(h.clone()),
+                            rhs: Box::new(receiver.clone()),
+                            lhs: Box::new(Var::from_name(&rf.get_argument_str()).to_language()),
+                            help_data: h.clone(),
+                        };
+                        ArgumentValue(rf.get_argument_str(), field_access)
+                    });
+                fields.iter().cloned().chain(synthetic).collect()
+            }
+            None => fields.clone(),
+        };
+        let (body, current_cont) = Translatable::from(cont.clone()).join_arg_val(&all_fields, ", ").into();
+        let qualified = if module_path.is_empty() {
+            type_name.clone()
+        } else {
+            format!("{}${}", module_path.join("$"), type_name)
+        };
+        (format!("{}({})", qualified, body), current_cont)
+    }
+
+    #[inline(never)]
+    fn to_r_array_constructor_call(&self, cont: &Context) -> (String, Context) {
+        let Lang::ArrayConstructorCall {
+            type_name,
+            elements,
+            help_data: h,
+        } = self
+        else {
+            unreachable!("to_r_array_constructor_call: called on a non-matching expression")
+        };
+        let resolved_alias = cont
+            .get_type_from_aliases(&Var::from_name(type_name))
+            .map(|t| t.reduce(cont));
+        let is_atomic_repr = match &resolved_alias {
+            Some(Type::Vec(vt, _, _, _)) if vt.is_vector() => true,
+            // Step ③ (unification_arrays.md): primitive-element array
+            // aliases share the bare-atomic representation.
+            Some(t @ Type::Vec(_, _, _, _)) => cont.atomic_array_elem(t).is_some(),
+            _ => false,
+        };
+        if is_atomic_repr {
+            // Plain vector alias (`type V <- Vec[#N, T]`): the runtime
+            // value is a bare R vector (no `dim`/`typed_vec` wrapper, see
+            // the Vec constructor pipeline in `Lang::Alias`), so the
+            // elements are simply collected with `c(...)`.
+            let inner = elements.iter().map(|el| el.to_r(cont).0).collect::<Vec<_>>().join(", ");
+            (format!("{}(c({}))", type_name, inner), cont.clone())
+        } else {
+            let temp_array = Lang::Array {
+                value: elements.clone(),
+                help_data: h.clone(),
+            };
+            let typ = temp_array.typing(cont).value;
+            let dimension = ArrayType::try_from(typ)
+                .expect("array constructor call should have an array type")
+                .get_shape()
+                .map(|sha| format!("c({})", sha))
+                .unwrap_or_else(|| "c(0)".to_string());
+            let lin_array = temp_array
+                .linearize_array()
+                .iter()
+                .map(|lang| lang.to_r(cont).0)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let inner = if lin_array.is_empty() {
+                format!("typed_vec(dim = {})", dimension)
+            } else {
+                format!("typed_vec({}, dim = {})", lin_array, dimension)
+            };
+            (format!("{}({})", type_name, inner), cont.clone())
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_partial_app(&self, cont: &Context) -> (String, Context) {
+        let Lang::PartialApp { .. } = self else {
+            unreachable!("to_r_partial_app: called on a non-matching expression")
+        };
+        let typed = typing(cont, self).lang;
+        if matches!(typed, Lang::PartialApp { .. }) {
+            ("".to_string(), cont.clone())
+        } else {
+            typed.to_r(cont)
+        }
+    }
+
+    #[inline(never)]
+    fn to_r_validating_cast(&self, cont: &Context) -> (String, Context) {
+        let Lang::ValidatingCast {
+            expression,
+            type_name,
+            literal_type,
+            ..
+        } = self
+        else {
+            unreachable!("to_r_validating_cast: called on a non-matching expression")
+        };
+        // An array literal under a cast emits its raw typed_vec: the
+        // cast supplies the annotation, and the literal's own (based
+        // on its inferred type, e.g. `[0, Empty]` for `[]`) would be
+        // a redundant — usually unregistered → `as.Generic()` — cast.
+        // When the cast *target* is an atomic-representation array
+        // (step ③), the literal must take the atomic shape driven by
+        // the target's element type — an empty literal's own inferred
+        // type (`[0, Empty]`) would otherwise pick `typed_vec`.
+        let expr_r = if matches!(expression.as_ref(), Lang::Array { .. }) {
+            match literal_type.as_ref().and_then(|t| cont.atomic_array_elem(t)) {
+                Some(elem) => atomic_array_literal(expression, cont, &elem),
+                None => array_literal_raw(expression, cont),
+            }
+        } else {
+            expression.to_r(cont).0
+        };
+        match literal_type {
+            // Inline structural type (`as! [Any, int]` and friends):
+            // call the auto-generated `as.ArrayN`-style cast (see
+            // `Context::get_type_anotations`) registered for it at
+            // typing time, instead of a named `validate_<name>`.
+            Some(t) => (format!("{} |> {}", expr_r, cont.get_type_anotation(t)), cont.clone()),
+            None => (format!("validate_{}({})", type_name, expr_r), cont.clone()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_file_name_from_source;
     use crate::components::context::config::{Config, Environment};
     use crate::components::context::Context;
     use crate::components::error_message::help_data::HelpData;
     use crate::components::language::{Lang, ModulePosition};
     use crate::processes::transpiling::translatable::RTranslatable;
     use crate::utils::fluent_parser::FluentParser;
+
+    #[test]
+    fn test_block_output_uses_source_basename_for_test_file() {
+        assert_eq!(test_file_name_from_source("TypR/coords.ty"), "test-coords.R");
+        assert_eq!(
+            test_file_name_from_source("/home/user/project/TypR/coords.ty"),
+            "test-coords.R"
+        );
+    }
 
     #[test]
     fn test_escape_r_string() {

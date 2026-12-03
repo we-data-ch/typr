@@ -1,0 +1,6 @@
+[[rule]]
+file = "R/main.R"
+must_contain = "erase("
+[[rule]]
+file = "R/main.R"
+must_not_contain = "to_native(move.integer)"

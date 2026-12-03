@@ -405,9 +405,26 @@ impl SyntaxManifest {
             Rule::new(
                 "types.primitive",
                 "support.type.primitive.typr",
-                words(&["int", "num", "char", "bool", "logic", "Any", "Empty", "Self"]),
+                words(&[
+                    "int",
+                    "integer",
+                    "num",
+                    "numeric",
+                    "char",
+                    "character",
+                    "bool",
+                    "boolean",
+                    "logic",
+                    "logical",
+                    "Any",
+                    "Empty",
+                    "Self",
+                ]),
             )
-            .with_note("`logic` is the accepted alias of `bool` (`parsing/types.rs::boolean_type`)."),
+            .with_note(
+                "The R names `integer`, `numeric`, `character`, `logical` (plus `logic` and `boolean`) are \
+                 synonyms of the short forms (`parsing/types.rs`).",
+            ),
             Rule::new(
                 "types.builtin",
                 "support.type.builtin.typr",
@@ -430,7 +447,7 @@ impl SyntaxManifest {
             ),
             Rule::new("types.modifier", "storage.modifier.typr", words(&["exact"])).with_note(
                 "Prefix of a record or data-frame type (`exact list{a: int}`): a closed record \
-                 (`parsing/types.rs::exact_type`, rfcs/0000-record-bound-generics.md).",
+                 (`parsing/types.rs::exact_type`, rfcs/0035-record-bound-generics.md).",
             ),
             Rule::new(
                 "types.refinement",
@@ -685,9 +702,17 @@ mod tests {
     /// Pulls every `tag("…")` string literal out of a Rust source, handling
     /// the `\"` escapes in literals like `tag("r#\"")`.
     fn scan_tag_literals(source: &str) -> Vec<String> {
+        // `keyword("..")` is `tag` plus a word boundary (`parsing/types.rs`).
+        ["tag(\"", "keyword(\""]
+            .iter()
+            .flat_map(|needle| scan_calls(source, needle))
+            .collect()
+    }
+
+    fn scan_calls(source: &str, needle: &str) -> Vec<String> {
         let mut out = Vec::new();
         let bytes: Vec<char> = source.chars().collect();
-        let needle: Vec<char> = "tag(\"".chars().collect();
+        let needle: Vec<char> = needle.chars().collect();
         let mut i = 0;
         while i + needle.len() <= bytes.len() {
             if bytes[i..i + needle.len()] != needle[..] {

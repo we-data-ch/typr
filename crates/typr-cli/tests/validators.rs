@@ -1,0 +1,161 @@
+//! The generated `validate_<Type>` functions, run by a real R on values shaped
+//! like parsed JSON. Skipped when `Rscript` is not on the PATH.
+
+use std::fs;
+use std::process::Command;
+
+const TYPES: &str = r#"
+type Address <- list { city: char };
+type Sale <- list {
+  cat: "a" | "b",
+  qty: int & (> 0),
+  tags: [char] & length(> 0),
+  price: num | na,
+  address: Address,
+  others: [Address]
+};
+type Sales <- dataframe[#N]{ qty: int & (> 0), cat: "a" | "b", price: num | na, address: Address };
+"#;
+
+/// `(label, R expression, expected message fragment; empty when accepted)`
+const CHECKS: &[(&str, &str, &str)] = &[
+    ("valid", "as.Sale(sale())", ""),
+    ("whole num", "as.Sale(sale(price = 3L))", ""),
+    ("na price", "as.Sale(sale(price = NA))", ""),
+    ("typed_vec tags", "as.Sale(sale(tags = typed_vec('x', 'y')))", ""),
+    ("no other", "as.Sale(sale(others = list()))", ""),
+    (
+        "others as frame",
+        "as.Sale(sale(others = data.frame(city = c('a', 'b'))))",
+        "",
+    ),
+    (
+        "refinement",
+        "as.Sale(sale(qty = -2L))",
+        "field 'qty': Type refinement violation at validate_Sale: value -2",
+    ),
+    (
+        "na",
+        "as.Sale(sale(qty = NA_integer_))",
+        "field 'qty' must not contain NA",
+    ),
+    (
+        "class",
+        "as.Sale(sale(qty = 1.5))",
+        "field 'qty' must be of class integer",
+    ),
+    (
+        "enum",
+        "as.Sale(sale(cat = 'z'))",
+        "field 'cat' must be one of \"a\", \"b\", got \"z\"",
+    ),
+    (
+        "empty tags",
+        "as.Sale(sale(tags = list()))",
+        "field 'tags': Type refinement violation",
+    ),
+    (
+        "na tag",
+        "as.Sale(sale(tags = c('a', NA)))",
+        "field 'tags' must not contain NA",
+    ),
+    (
+        "price",
+        "as.Sale(sale(price = 'x'))",
+        "field 'price' must be of class numeric",
+    ),
+    (
+        "nested",
+        "as.Sale(sale(address = list(city = 1)))",
+        "field 'address$city' must be of class character",
+    ),
+    (
+        "nested missing",
+        "as.Sale(sale(address = 'x'))",
+        "field 'address' is missing fields: city",
+    ),
+    (
+        "element",
+        "as.Sale(sale(others = list(list(city = 'a'), list(city = 2))))",
+        "field 'others$city' must be of class character",
+    ),
+    ("frame", "as.Sales(sales(c(1L, 2L)))", ""),
+    (
+        "frame value",
+        "as.Sales(sales(c(1L, 0L)))",
+        "column 'qty': Type refinement violation at validate_Sales: value 0",
+    ),
+    (
+        "frame na",
+        "as.Sales(sales(c(1L, NA)))",
+        "column 'qty' must not contain NA",
+    ),
+];
+
+#[test]
+fn generated_validators_accept_and_reject() {
+    if Command::new("Rscript").arg("--version").output().is_err() {
+        eprintln!("Rscript not found: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("typr_validators_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("sales.ty"), TYPES).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_typr"))
+        .args(["build", "sales.ty"])
+        .current_dir(&dir)
+        .env("TYPR_SKIP_R_DEPS_CHECK", "1")
+        .output()
+        .expect("failed to run typr binary");
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stdout));
+
+    let mut script = fs::read_to_string(dir.join("sales.R")).unwrap();
+    script.push_str(
+        r#"
+source("std.R")
+validate <- function(x, ...) x
+sale <- function(...) {
+  x <- list(cat = "a", qty = 3L, tags = "t", price = 1.5,
+            address = list(city = "Lyon"), others = list(list(city = "x")))
+  changes <- list(...)
+  x[names(changes)] <- changes
+  x
+}
+sales <- function(qty) {
+  x <- data.frame(qty = qty, cat = "a", price = NA)
+  x$address <- data.frame(city = rep("x", length(qty)))
+  x
+}
+report <- function(label, expr) {
+  message <- tryCatch({ expr; "" }, error = conditionMessage)
+  cat(label, "=>", message, "\n")
+}
+"#,
+    );
+    for (label, expression, _) in CHECKS {
+        script.push_str(&format!("report(\"{label}\", {expression})\n"));
+    }
+    fs::write(dir.join("check.R"), script).unwrap();
+    let run = Command::new("Rscript")
+        .arg("check.R")
+        .current_dir(&dir)
+        .output()
+        .expect("failed to run Rscript");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+
+    for (label, _, expected) in CHECKS {
+        let line = stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("{label} =>")))
+            .unwrap_or_else(|| panic!("no result for {label}:\n{stdout}"));
+        let message = line.split_once("=>").unwrap().1.trim();
+        if expected.is_empty() {
+            assert_eq!(message, "", "{label} should be accepted");
+        } else {
+            assert!(message.contains(expected), "{label}: got `{message}`");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

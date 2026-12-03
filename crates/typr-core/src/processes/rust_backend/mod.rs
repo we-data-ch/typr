@@ -1,4 +1,4 @@
-//! Rust backend (rfcs/0000-compilation-targets.md, Step 3).
+//! Rust backend (rfcs/0032-compilation-targets.md, Step 3).
 //!
 //! Reads the typed [`Program`] and writes one `main.rs`. The output is a build artifact: it is
 //! optimised for `rustc`, not for a reader (§9), so names are mangled, everything is `clone()`d

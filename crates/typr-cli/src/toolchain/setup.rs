@@ -1,5 +1,5 @@
 //! `typr setup-r`: the one place `typr` installs anything on the machine, and
-//! only when the user typed the command (see `rfcs/0000-rig-r-provisioning.md`).
+//! only when the user typed the command (see `rfcs/0036-rig-r-provisioning.md`).
 //!
 //! It fetches the [rig](https://rig.r-lib.org/) binary when absent (checksum
 //! verified against the `digest` GitHub publishes for each release asset), then
@@ -10,11 +10,13 @@
 
 use super::rig::{self, Version, VersionReq};
 use super::Cmd;
+use crate::download::{confirm, curl, digest_matches, sha256_file, unpack};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+
+/// Printed when `curl` itself cannot be run.
+const CURL_HINT: &str = "install curl, or install rig yourself: https://rig.r-lib.org/";
 
 const RELEASE_API: &str = "https://api.github.com/repos/r-lib/rig/releases/latest";
 
@@ -28,18 +30,21 @@ pub struct Options {
     pub check: bool,
 }
 
-/// The rig release asset for a platform, as `std::env::consts` names it.
-/// `None` when rig ships no archive we can unpack (Windows is handled by the
-/// installer, not here).
+/// The rig release asset for a platform, as `std::env::consts` names it: the
+/// portable archive (`.tar.gz`, or `.zip` on Windows) that unpacks to `bin/rig`
+/// and `share/`, never an installer (`.pkg`, `.exe`) that would need admin
+/// rights. `None` when rig ships no such archive.
 pub fn rig_asset(os: &str, arch: &str, version: &str) -> Option<String> {
-    let (platform, arch) = match (os, arch) {
-        ("linux", "x86_64") => ("linux", "x86_64"),
-        ("linux", "aarch64") => ("linux", "aarch64"),
-        ("macos", "x86_64") => ("macos", "x86_64"),
-        ("macos", "aarch64") => ("macos", "arm64"),
+    let (platform, arch, ext) = match (os, arch) {
+        ("linux", "x86_64") => ("linux", "x86_64", "tar.gz"),
+        ("linux", "aarch64") => ("linux", "aarch64", "tar.gz"),
+        ("macos", "x86_64") => ("macos", "x86_64", "tar.gz"),
+        ("macos", "aarch64") => ("macos", "arm64", "tar.gz"),
+        ("windows", "x86_64") => ("windows", "x86_64", "zip"),
+        ("windows", "aarch64") => ("windows", "arm64", "zip"),
         _ => return None,
     };
-    Some(format!("rig-{platform}-{arch}-{version}.tar.gz"))
+    Some(format!("rig-{platform}-{arch}-{version}.{ext}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -62,7 +67,7 @@ fn pick_asset(json: &str, asset_name_of: impl Fn(&str) -> Option<String>) -> Res
     let version = release.tag_name.trim_start_matches('v').to_string();
     let name = asset_name_of(&version).ok_or_else(|| {
         format!(
-            "there is no rig build for {}/{}.\n  Install R by your distribution's package manager, then re-run.",
+            "TypR cannot install rig on {}/{}.\n  Install rig yourself (https://github.com/r-lib/rig#installation) or R itself (https://cran.r-project.org), then re-run.",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
@@ -73,19 +78,6 @@ fn pick_asset(json: &str, asset_name_of: impl Fn(&str) -> Option<String>) -> Res
         .find(|a| a.name == name)
         .ok_or_else(|| format!("rig {version} has no asset named {name}"))?;
     Ok((version, asset))
-}
-
-/// Does the file's SHA-256 equal GitHub's `sha256:<hex>` digest?
-pub fn digest_matches(file_hex: &str, digest: &str) -> bool {
-    digest
-        .strip_prefix("sha256:")
-        .is_some_and(|d| d.eq_ignore_ascii_case(file_hex))
-}
-
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// One entry of `rig list --json`.
@@ -114,64 +106,39 @@ pub fn installed_matching<'a>(list: &'a [InstalledR], spec: &str) -> Option<&'a 
         .map(|(_, r)| r)
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
-/// rig on the `PATH`, else the `~/.local/bin/rig` this command installs.
+/// rig on the `PATH`, else the `~/.local/bin/rig` (`rig.exe` on Windows) this command installs.
 fn rig_program() -> Option<String> {
     if rig::rig_available() {
         return Some("rig".to_string());
     }
-    let path = home()?.join(".local/bin/rig");
-    let ok = std::process::Command::new(&path)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    ok.then(|| path.to_string_lossy().into_owned())
+    let layout = rig::RigLayout::current()?;
+    rig_locations(&layout, std::env::var_os("ProgramFiles").map(PathBuf::from))
+        .into_iter()
+        .find(|path| {
+            std::process::Command::new(path)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        })
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Where rig may be when it is not on the `PATH`: the copy this command
+/// installs, then (Windows) the one `winget install posit.rig` puts in
+/// `%ProgramFiles%\rig` without touching the `PATH`.
+fn rig_locations(layout: &rig::RigLayout, program_files: Option<PathBuf>) -> Vec<PathBuf> {
+    let exe = layout.exe_name("rig");
+    let mut out = vec![layout.bin.join(&exe)];
+    if cfg!(windows) {
+        out.extend(program_files.map(|p| p.join("rig").join(exe)));
+    }
+    out
 }
 
 fn with_program(mut cmd: Cmd, program: &str) -> Cmd {
     cmd.program = program.to_string();
     cmd
-}
-
-fn confirm(question: &str, yes: bool) -> Result<bool, String> {
-    if yes {
-        return Ok(true);
-    }
-    if !std::io::stdin().is_terminal() {
-        return Err("refusing to install without asking: run in a terminal, or pass --yes.".to_string());
-    }
-    print!("{question} [y/N] ");
-    std::io::stdout().flush().ok();
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-}
-
-fn curl(args: &[&str]) -> Result<std::process::Output, String> {
-    std::process::Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location"])
-        .args(args)
-        .output()
-        .map_err(|e| format!("could not run curl ({e}); install curl, or install rig yourself: https://rig.r-lib.org/"))
-        .and_then(|o| {
-            if o.status.success() {
-                Ok(o)
-            } else {
-                Err(format!(
-                    "download failed: {}",
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ))
-            }
-        })
 }
 
 /// Download rig into `~/.local` (binary in `bin/`), verified against GitHub's digest.
@@ -184,7 +151,7 @@ fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let result = (|| {
         let archive = dir.join(&asset.name);
-        curl(&["--output", &archive.to_string_lossy(), &asset.url])?;
+        curl(&["--output", &archive.to_string_lossy(), &asset.url], CURL_HINT)?;
         let got = sha256_file(&archive).map_err(|e| e.to_string())?;
         if !digest_matches(&got, digest) {
             return Err(format!(
@@ -193,17 +160,13 @@ fn install_rig(asset: &Asset, prefix: &Path) -> Result<(), String> {
             ));
         }
         std::fs::create_dir_all(prefix).map_err(|e| e.to_string())?;
-        let status = std::process::Command::new("tar")
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(prefix)
-            .status()
-            .map_err(|e| format!("could not run tar: {e}"))?;
-        status
-            .success()
-            .then_some(())
-            .ok_or_else(|| "could not unpack the rig archive".to_string())
+        unpack(&archive, prefix).map_err(|e| {
+            if e.starts_with("could not run") {
+                e
+            } else {
+                "could not unpack the rig archive".to_string()
+            }
+        })
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -249,9 +212,14 @@ fn run(opts: &Options) -> Result<(), String> {
     let rig = match rig_program() {
         Some(p) => p,
         None => {
-            let target = home().ok_or("cannot find your home directory")?.join(".local");
+            let layout = rig::RigLayout::current().ok_or("cannot find your home directory")?;
+            let target = layout.bin.parent().unwrap_or(&layout.bin).to_path_buf();
             let json = String::from_utf8_lossy(
-                &curl(&["--header", "Accept: application/vnd.github+json", RELEASE_API])?.stdout,
+                &curl(
+                    &["--header", "Accept: application/vnd.github+json", RELEASE_API],
+                    CURL_HINT,
+                )?
+                .stdout,
             )
             .into_owned();
             let (version, asset) = pick_asset(&json, |v| rig_asset(std::env::consts::OS, std::env::consts::ARCH, v))?;
@@ -267,10 +235,17 @@ fn run(opts: &Options) -> Result<(), String> {
                 return Err("declined; nothing was installed.".to_string());
             }
             if !had_r {
-                println!("note: rig adds `. \"$HOME/.local/bin/rigenv\"` to ~/.profile on its first install and makes that R the default.");
+                if cfg!(windows) {
+                    println!(
+                        "note: rig adds {} to your user PATH on its first install and makes that R the default; open a new terminal afterwards.",
+                        layout.bin.display()
+                    );
+                } else {
+                    println!("note: rig adds `. \"$HOME/.local/bin/rigenv\"` to ~/.profile (and ~/.zprofile) on its first install and makes that R the default.");
+                }
             }
             install_rig(&asset, &target)?;
-            target.join("bin/rig").to_string_lossy().into_owned()
+            layout.bin.join(layout.exe_name("rig")).to_string_lossy().into_owned()
         }
     };
 
@@ -342,8 +317,16 @@ mod tests {
             rig_asset("macos", "x86_64", "0.11.0").unwrap(),
             "rig-macos-x86_64-0.11.0.tar.gz"
         );
+        assert_eq!(
+            rig_asset("windows", "x86_64", "0.11.1").unwrap(),
+            "rig-windows-x86_64-0.11.1.zip"
+        );
+        assert_eq!(
+            rig_asset("windows", "aarch64", "0.11.1").unwrap(),
+            "rig-windows-arm64-0.11.1.zip"
+        );
         assert_eq!(rig_asset("linux", "riscv64", "0.11.0"), None);
-        assert_eq!(rig_asset("windows", "x86_64", "0.11.0"), None);
+        assert_eq!(rig_asset("windows", "x86", "0.11.0"), None);
     }
 
     const RELEASE: &str = r#"{"tag_name":"v0.11.0","assets":[
@@ -356,27 +339,12 @@ mod tests {
         assert_eq!(v, "0.11.0");
         assert_eq!(a.url, "https://example/rig.tgz");
         assert_eq!(a.digest.as_deref(), Some("sha256:ABCD"));
-        assert!(pick_asset(RELEASE, |_| None).unwrap_err().contains("no rig build"));
+        assert!(pick_asset(RELEASE, |_| None)
+            .unwrap_err()
+            .contains("cannot install rig"));
         assert!(pick_asset(RELEASE, |v| rig_asset("macos", "x86_64", v))
             .unwrap_err()
             .contains("no asset named"));
-    }
-
-    #[test]
-    fn digest_comparison_ignores_case_and_requires_sha256() {
-        assert!(digest_matches("abcd", "sha256:ABCD"));
-        assert!(!digest_matches("abcd", "sha256:abce"));
-        assert!(!digest_matches("abcd", "md5:abcd"));
-        assert!(!digest_matches("abcd", "abcd"));
-    }
-
-    #[test]
-    fn sha256_of_a_file() {
-        let p = std::env::temp_dir().join(format!("typr-sha-{}", std::process::id()));
-        std::fs::write(&p, "abc").unwrap();
-        let got = sha256_file(&p).unwrap();
-        let _ = std::fs::remove_file(&p);
-        assert_eq!(got, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     const LIST: &str = r#"[

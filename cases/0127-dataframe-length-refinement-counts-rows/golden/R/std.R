@@ -43,6 +43,8 @@ typr_spread_record <- function(explicit, spread) {
 }
 
 #' @title Contrat de type runtime pour le mode `typr build --checked`
+#'
+#' @description
 #' (soundness_transpilation.md Phase A). Jamais un mode de production : un
 #' oracle sémantique pour lab/ et cases/. `expected` est soit une chaîne
 #' `typeof` simple ("integer"/"double"/"character"/"logical"/"list"), soit
@@ -70,6 +72,8 @@ typr_assert_type <- function(x, expected, loc, what) {
 }
 
 #' @title Vérifications des types raffinés (`[int] & length(3)`, `int & (> 0)`)
+#'
+#' @description
 #' Émises par le compilateur seulement là où il n'a pas pu prouver le
 #' raffinement. Elles renvoient `x` pour s'insérer dans n'importe quelle
 #' expression ; `all()`/`isTRUE()` les rendent sûres face aux vecteurs et aux NA.
@@ -107,6 +111,57 @@ typr_refine_value <- function(x, lo, lo_open, hi, hi_open, loc) {
                  if (hi_open || is.infinite(hi)) ")" else "]"), call. = FALSE)
   }
   x
+}
+
+# --- Validateurs générés (validate_<Type>) ---
+
+# Préfixe l'échec d'un raffinement par le type et le champ concernés.
+typr_check_refinement <- function(what, check) {
+  tryCatch(check, error = function(e) {
+    stop(paste0(what, ": ", conditionMessage(e)), call. = FALSE)
+  })
+}
+
+typr_check_enum <- function(x, allowed, what) {
+  bad <- x[!is.na(x) & !(x %in% allowed)]
+  if (length(bad) > 0L) {
+    show <- function(v) if (is.character(v)) paste0("\"", v, "\"") else as.character(v)
+    stop(sprintf("%s must be one of %s, got %s",
+                 what, paste(show(allowed), collapse = ", "), show(bad[1L])), call. = FALSE)
+  }
+}
+
+typr_check_fields <- function(x, fields, what) {
+  missing_fields <- setdiff(fields, names(x))
+  if (length(missing_fields) > 0L) {
+    stop(sprintf("%s is missing fields: %s",
+                 what, paste(missing_fields, collapse = ", ")), call. = FALSE)
+  }
+}
+
+# Les valeurs non `NA` d'un champ `T | na`, ou NULL s'il n'y en a aucune.
+typr_present <- function(x) {
+  if (!is.atomic(x)) return(x)
+  x <- x[!is.na(x)]
+  if (length(x) == 0L) NULL else x
+}
+
+typr_unwrap <- function(x) if (inherits(x, "typed_vec")) x$data else x
+
+# Un tableau d'atomiques sous forme de vecteur (`typed_vec` ou liste venue de JSON).
+typr_atomic <- function(x) {
+  x <- typr_unwrap(x)
+  if (is.list(x) && all(vapply(x, function(e) is.atomic(e) && length(e) == 1L, logical(1)))) {
+    unlist(x)
+  } else {
+    x
+  }
+}
+
+# Les enregistrements d'un tableau. Un data frame se contrôle d'un bloc.
+typr_elements <- function(x) {
+  x <- typr_unwrap(x)
+  if (is.data.frame(x)) list(x) else x
 }
 
 # --- Génériques S3 ---
@@ -148,7 +203,8 @@ min.default <- function(a, ...) base::min(a, ...)
 replace.default <- function(a, ...) base::replace(a, ...)
 append.default <- function(a, ...) base::append(a, ...)
 plot.default <- function(a, ...) base::plot(a, ...)
-expect_equal.default <- function(a, ...) testthat::expect_equal(a, ...)
+# RFC-0033 rule 4: forwarders that look at the representation erase TypR's tags first.
+expect_equal.default <- function(a, b, ...) testthat::expect_equal(erase(a), erase(b), ...)
 # `cat` is a plain (non-S3-generic) base-R function; the `.default` is both the
 # UseMethod fallback and where TypR's own boxing is peeled off each argument so
 # `cat("x:", x)` prints bare values, not `attr(,"class")` noise.
@@ -267,7 +323,7 @@ print.Number    <- function(x, ...) { cat(unclass(x), fill = TRUE); invisible(x)
 # --- Opérateurs ---
 
 # Integer overflow is a runtime error, not an `NA`: an `int` never holds `NA`
-# (rfcs/0000-compilation-targets.md, §2). R's own `+`/`-`/`*` turn an overflow
+# (rfcs/0032-compilation-targets.md, §2). R's own `+`/`-`/`*` turn an overflow
 # into `NA` with a warning, which would break that invariant, so the arithmetic
 # of `Integer` is checked here. An `NA` in the result that was in neither operand
 # can only come from an overflow. Other warnings (recycling...) are re-signalled.
@@ -772,11 +828,12 @@ filter.default <- function(a, f, ...) {
 # lexical scope) finds our shadowing `unique.default` again and recurses
 # forever (confirmed with a minimal repro: "C stack usage ... too close to
 # the limit"). Call the base *method* directly instead of the generic.
-unique.default <- function(a, ...) base:::unique.default(a, ...)
+unique.default <- function(a, ...) base:::unique.default(erase(a), ...)
 sort.default <- function(a, ...) base:::sort.default(a, ...)
 
 #' @title Invoke an implicit typeclass method (`eq`, `compare`, …) by name
 #'
+#' @description
 #' `unique.typed_vec`/`sort.typed_vec` live in std.R, sourced by
 #' `load_module.R` into their own isolated environment (`parent = baseenv()`)
 #' — a project file that `@include`s std.R gets a one-way COPY of its
@@ -876,6 +933,41 @@ to_native.list <- function(x, ...) {
 to_native.Some  <- function(x, ...) to_native(x$body)
 to_native.None  <- function(x, ...) NULL
 to_native.State <- function(x, ...) to_native(get.State(x))
+
+# --- Erasure at the native boundary (RFC erasure-at-the-native-boundary) ---
+# erase: removes TypR's own S3 tags and `typed_dim`, recursively in lists, and keeps every
+# other class (factor, data.frame, Date, R6, S4...). It only removes tags, it never changes the
+# shape: unwrapping Option / typed_vec stays the job of `to_native`.
+# `.typr_registry` is a registry: the base tags are declared here, the generated types.R appends
+# the project's own.
+# The registry lives in an environment: `load_module` evaluates each file in its own environment
+# and copies bindings across, so a plain vector extended by types.R would stay invisible to `erase`.
+.typr_registry <- new.env(parent = emptyenv())
+.typr_registry$tags <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
+                         "Tag", "Tuple", "Option", "Some", "None")
+.typr_register_tags <- function(tags) {
+  .typr_registry$tags <- union(.typr_registry$tags, tags)
+  invisible(NULL)
+}
+
+erase <- function(x) {
+  # S4 objects, environments (R6...) and functions carry no TypR tag: leave them untouched.
+  if (isS4(x) || is.environment(x) || is.function(x)) return(x)
+  cl <- oldClass(x)
+  if (is.list(x)) {
+    if (is.data.frame(x)) return(x)
+    oldClass(x) <- NULL
+    for (i in seq_along(x)) { e <- x[[i]]; if (!is.null(e)) x[[i]] <- erase(e) }
+  } else if (is.null(cl)) {
+    return(x)
+  }
+  attr(x, "typed_dim") <- NULL
+  cl <- cl[!(cl %in% .typr_registry$tags)]
+  # what is left may be the implicit class ("integer", "list"...): drop it
+  if (length(cl) && all(cl %in% c(typeof(x), mode(x), "list", "numeric"))) cl <- NULL
+  oldClass(x) <- cl
+  x
+}
 
 from_native <- function(x, ...) UseMethod("from_native")
 

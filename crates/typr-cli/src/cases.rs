@@ -88,6 +88,11 @@ struct CaseMeta {
     /// double as a `typr_assert_type` oracle run without a separate harness.
     #[serde(default)]
     checked: bool,
+    /// Replay this case's `cmd` (`build` only) with `--test`: the test build
+    /// that writes `tests/testthat/` and exposes `M$.test_<name>` aliases, so
+    /// rules can target the generated test files without needing devtools.
+    #[serde(default)]
+    test: bool,
     /// Run the sandbox with a throw-away `PATH` and `HOME` so the R found is
     /// controlled: `"none"` = no R at all, `"4.1.2"` = a stub `R` that reports
     /// that version. Lets a case cover "R missing" / "R too old" on a machine
@@ -127,7 +132,7 @@ fn default_status() -> String {
 struct ExpectFile {
     #[serde(default)]
     rule: Vec<Rule>,
-    /// Differential case (rfcs/0000-compilation-targets.md §8): `typr run --target t` for each
+    /// Differential case (rfcs/0032-compilation-targets.md §8): `typr run --target t` for each
     /// target, and the programs' stdout must be identical. Needs at least two.
     #[serde(default)]
     targets: Vec<String>,
@@ -285,6 +290,9 @@ fn build_sandbox(case: &Path, target: Option<&str>) -> Sandbox {
     }
     if meta.checked && (meta.cmd == "build" || meta.cmd == "run") {
         command.arg("--checked");
+    }
+    if meta.test && meta.cmd == "build" {
+        command.arg("--test");
     }
     let output = command.output();
     match output {
@@ -606,6 +614,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
         created: today,
         origin: "perso".to_string(),
         checked: false,
+        test: false,
         fake_r: None,
     };
     let _ = std::fs::write(dir.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
@@ -748,6 +757,7 @@ pub fn snapshot(slug_arg: Option<String>) {
         created: current_date(),
         origin: "perso".to_string(),
         checked: false,
+        test: false,
         fake_r: None,
     };
     let _ = std::fs::write(bundle.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
@@ -916,7 +926,7 @@ fn capture_observed(repro: &Path) -> String {
     result
 }
 
-fn slugify(s: &str) -> String {
+pub(crate) fn slugify(s: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
     for c in s.chars() {

@@ -1,0 +1,7 @@
+title = "typr build succeeds on a program with type errors"
+cmd = "build"
+layer = "type"
+status = "fixed"
+created = "2026-11-26"
+origin = "perso"
+checked = false

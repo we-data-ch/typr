@@ -23,7 +23,9 @@ validate_Point <- function(x) {
     stop(paste0("Validation failed for type Point: missing fields: ", paste(missing_fields, collapse = ", ")))
   }
   if (!inherits(x[["x"]], "integer")) stop("Validation failed for type Point: field 'x' must be of class integer")
+  if (anyNA(x[["x"]])) stop("Validation failed for type Point: field 'x' must not contain NA")
   if (!inherits(x[["y"]], "integer")) stop("Validation failed for type Point: field 'y' must be of class integer")
+  if (anyNA(x[["y"]])) stop("Validation failed for type Point: field 'y' must not contain NA")
   x
 }
 Point(x = 1L |> as.Integer(), y = 2L |> as.Integer())

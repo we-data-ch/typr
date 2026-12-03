@@ -180,21 +180,24 @@ pub enum TypeError {
     SpreadNonRecord(String, HelpData),
     /// A root (`main`, a `@pub` member, the top level) can't be built for `target`
     /// because something it uses isn't available there
-    /// (rfcs/0000-compilation-targets.md §4).
+    /// (rfcs/0032-compilation-targets.md §4).
     NotAvailableOnTarget(Box<TargetUnavailable>),
     /// `@target(...)` promises more targets than the definition's body and
     /// externals can serve.
     TargetDeclarationViolated(Box<TargetViolation>),
     /// An exported function's signature has a type that doesn't cross the R <-> Rust boundary
-    /// (`--platform extendr`, rfcs/0000-compilation-targets.md §6).
+    /// (`--platform extendr`, rfcs/0032-compilation-targets.md §6).
     NotExportable(Box<BoundaryViolation>),
     /// A function whose return type is tied to a record parameter
     /// (`fn(x: list{a: int}): list{a: int}`) returned something that is not the
-    /// caller's record: `(declared, found)` (rfcs/0000-record-bound-generics.md).
+    /// caller's record: `(declared, found)` (rfcs/0035-record-bound-generics.md).
     RecordReturnNotCaller(Type, Type),
     /// A value that may carry other fields flows into an `exact` slot:
     /// `(expected, found)`.
     ExactMismatch(Type, Type),
+    /// A lowercase name that is no built-in type, used where a type is
+    /// expected (`type Fab <- fab;`, a field typed `strin`).
+    UnknownTypeName(String, HelpData),
 }
 
 /// Payload of [`TypeError::NotExportable`].
@@ -270,6 +273,7 @@ impl TypeError {
             TypeError::EmbedConflict(_, _, _, h) => Some(h.clone()),
             TypeError::KindMismatch(_, _, h) => Some(h.clone()),
             TypeError::SelfOutsideContext(h) => Some(h.clone()),
+            TypeError::UnknownTypeName(_, h) => Some(h.clone()),
             TypeError::NonTrailingDefaultParam(_, h) => Some(h.clone()),
             TypeError::PrivateImport(_, _, h) => Some(h.clone()),
             TypeError::CircularModuleDependency { help_data: h, .. } => Some(h.clone()),
@@ -305,6 +309,7 @@ impl TypeError {
     /// Stable identifier for this error variant, independent of its message text.
     /// Assigned once in declaration order (T001..) — never renumber an existing
     /// code when adding/removing/reordering variants, only append the next free one.
+    /// T058-T062 are the warnings of `processes::schema::gen_annotations`.
     pub fn code(&self) -> &'static str {
         match self {
             TypeError::Let(..) => "T001",
@@ -363,6 +368,7 @@ impl TypeError {
             TypeError::NotExportable(..) => "T054",
             TypeError::RecordReturnNotCaller(..) => "T055",
             TypeError::ExactMismatch(..) => "T056",
+            TypeError::UnknownTypeName(..) => "T057",
         }
     }
 
@@ -487,6 +493,9 @@ impl TypeError {
                     "Kind mismatch: generic established as kind `{}` elsewhere but used as kind `{}` here",
                     expected, actual
                 )
+            }
+            TypeError::UnknownTypeName(name, _) => {
+                format!("Type {} not defined in this scope", name)
             }
             TypeError::SelfOutsideContext(_) => {
                 "Self is not defined here: no enclosing function parameter to anchor it".to_string()
@@ -1026,6 +1035,15 @@ impl ErrorMsg for TypeError {
                     ))
                     .pos_text(format!("Expected kind `{}`", expected))
                     .help("A generic name must denote the same kind everywhere in a single function signature.")
+                    .build()
+            }
+            TypeError::UnknownTypeName(name, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("Type {} not defined in this scope.", name))
+                    .pos_text("Not a type")
+                    .help("The built-in types are `int`, `num`, `char` and `bool`; the name of a type alias starts with a capital letter.")
                     .build()
             }
             TypeError::SelfOutsideContext(help_data) => {

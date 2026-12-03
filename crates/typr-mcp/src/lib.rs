@@ -28,6 +28,9 @@
 //! the type system (`docs/reference/escape-hatches.md`), and a side-by-side
 //! R/TypR comparison (`docs/reference/cheatsheet.md`).
 //!
+//! `typr://release-notes` summarises what changed in this release since the
+//! previous one (`data/release-notes.md`, rewritten at each release).
+//!
 //! A third tool, `explain`, takes a diagnostic `code` (`T0xx`/`S0xx`, as
 //! returned by `check`/`build`) and returns a longer explanation plus a
 //! minimal before/after example, for every code in [`explain::ENTRIES`] —
@@ -87,10 +90,13 @@ use std::time::Instant;
 use feedback::{ReportParams, ReportResult, SessionLog};
 
 use typr_core::components::context::config::{Config, Environment};
+use typr_core::components::error_message::help_data::register_source;
 use typr_core::components::error_message::syntax_error::SyntaxError;
 use typr_core::components::error_message::type_error::TypeError;
 use typr_core::components::error_message::typr_error::TypRError;
 use typr_core::parsing::parse_from_string_with_errors;
+use typr_core::processes::schema::export_schema;
+use typr_core::processes::schema::gen_annotations::check_annotations;
 use typr_core::processes::type_checking::type_checker::TypeChecker;
 
 /// Standard library R code (embedded at compile time): a vendored copy of
@@ -124,6 +130,9 @@ const ESCAPE_HATCHES_MD: &str = include_str!("../data/escape-hatches.md");
 /// Vendored snapshot of `typr.github.io/docs/reference/cheatsheet.md`.
 const CHEATSHEET_MD: &str = include_str!("../data/cheatsheet.md");
 
+/// What changed in this release since the previous one; rewritten at each release.
+const RELEASE_NOTES_MD: &str = include_str!("../data/release-notes.md");
+
 /// Index of every page on `typr.github.io/docs/` (title, Diátaxis category,
 /// one-line description, canonical URL) — generated from each page's
 /// frontmatter, not hand-typed. Unlike the other vendored snapshots this one
@@ -139,6 +148,7 @@ const STDLIB_URI: &str = "typr://stdlib";
 const PITFALLS_URI: &str = "typr://pitfalls";
 const ESCAPE_HATCHES_URI: &str = "typr://escape-hatches";
 const CHEATSHEET_URI: &str = "typr://cheatsheet";
+const RELEASE_NOTES_URI: &str = "typr://release-notes";
 const DOCS_INDEX_URI: &str = "typr://docs-index";
 
 fn syntax_resources() -> Vec<Resource> {
@@ -190,9 +200,17 @@ fn syntax_resources() -> Vec<Resource> {
             .with_title("TypR vs R Cheatsheet")
             .with_description(
                 "Side-by-side comparison of idiomatic R and idiomatic TypR across syntax, \
-                 typing, naming, sum types, dispatch, interfaces and pattern matching — useful \
+                 typing, naming, sum types, dispatch, interfaces, pattern matching, \
+                 refinements and data validation — useful \
                  for writing TypR that looks like TypR instead of R with type annotations \
                  bolted on.",
+            )
+            .with_mime_type("text/markdown"),
+        Resource::new(RELEASE_NOTES_URI, "release-notes")
+            .with_title("Release Notes")
+            .with_description(
+                "What changed in this TypR release since the previous one: new behaviour \
+                 and fixes, with the RFCs behind them.",
             )
             .with_mime_type("text/markdown"),
         Resource::new(DOCS_INDEX_URI, "docs-index")
@@ -214,6 +232,7 @@ fn read_syntax_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
         PITFALLS_URI => PITFALLS_MD,
         ESCAPE_HATCHES_URI => ESCAPE_HATCHES_MD,
         CHEATSHEET_URI => CHEATSHEET_MD,
+        RELEASE_NOTES_URI => RELEASE_NOTES_MD,
         DOCS_INDEX_URI => DOCS_INDEX_MD,
         _ => {
             return Err(McpError::invalid_params(format!("unknown resource uri: {uri}"), None));
@@ -242,6 +261,9 @@ pub struct Diagnostic {
 pub struct CheckResult {
     pub ok: bool,
     pub diagnostics: Vec<Diagnostic>,
+    /// Warnings about the `#! gen` annotations (`T058`-`T062`); they leave `ok`
+    /// true.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Turn a `catch_unwind` payload into a `Diagnostic`.
@@ -289,6 +311,7 @@ fn check_source_as(source: &str, file_name: &str) -> CheckResult {
         Err(payload) => CheckResult {
             ok: false,
             diagnostics: vec![panic_payload_diagnostic(payload)],
+            warnings: Vec::new(),
         },
     }
 }
@@ -307,12 +330,18 @@ fn check_source_inner(source: &str, file_name: &str) -> CheckResult {
                 }
             })
             .collect();
-        return CheckResult { ok: false, diagnostics };
+        return CheckResult {
+            ok: false,
+            diagnostics,
+            warnings: Vec::new(),
+        };
     }
 
     // Same Environment::Wasm context typr-wasm's type_check() builds: all
     // modules inlined, no source() calls, nothing read from disk.
     let context = Config::default().set_environment(Environment::Wasm).to_context();
+    // `#!` annotations are read back from the source.
+    register_source(file_name, source);
     let type_checker = TypeChecker::new(context).typing_no_panic(&parsed.ast);
 
     let diagnostics = type_checker
@@ -324,9 +353,22 @@ fn check_source_inner(source: &str, file_name: &str) -> CheckResult {
         })
         .collect();
 
+    let warnings = if type_checker.has_errors() {
+        Vec::new()
+    } else {
+        check_annotations(&type_checker.get_context(), &parsed.ast)
+            .iter()
+            .map(|w| Diagnostic {
+                code: w.code().to_string(),
+                message: w.simple_message(),
+            })
+            .collect()
+    };
+
     CheckResult {
         ok: !type_checker.has_errors(),
         diagnostics,
+        warnings,
     }
 }
 
@@ -428,6 +470,53 @@ fn build_source_inner(source: &str) -> BuildResult {
         ok,
         r_code,
         diagnostics,
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SchemaResult {
+    pub ok: bool,
+    /// The schema, in the format of `typr schema`: `{version, types}`. Absent
+    /// when `diagnostics` is non-empty.
+    pub schema: Option<serde_json::Value>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Warnings about the `#! gen` annotations; the schema is exported anyway.
+    pub warnings: Vec<Diagnostic>,
+}
+
+fn schema_source(source: &str) -> SchemaResult {
+    // `check` first: it reports syntax and type errors, panics included.
+    let checked = check_source(source);
+    if !checked.ok {
+        return SchemaResult {
+            ok: false,
+            schema: None,
+            diagnostics: checked.diagnostics,
+            warnings: Vec::new(),
+        };
+    }
+    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // `#!` annotations are read back from the source.
+        register_source("main.ty", source);
+        let parsed = parse_from_string_with_errors(source, "main.ty");
+        let context = Config::default().set_environment(Environment::Wasm).to_context();
+        let type_checker = TypeChecker::new(context).typing_no_panic(&parsed.ast);
+        let schema = export_schema(&type_checker.get_context(), &parsed.ast);
+        serde_json::to_value(schema).expect("a schema is always serialisable")
+    }));
+    match exported {
+        Ok(schema) => SchemaResult {
+            ok: true,
+            schema: Some(schema),
+            diagnostics: Vec::new(),
+            warnings: checked.warnings,
+        },
+        Err(payload) => SchemaResult {
+            ok: false,
+            schema: None,
+            diagnostics: vec![panic_payload_diagnostic(payload)],
+            warnings: Vec::new(),
+        },
     }
 }
 
@@ -781,6 +870,21 @@ impl TyprMcpServer {
         Json(result)
     }
 
+    #[tool(
+        description = "Export the type declarations of TypR source code as a versioned JSON \
+        schema (record and data frame fields, refinement intervals, literal unions, nesting, \
+        `na`, and the `#!` annotations above each type). It describes data without containing \
+        any: use it to learn the shape of a dataset without seeing the dataset. Returns \
+        diagnostics instead when the source does not type-check."
+    )]
+    async fn schema(&self, Parameters(CheckParams { source }): Parameters<CheckParams>) -> Json<SchemaResult> {
+        Json(
+            self.logged("tool", "schema", &serde_json::json!({ "source": source }), || {
+                schema_source(&source)
+            }),
+        )
+    }
+
     #[tool(description = "Explain a TypR diagnostic code (T0xx/S0xx, from a `check`/`build` \
         diagnostic's `code` field) with a longer description of why the compiler rejects it \
         plus a minimal before/after TypR example. Covers every code the compiler can actually \
@@ -934,6 +1038,38 @@ impl TyprMcpServer {
     }
 }
 
+const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR source and returns diagnostics \
+     tagged with stable error codes. `build` does the same but also returns the \
+     transpiled R code. `schema` exports the type declarations as JSON, to read \
+     the shape of some data without seeing it. `explain` takes one of those codes and returns a longer \
+     explanation plus a before/after example, for essentially every code the compiler \
+     can produce — worth a try after any `check`/`build` diagnostic before guessing at \
+     a fix from the short message alone. `docs_search` looks up typr.github.io/docs/ by \
+     keyword and returns matching page titles/URLs — reach for it whenever the user's \
+     question is broader than a diagnostic (a tutorial, design rationale, a how-to for \
+     dplyr/Shiny/R6...) and redirect them to the URL instead of guessing; empty results \
+     mean try a different term or browse `typr://docs-index`. Eight resources: \
+     `typr://lexicon` and `typr://operators` hold the reference tables for TypR's \
+     keywords, sigils and operators — read one when a diagnostic mentions a token whose \
+     meaning is unclear. `typr://stdlib` holds typed signatures for the R standard \
+     library and TypR's built-in functions, grouped by package with tier badges and \
+     examples. `typr://pitfalls`, `typr://escape-hatches` and `typr://cheatsheet` are \
+     worth reading before writing TypR, not just after a diagnostic: known parser \
+     gotchas, the sanctioned ways to drop out of the type system, and a side-by-side \
+     R/TypR comparison (including refined types such as `int & (> 0)` and data \
+     validation) — read these to write idiomatic TypR instead of R with type \
+     annotations bolted on. `typr://release-notes` lists what changed in this release \
+     (new behaviour, fixes) — read it when code that worked on an older TypR behaves \
+     differently. `typr://docs-index` lists every page on the docs site \
+     with its URL, for browsing the full table `docs_search` searches over. \
+     `report_issue` prepares a GitHub issue for the TypR team — the language is young, \
+     so when a diagnostic looks wrong (valid code rejected, S000 internal error, R \
+     output that misbehaves) or `explain`/the docs didn't get you unstuck, tell the user \
+     and offer to report it; call it only once they agree, with an anonymized repro. \
+     `tutor_lessons`/`tutor_lesson`/`tutor_check`/`tutor_hint` run an interactive TypR \
+     course for newcomers (the `tutor` prompt explains how to teach it): when a user \
+     wants to learn TypR, offer it.";
+
 #[tool_handler]
 impl ServerHandler for TyprMcpServer {
     fn get_info(&self) -> ServerInfo {
@@ -944,35 +1080,7 @@ impl ServerHandler for TyprMcpServer {
                 .enable_prompts()
                 .build(),
         )
-        .with_instructions(
-            "TypR compiler tools. `check` type-checks TypR source and returns diagnostics \
-             tagged with stable error codes. `build` does the same but also returns the \
-             transpiled R code. `explain` takes one of those codes and returns a longer \
-             explanation plus a before/after example, for essentially every code the compiler \
-             can produce — worth a try after any `check`/`build` diagnostic before guessing at \
-             a fix from the short message alone. `docs_search` looks up typr.github.io/docs/ by \
-             keyword and returns matching page titles/URLs — reach for it whenever the user's \
-             question is broader than a diagnostic (a tutorial, design rationale, a how-to for \
-             dplyr/Shiny/R6...) and redirect them to the URL instead of guessing; empty results \
-             mean try a different term or browse `typr://docs-index`. Seven resources: \
-             `typr://lexicon` and `typr://operators` hold the reference tables for TypR's \
-             keywords, sigils and operators — read one when a diagnostic mentions a token whose \
-             meaning is unclear. `typr://stdlib` holds typed signatures for the R standard \
-             library and TypR's built-in functions, grouped by package with tier badges and \
-             examples. `typr://pitfalls`, `typr://escape-hatches` and `typr://cheatsheet` are \
-             worth reading before writing TypR, not just after a diagnostic: known parser \
-             gotchas, the sanctioned ways to drop out of the type system, and a side-by-side \
-             R/TypR comparison — read these to write idiomatic TypR instead of R with type \
-             annotations bolted on. `typr://docs-index` lists every page on the docs site with \
-             its URL, for browsing the full table `docs_search` searches over. \
-             `report_issue` prepares a GitHub issue for the TypR team — the language is young, \
-             so when a diagnostic looks wrong (valid code rejected, S000 internal error, R \
-             output that misbehaves) or `explain`/the docs didn't get you unstuck, tell the user \
-             and offer to report it; call it only once they agree, with an anonymized repro. \
-             `tutor_lessons`/`tutor_lesson`/`tutor_check`/`tutor_hint` run an interactive TypR \
-             course for newcomers (the `tutor` prompt explains how to teach it): when a user \
-             wants to learn TypR, offer it.",
-        )
+        .with_instructions(SERVER_INSTRUCTIONS)
     }
 
     async fn list_prompts(
@@ -1062,9 +1170,9 @@ impl ServerHandler for TyprMcpServer {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_source, check_source, explain, explain_code, parse_docs_index, read_syntax_resource, search_docs,
-        syntax_resources, CHEATSHEET_URI, DOCS_INDEX_URI, ESCAPE_HATCHES_URI, LEXICON_URI, OPERATORS_URI, PITFALLS_URI,
-        STDLIB_URI,
+        build_source, check_source, explain, explain_code, parse_docs_index, read_syntax_resource, schema_source,
+        search_docs, syntax_resources, CHEATSHEET_URI, DOCS_INDEX_URI, ESCAPE_HATCHES_URI, LEXICON_URI, OPERATORS_URI,
+        PITFALLS_URI, RELEASE_NOTES_URI, SERVER_INSTRUCTIONS, STDLIB_URI,
     };
     use rmcp::model::ResourceContents;
 
@@ -1124,6 +1232,33 @@ mod tests {
     }
 
     #[test]
+    fn schema_exports_refinements_and_annotations() {
+        let result = schema_source("#! gen qte: poisson(lambda = 3)\ntype Vente <- list { qte: int & (> 0) };");
+        assert!(result.ok);
+        let schema = result.schema.expect("a schema");
+        let vente = &schema["types"]["Vente"];
+        assert_eq!(vente["fields"]["qte"]["refine"]["value"]["lo"], 0);
+        assert_eq!(vente["meta"]["gen"][0], "qte: poisson(lambda = 3)");
+    }
+
+    #[test]
+    fn schema_warns_about_annotations_and_still_exports() {
+        let result = schema_source("#! gen qty: poisson(3)\ntype Vente <- list { qte: int };");
+        assert!(result.ok);
+        assert!(result.schema.is_some());
+        assert_eq!(result.warnings.len(), 1);
+        assert_eq!(result.warnings[0].code, "T059");
+    }
+
+    #[test]
+    fn schema_returns_diagnostics_instead_of_a_partial_export() {
+        let result = schema_source("let a: int <- \"x\";");
+        assert!(!result.ok);
+        assert!(result.schema.is_none());
+        assert!(!result.diagnostics.is_empty());
+    }
+
+    #[test]
     fn build_still_returns_r_code_on_type_error() {
         let result = build_source("let x: int <- \"oops\";");
         assert!(!result.ok);
@@ -1140,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn syntax_resources_lists_all_seven_resources() {
+    fn syntax_resources_lists_all_eight_resources() {
         let uris: Vec<String> = syntax_resources().into_iter().map(|r| r.uri).collect();
         assert_eq!(
             uris,
@@ -1151,6 +1286,7 @@ mod tests {
                 PITFALLS_URI,
                 ESCAPE_HATCHES_URI,
                 CHEATSHEET_URI,
+                RELEASE_NOTES_URI,
                 DOCS_INDEX_URI,
             ]
         );
@@ -1221,6 +1357,23 @@ mod tests {
     }
 
     #[test]
+    fn read_syntax_resource_returns_release_notes() {
+        let result = read_syntax_resource(RELEASE_NOTES_URI).unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &result.contents[0] else {
+            panic!("expected text contents");
+        };
+        assert!(text.contains("RFC 0033"), "{text}");
+    }
+
+    #[test]
+    fn server_instructions_point_at_release_notes() {
+        assert!(
+            SERVER_INSTRUCTIONS.contains("typr://release-notes"),
+            "{SERVER_INSTRUCTIONS}"
+        );
+    }
+
+    #[test]
     fn parse_docs_index_skips_header_and_separator_rows() {
         let pages = parse_docs_index();
         assert!(pages.len() > 30, "expected ~39 pages, got {}", pages.len());
@@ -1250,6 +1403,31 @@ mod tests {
             "{:?}",
             result.matches
         );
+    }
+
+    #[test]
+    fn docs_search_finds_the_data_description_pages() {
+        for (query, page) in [
+            ("refinement", "reference/refinements"),
+            ("schema", "reference/schema"),
+            ("annotations", "reference/schema"),
+            ("data validate", "howto/describe-data"),
+        ] {
+            let result = search_docs(query);
+            assert!(
+                result.matches.iter().any(|m| m.url.ends_with(page)),
+                "`{query}` should find {page}: {:?}",
+                result.matches
+            );
+        }
+    }
+
+    #[test]
+    fn lexicon_and_cheatsheet_describe_refinements() {
+        for page in [super::LEXICON_MD, super::CHEATSHEET_MD] {
+            assert!(page.contains("(> 0)"), "{page}");
+            assert!(page.contains("length(> 0)"), "{page}");
+        }
     }
 
     #[test]
@@ -1294,13 +1472,18 @@ mod tests {
     fn explain_entries_are_verified_against_the_compiler() {
         for entry in explain::ENTRIES {
             let bad = check_source(entry.bad);
+            let is_warning = !bad.warnings.is_empty();
             assert!(
-                !bad.ok,
+                bad.ok == is_warning,
                 "{}: `bad` example unexpectedly type-checks:\n{}",
-                entry.code, entry.bad
+                entry.code,
+                entry.bad
             );
             assert!(
-                bad.diagnostics.iter().any(|d| d.code == entry.code),
+                bad.diagnostics
+                    .iter()
+                    .chain(&bad.warnings)
+                    .any(|d| d.code == entry.code),
                 "{}: `bad` example produced {:?}, expected a {} diagnostic:\n{}",
                 entry.code,
                 bad.diagnostics,
@@ -1310,9 +1493,11 @@ mod tests {
 
             let good = check_source(entry.good);
             assert!(
-                good.ok,
+                good.ok && good.warnings.is_empty(),
                 "{}: `good` example doesn't type-check: {:?}\n{}",
-                entry.code, good.diagnostics, entry.good
+                entry.code,
+                good.diagnostics,
+                entry.good
             );
         }
     }

@@ -386,7 +386,7 @@ const R_T1_SOURCES: &[(&str, &str)] = &[
     ("dataframe.ty", DATAFRAME_TY),
 ];
 
-/// The standard-library entries that declare `#! targets:` (rfcs/0000-compilation-targets.md §4),
+/// The standard-library entries that declare `#! targets:` (rfcs/0032-compilation-targets.md §4),
 /// by name, read from the T1 sources the compiler sees. An entry that doesn't declare is `r` only.
 /// The granularity is the name: an overloaded name is available on a target as soon as one of its
 /// signatures declares it, and the backend refuses the argument types it doesn't implement.

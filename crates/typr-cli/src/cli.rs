@@ -1,7 +1,7 @@
 //! Command-line interface for TypR
 //!
 //! Provides the main CLI commands:
-//! - `typr init`: Install the R packages TypR needs (devtools, testthat)
+//! - `typr init`: Install the R packages TypR needs (devtools, roxygen2, testthat)
 //! - `typr new <name>`: Create a new TypR project
 //! - `typr check [file]`: Type-check a file or project
 //! - `typr build [file]`: Transpile to R
@@ -12,8 +12,8 @@
 
 use crate::project::{
     build_file, build_project, check_file, check_project, clean, cran, debug_file, document, generate_spg, ir_file,
-    load, new, pkg_install, pkg_uninstall, pkgdown, run_file, run_file_keep_R_files, run_in_project, rust_build, test,
-    use_package, DebugOptions,
+    load, new, pkg_install, pkg_uninstall, pkgdown, run_file, run_file_keep_R_files, run_in_project, rust_build,
+    schema_file, test, use_package, DebugOptions,
 };
 use crate::repl;
 use crate::standard_library::{standard_library, standard_library_doc};
@@ -37,7 +37,88 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Install the R packages TypR needs (devtools, testthat).
+    /// Type-check a file, or the whole project when none is given, without
+    /// emitting R. The command you run most often while editing.
+    Check {
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Check availability on one target only (`r`, `rust`) instead of every
+        /// target `typr.toml [project] targets` declares.
+        #[arg(long, value_name = "TARGET")]
+        target: Option<String>,
+    },
+    /// Transpile TypR to R (or to another target) — the core build step. With
+    /// no file, builds the project's `TypR/main.ty`.
+    Build {
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Test build: expose `@testable` private members as `M$.test_<name>`.
+        #[arg(long)]
+        test: bool,
+        /// Disable the incremental-build cache (.typr_cache) and force a full rebuild.
+        #[arg(long)]
+        no_incremental: bool,
+        /// Emit runtime type-boundary assertions (typr_assert_type) in the generated R.
+        /// Test-only oracle, never a production mode (soundness_transpilation.md Phase A).
+        #[arg(long)]
+        checked: bool,
+        /// Escalate the base-R/S4 name-collision lint's warnings to build-failing
+        /// errors (soundness_transpilation.md Phase C).
+        #[arg(long)]
+        strict: bool,
+        /// Also generate `typr_edge.R`: an `edge_<Type>(invalid = FALSE)` function
+        /// per record and data frame type, returning its edge cases. Once the
+        /// file exists, later builds keep it up to date.
+        #[arg(long)]
+        edge: bool,
+        /// Target to build for (`r`, `rust`). Default: the first of `typr.toml [project] targets`.
+        #[arg(long, value_name = "TARGET")]
+        target: Option<String>,
+        /// Packaging of the `rust` target: `bin` (default), `lib`, `wasm`, `extendr`.
+        /// Default: `[rust] platform` in `typr.toml`.
+        #[arg(long, value_name = "PLATFORM")]
+        platform: Option<String>,
+    },
+    /// Build then execute the program with Rscript. With no file, runs the
+    /// project's `TypR/main.ty`.
+    Run {
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Profile R execution with Rprof and print a summary.
+        #[arg(long)]
+        profile: bool,
+        /// Emit runtime type-boundary assertions (typr_assert_type) in the generated R.
+        /// Test-only oracle, never a production mode (soundness_transpilation.md Phase A).
+        #[arg(long)]
+        checked: bool,
+        /// Escalate the base-R/S4 name-collision lint's warnings to build-failing
+        /// errors (soundness_transpilation.md Phase C).
+        #[arg(long)]
+        strict: bool,
+        /// Target to run (`r`, `rust`). Default: the first of `typr.toml [project] targets`.
+        #[arg(long, value_name = "TARGET")]
+        target: Option<String>,
+        /// Packaging of the `rust` target: `bin` (default), `lib`, `wasm`, `extendr`.
+        /// Default: `[rust] platform` in `typr.toml`.
+        #[arg(long, value_name = "PLATFORM")]
+        platform: Option<String>,
+    },
+    /// Build in test mode, then run the testthat suite through devtools.
+    Test {
+        /// Profile R execution with Rprof and print a summary.
+        #[arg(long)]
+        profile: bool,
+    },
+    /// Start an interactive REPL with syntax highlighting.
+    Repl,
+    /// Create a new TypR/R package project, with a uvr environment by default.
+    New {
+        name: String,
+        /// Do not set up a uvr environment (`uvr.toml`, `.uvr/library`).
+        #[arg(long)]
+        no_uvr: bool,
+    },
+    /// Install the R packages TypR needs (devtools, roxygen2, testthat).
     Init,
     /// Install R when it is missing, using rig in user mode (no administrator
     /// rights). Asks before downloading anything; `--yes` skips the question.
@@ -52,26 +133,104 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
-    New {
-        name: String,
-        /// Do not set up a uvr environment (`uvr.toml`, `.uvr/library`).
+    /// Replace this `typr` with a release published on GitHub (the latest stable
+    /// by default), after checking its SHA-256 against the release's
+    /// `checksums.txt`. Asks first; refuses a binary installed by Cargo,
+    /// Homebrew, Scoop, mise, asdf or Docker. Exit codes: 0 up to date or
+    /// upgraded, 1 update available (`--check`), 2 failed.
+    Upgrade {
+        /// Install nothing; exit 1 when an update is available.
         #[arg(long)]
-        no_uvr: bool,
+        check: bool,
+        /// Resolve the release and print the plan, without downloading it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Install this exact tag (`v0.6.3` or `0.6.3`), older ones included.
+        #[arg(long, value_name = "TAG")]
+        version: Option<String>,
+        /// Release channel: `stable` or `beta` (latest prerelease).
+        #[arg(long, value_name = "CHANNEL", default_value = "stable", value_parser = ["stable", "beta"])]
+        channel: String,
+        /// Do not ask for confirmation (CI).
+        #[arg(long, short)]
+        yes: bool,
+        /// Replace the binary even if a package manager or a `target/` build owns it.
+        #[arg(long)]
+        force: bool,
     },
-    Check {
+    /// Install or uninstall the project's R dependencies.
+    Pkg {
+        #[command(subcommand)]
+        pkg_command: PkgCommands,
+    },
+    /// Add an R package as a dependency and resolve its external type
+    /// definition into `typr.lock` when one is available.
+    Use { package_name: String },
+    /// List every Type Definition the `we-data-ch/registry` index has for a
+    /// package, ranked exactly as `typr types add`/`typr use` would pick
+    /// among them (registry.md §8.3, §13 J3) — a survey of the alternatives,
+    /// not a selection. Never fails a build: an unreachable registry or an
+    /// unlisted package are reported, not treated as errors.
+    Search { package: String },
+    /// Generate a `.ty` type definition for an *installed* R package by
+    /// introspecting its exports (arity, argument names, presence of `...`),
+    /// entirely at `#! tier: T3` — see `typR/registry.md` §6. Never fails a
+    /// build: a generated definition types every parameter and return value
+    /// as `Any`.
+    GenTypes {
+        package: String,
+        /// Directory to write `<package>.generated.ty` into (default: `ty/`).
+        #[arg(long, short, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
+    /// Resolve, cache, and vendor external Type Definitions for R packages —
+    /// see `typR/registry.md` §7 and `rfcs/0031-external-type-definitions.md`.
+    Types {
+        #[command(subcommand)]
+        types_command: TypesCommands,
+    },
+    /// Remove build artifacts and the `.typr_cache` directory.
+    Clean,
+    /// Generate .Rd documentation from the typed sources via SPG.
+    Document,
+    /// Build documentation (.Rd via SPG) then generate a pkgdown website.
+    Pkgdown,
+    /// Load the package into R with `devtools::load_all`.
+    Load,
+    /// Run CRAN-style package checks (`devtools::check`).
+    Cran,
+    /// Inspect the compilation pipeline stage by stage: the AST, the typed
+    /// context, the generated R, or the file layout (pass flags to narrow it).
+    Debug {
         #[arg(value_name = "FILE")]
-        file: Option<PathBuf>,
-        /// Check availability on one target only (`r`, `rust`) instead of every
-        /// target `typr.toml [project] targets` declares.
-        #[arg(long, value_name = "TARGET")]
-        target: Option<String>,
+        file: PathBuf,
+        #[arg(short, long)]
+        ast: bool,
+        #[arg(short = 'y', long)]
+        types: bool,
+        #[arg(short, long)]
+        r: bool,
+        #[arg(short, long)]
+        json: bool,
+        #[arg(short, long)]
+        files: bool,
     },
-    /// Print the typed intermediate representation of a file (rfcs/0000-compilation-targets.md,
+    /// Print the typed intermediate representation of a file (rfcs/0032-compilation-targets.md,
     /// Step 2): what a non-R backend reads. A debugging aid, not a build step; the text form is
     /// not stable. Constructs with no portable meaning show up as `unsupported (...)`.
     Ir {
         #[arg(value_name = "FILE")]
         file: PathBuf,
+    },
+    /// Print the type declarations of a file as a versioned JSON schema: refinements, literal
+    /// unions, nesting, `na`, and the `#!` annotations above each type. Reads no data.
+    Schema {
+        /// Defaults to the project's `TypR/main.ty`.
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Output JSON, the default and only format for now.
+        #[arg(long)]
+        json: bool,
     },
     /// Emit the block-graph view of a file (`visualization_graph_v2.md`): the program broken
     /// into typed blocks with their ports, wires, and cross-block `Ref`/`HasType`/`TypePosition`
@@ -95,104 +254,12 @@ enum Commands {
         #[arg(long, value_name = "PROJECTION")]
         projection: Option<String>,
     },
-    Build {
-        #[arg(value_name = "FILE")]
-        file: Option<PathBuf>,
-        /// Test build: expose `@testable` private members as `M$.test_<name>`.
-        #[arg(long)]
-        test: bool,
-        /// Disable the incremental-build cache (.typr_cache) and force a full rebuild.
-        #[arg(long)]
-        no_incremental: bool,
-        /// Emit runtime type-boundary assertions (typr_assert_type) in the generated R.
-        /// Test-only oracle, never a production mode (soundness_transpilation.md Phase A).
-        #[arg(long)]
-        checked: bool,
-        /// Escalate the base-R/S4 name-collision lint's warnings to build-failing
-        /// errors (soundness_transpilation.md Phase C).
-        #[arg(long)]
-        strict: bool,
-        /// Target to build for (`r`, `rust`). Default: the first of `typr.toml [project] targets`.
-        #[arg(long, value_name = "TARGET")]
-        target: Option<String>,
-        /// Packaging of the `rust` target: `bin` (default), `lib`, `wasm`, `extendr`.
-        /// Default: `[rust] platform` in `typr.toml`.
-        #[arg(long, value_name = "PLATFORM")]
-        platform: Option<String>,
+    /// Generate a Semantic Package Graph (spg.json) from the current project.
+    Spg {
+        /// Output path (default: spg.json).
+        #[arg(long, short, value_name = "FILE")]
+        output: Option<PathBuf>,
     },
-    Run {
-        #[arg(value_name = "FILE")]
-        file: Option<PathBuf>,
-        /// Profile R execution with Rprof and print a summary.
-        #[arg(long)]
-        profile: bool,
-        /// Emit runtime type-boundary assertions (typr_assert_type) in the generated R.
-        /// Test-only oracle, never a production mode (soundness_transpilation.md Phase A).
-        #[arg(long)]
-        checked: bool,
-        /// Escalate the base-R/S4 name-collision lint's warnings to build-failing
-        /// errors (soundness_transpilation.md Phase C).
-        #[arg(long)]
-        strict: bool,
-        /// Target to run (`r`, `rust`). Default: the first of `typr.toml [project] targets`.
-        #[arg(long, value_name = "TARGET")]
-        target: Option<String>,
-        /// Packaging of the `rust` target: `bin` (default), `lib`, `wasm`, `extendr`.
-        /// Default: `[rust] platform` in `typr.toml`.
-        #[arg(long, value_name = "PLATFORM")]
-        platform: Option<String>,
-    },
-    Debug {
-        #[arg(value_name = "FILE")]
-        file: PathBuf,
-        #[arg(short, long)]
-        ast: bool,
-        #[arg(short = 'y', long)]
-        types: bool,
-        #[arg(short, long)]
-        r: bool,
-        #[arg(short, long)]
-        json: bool,
-        #[arg(short, long)]
-        files: bool,
-    },
-    Test {
-        /// Profile R execution with Rprof and print a summary.
-        #[arg(long)]
-        profile: bool,
-    },
-    Pkg {
-        #[command(subcommand)]
-        pkg_command: PkgCommands,
-    },
-    /// Reproducible bug catalog (see cases/ and cases/README.md).
-    Case {
-        #[command(subcommand)]
-        case_command: CaseCommands,
-    },
-    /// Type-directed generative fuzzing (soundness_transpilation.md Phase B
-    /// Stage 2): generate well-typed programs, run them under `--checked`
-    /// through a real R execution, catalog genuine failures.
-    Fuzz {
-        #[command(subcommand)]
-        fuzz_command: FuzzCommands,
-    },
-    Document,
-    /// Build documentation (.Rd via SPG) then generate a pkgdown website.
-    Pkgdown,
-    Use {
-        package_name: String,
-    },
-    Load,
-    Cran,
-    /// Regenerate the standard library's .bin files from configs/std/*.ty
-    /// (default, no subcommand); `typr std doc` instead emits its documented
-    /// entities as an SPG-shaped JSON graph.
-    Std {
-        #[command(subcommand)]
-        std_command: Option<StdCommands>,
-    },
-    Clean,
     /// Inspect or invalidate the R-name cache (.typr_cache/r_names.json), the
     /// table of which R functions are S3/S4-generic that `typr build` uses to
     /// decide whether shadowing a name needs a generated `.default` fallback.
@@ -200,24 +267,13 @@ enum Commands {
         #[command(subcommand)]
         cache_command: CacheCommands,
     },
-    Repl,
-    /// Learn TypR step by step, like vimtutor: short lessons you complete in
-    /// your editor, graded by the compiler, each one leading into the docs.
-    ///
-    /// `typr tutor` creates a `typr-tutor/` folder (or resumes it) and tells
-    /// you which file to open. To learn with an AI assistant instead, connect
-    /// it to `typr mcp` and use its `tutor` prompt: same lessons, same grading.
-    Tutor {
+    /// Regenerate the standard library's .bin files from configs/std/*.ty
+    /// (default, no subcommand); `typr std doc` instead emits its documented
+    /// entities as an SPG-shaped JSON graph.
+    Std {
         #[command(subcommand)]
-        tutor_command: Option<TutorCommands>,
-        /// The tutor workspace folder.
-        #[arg(long, global = true, value_name = "DIR", default_value = "typr-tutor")]
-        dir: PathBuf,
+        std_command: Option<StdCommands>,
     },
-    Lsp,
-    /// Start an MCP server over stdio, exposing the compiler to AI agents
-    /// (`check` and `build` tools — see crates/typr-mcp).
-    Mcp,
     /// Print the syntax manifest — the single source of truth for TypR's
     /// lexemes — or render an editor grammar from it.
     ///
@@ -244,37 +300,41 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
-    /// Generate a Semantic Package Graph (spg.json) from the current project.
-    Spg {
-        /// Output path (default: spg.json).
-        #[arg(long, short, value_name = "FILE")]
-        output: Option<PathBuf>,
-    },
-    /// Generate a `.ty` type definition for an *installed* R package by
-    /// introspecting its exports (arity, argument names, presence of `...`),
-    /// entirely at `#! tier: T3` — see `typR/registry.md` §6. Never fails a
-    /// build: a generated definition types every parameter and return value
-    /// as `Any`.
-    GenTypes {
-        package: String,
-        /// Directory to write `<package>.generated.ty` into (default: `ty/`).
-        #[arg(long, short, value_name = "DIR")]
-        out: Option<PathBuf>,
-    },
-    /// Resolve, cache, and vendor external Type Definitions for R packages —
-    /// see `typR/registry.md` §7 and `rfcs/0031-external-type-definitions.md`.
-    Types {
+    /// Reproducible bug catalog (see cases/ and cases/README.md).
+    Case {
         #[command(subcommand)]
-        types_command: TypesCommands,
+        case_command: CaseCommands,
     },
-    /// List every Type Definition the `we-data-ch/registry` index has for a
-    /// package, ranked exactly as `typr types add`/`typr use` would pick
-    /// among them (registry.md §8.3, §13 J3) — a survey of the alternatives,
-    /// not a selection. Never fails a build: an unreachable registry or an
-    /// unlisted package are reported, not treated as errors.
-    Search {
-        package: String,
+    /// Architecture decision log: browse, record and revise decisions (see decisions/README.md).
+    Decision {
+        #[command(subcommand)]
+        decision_command: DecisionCommands,
     },
+    /// Type-directed generative fuzzing (soundness_transpilation.md Phase B
+    /// Stage 2): generate well-typed programs, run them under `--checked`
+    /// through a real R execution, catalog genuine failures.
+    Fuzz {
+        #[command(subcommand)]
+        fuzz_command: FuzzCommands,
+    },
+    /// Learn TypR step by step, like vimtutor: short lessons you complete in
+    /// your editor, graded by the compiler, each one leading into the docs.
+    ///
+    /// `typr tutor` creates a `typr-tutor/` folder (or resumes it) and tells
+    /// you which file to open. To learn with an AI assistant instead, connect
+    /// it to `typr mcp` and use its `tutor` prompt: same lessons, same grading.
+    Tutor {
+        #[command(subcommand)]
+        tutor_command: Option<TutorCommands>,
+        /// The tutor workspace folder.
+        #[arg(long, global = true, value_name = "DIR", default_value = "typr-tutor")]
+        dir: PathBuf,
+    },
+    /// Start a Language Server Protocol server over stdio for editor integration.
+    Lsp,
+    /// Start an MCP server over stdio, exposing the compiler to AI agents
+    /// (`check` and `build` tools — see crates/typr-mcp).
+    Mcp,
 }
 
 #[derive(Subcommand, Debug)]
@@ -407,6 +467,78 @@ enum CaseCommands {
 }
 
 #[derive(Subcommand, Debug)]
+enum DecisionCommands {
+    /// List decisions and the RFCs indexed from rfcs/. Filters combine.
+    List {
+        /// proposed|accepted|rejected|deprecated|superseded (RFCs: draft|accepted|...).
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        /// Only entries linking a document whose path contains this text.
+        #[arg(long)]
+        doc: Option<String>,
+        /// Only entries whose title or text contains this, case-insensitively.
+        #[arg(long)]
+        grep: Option<String>,
+        /// Leave out the RFCs indexed from rfcs/.
+        #[arg(long)]
+        no_rfcs: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one decision (`12`, `0012`) or RFC (`RFC-0028`, `RFC-rig`).
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record a new decision and print the file to fill in.
+    Add {
+        title: String,
+        /// Repeatable.
+        #[arg(long)]
+        tag: Vec<String>,
+        /// Linked document, relative to the repository root. Repeatable.
+        #[arg(long)]
+        doc: Vec<String>,
+        #[arg(long, default_value = "proposed")]
+        status: String,
+    },
+    /// Amend a decision that still stands: logs a dated note, optionally links documents.
+    Revise {
+        id: String,
+        #[arg(long)]
+        note: String,
+        /// Linked document, relative to the repository root. Repeatable.
+        #[arg(long)]
+        doc: Vec<String>,
+    },
+    /// Change a decision's status and log it.
+    Status {
+        id: String,
+        /// proposed|accepted|rejected|deprecated.
+        status: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Reverse a decision: creates its replacement and links the two; the old text is kept.
+    Supersede {
+        id: String,
+        /// Title of the new decision.
+        title: String,
+        /// Added to the tags inherited from the old decision. Repeatable.
+        #[arg(long)]
+        tag: Vec<String>,
+        /// Added to the documents inherited from the old decision. Repeatable.
+        #[arg(long)]
+        doc: Vec<String>,
+    },
+    /// Validate the log: format, dead document links, supersede links. Exits 1 on any problem.
+    Check,
+}
+
+#[derive(Subcommand, Debug)]
 enum TutorCommands {
     /// Grade a lesson file (default: the first lesson not passed yet).
     Check { lesson: Option<usize> },
@@ -504,11 +636,14 @@ fn skips_r_deps_check(command: &Option<Commands>) -> bool {
         command,
         // `cache` maintains typr's own R-name table; `refresh` needs Rscript
         // and says so itself when it is missing, but none of these need the
-        // package set (devtools/roxygen2) `warn_if_missing` checks for.
+        // package set (devtools/roxygen2/testthat) `warn_if_missing` checks for.
         // `syntax` renders grammars out of typr's own manifest — it never
         // touches a project, let alone R.
+        // `decision` only reads and writes Markdown files.
         Some(Commands::Init)
+            | Some(Commands::Decision { .. })
             | Some(Commands::SetupR { .. })
+            | Some(Commands::Upgrade { .. })
             | Some(Commands::Lsp)
             | Some(Commands::Mcp)
             | Some(Commands::Tutor { .. })
@@ -560,13 +695,14 @@ pub fn start() {
             no_incremental,
             checked,
             strict,
+            edge,
             target,
             platform,
         }) => match crate::project::build_target(file.as_deref(), target.as_deref()) {
             BuildTarget::Rust => rust_build(file.as_deref(), false, platform.as_deref()),
             _ => match file {
-                Some(path) => build_file(&path, test, checked, strict),
-                _ => build_project(test, no_incremental, checked, strict),
+                Some(path) => build_file(&path, test, checked, strict, edge),
+                _ => build_project(test, no_incremental, checked, strict, edge),
             },
         },
         // $ typr check
@@ -576,6 +712,8 @@ pub fn start() {
         },
         // $ typr ir
         Some(Commands::Ir { file }) => ir_file(&file),
+        // $ typr schema
+        Some(Commands::Schema { file, json: _ }) => schema_file(file.as_deref()),
         // $ typr test
         Some(Commands::Test { profile }) => test(profile),
         // $ typr new
@@ -586,6 +724,29 @@ pub fn start() {
         // $ typr setup-r
         Some(Commands::SetupR { version, yes, check }) => {
             let code = crate::toolchain::setup::setup_r(&crate::toolchain::setup::Options { version, yes, check });
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        // $ typr upgrade
+        Some(Commands::Upgrade {
+            check,
+            dry_run,
+            version,
+            channel,
+            yes,
+            force,
+        }) => {
+            use crate::upgrade::{upgrade, Channel, Options};
+            let channel = Channel::parse(&channel).unwrap_or(Channel::Stable);
+            let code = upgrade(&Options {
+                check,
+                dry_run,
+                version,
+                channel,
+                yes,
+                force,
+            });
             if code != 0 {
                 std::process::exit(code);
             }
@@ -724,6 +885,39 @@ pub fn start() {
                 .join()
                 .unwrap();
         }
+        // $ typr decision
+        Some(Commands::Decision { decision_command }) => match decision_command {
+            DecisionCommands::List {
+                status,
+                tag,
+                doc,
+                grep,
+                no_rfcs,
+                json,
+            } => crate::decisions::list(
+                crate::decisions::ListFilter {
+                    status,
+                    tag,
+                    doc,
+                    grep,
+                    no_rfcs,
+                },
+                json,
+            ),
+            DecisionCommands::Show { id, json } => crate::decisions::show(&id, json),
+            DecisionCommands::Add {
+                title,
+                tag,
+                doc,
+                status,
+            } => crate::decisions::add(&title, tag, doc, &status),
+            DecisionCommands::Revise { id, note, doc } => crate::decisions::revise(&id, &note, doc),
+            DecisionCommands::Status { id, status, note } => {
+                crate::decisions::set_status(&id, &status, note.as_deref())
+            }
+            DecisionCommands::Supersede { id, title, tag, doc } => crate::decisions::supersede(&id, &title, tag, doc),
+            DecisionCommands::Check => crate::decisions::check(),
+        },
         // $ typr syntax
         Some(Commands::Syntax {
             json,

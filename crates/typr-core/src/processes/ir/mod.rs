@@ -1,4 +1,4 @@
-//! Typed intermediate representation (rfcs/0000-compilation-targets.md, Step 2).
+//! Typed intermediate representation (rfcs/0032-compilation-targets.md, Step 2).
 //!
 //! The R backend goes straight from `Lang` to an R string. A second target cannot be built that
 //! way: it needs every node's type, and it must not depend on how R happens to spell things.

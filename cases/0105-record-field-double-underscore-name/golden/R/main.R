@@ -33,8 +33,14 @@ validate_Qq <- function(x) {
   if (!inherits(x[["a.b"]], "integer")) {
     stop("Validation failed for type Qq: field 'a.b' must be of class integer")
   }
+  if (anyNA(x[["a.b"]])) {
+    stop("Validation failed for type Qq: field 'a.b' must not contain NA")
+  }
   if (!inherits(x[["c"]], "integer")) {
     stop("Validation failed for type Qq: field 'c' must be of class integer")
+  }
+  if (anyNA(x[["c"]])) {
+    stop("Validation failed for type Qq: field 'c' must not contain NA")
   }
   x
 }

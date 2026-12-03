@@ -97,6 +97,121 @@ fn second_build_is_incremental() {
 }
 
 #[test]
+fn test_build_includes_unimported_modules_with_test_blocks() {
+    let project = scaffold_project("test_discovery");
+    fs::write(
+        project.join("TypR/orphan.ty"),
+        "mod helper;\nTest { let result <- 42; }\n",
+    )
+    .unwrap();
+
+    let normal = typr(&project, &["build"]);
+    assert!(normal.status.success(), "normal build failed: {:?}", normal);
+    assert!(
+        !project.join("tests/testthat/test-orphan.R").exists(),
+        "normal builds must not discover tests in unimported modules"
+    );
+    assert!(
+        !project.join("R/orphan.R").exists(),
+        "normal builds must not compile unimported test modules"
+    );
+
+    let built = typr(&project, &["build", "--test"]);
+    assert!(built.status.success(), "test build failed: {:?}", built);
+    assert!(
+        project.join("tests/testthat/test-orphan.R").exists(),
+        "test build should emit testthat files for unimported modules"
+    );
+    assert!(
+        project.join("R/orphan.R").exists(),
+        "test build should compile the module into the package R/ directory"
+    );
+
+    fs::write(project.join("TypR/late_test.ty"), "Test { let result <- 43; }\n").unwrap();
+    let rebuilt = typr(&project, &["build", "--test"]);
+    assert!(rebuilt.status.success(), "subsequent test build failed: {:?}", rebuilt);
+    assert!(
+        project.join("tests/testthat/test-late_test.R").exists(),
+        "test builds must discover newly added test modules despite an existing manifest"
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+const COORDS_TY: &str = "@pub\ntype Coords <- [2, int];\n\n\
+@pub\nlet default <- fn(): Coords { [0, 0] };\n\n\
+@pub\nlet right <- [1, 0];\n\n\
+@pub\nlet move <- fn(self: Coords, other: Coords): Coords { self + other };\n\n\
+Test {\n\ttest_that(\"Move works\", {\n\t\tlet center <- default();\n\t\tcenter.move(right);\n\t});\n}\n";
+
+#[test]
+fn test_build_binds_non_method_members_in_test_files() {
+    // `default` (zero-parameter fn) and `right` (plain value) are not S3
+    // methods: they only live in the module env, so the generated test file
+    // must bind them from `coords$.test_<name>` or testthat cannot find them.
+    let project = scaffold_project("test_preamble");
+    fs::write(project.join("TypR/coords.ty"), COORDS_TY).unwrap();
+
+    // A stale test file without preamble (as an older single-file build left
+    // behind) must be regenerated, even with an up-to-date manifest.
+    let first = typr(&project, &["build", "--test"]);
+    assert!(first.status.success(), "test build failed: {:?}", first);
+    let test_file = project.join("tests/testthat/test-coords.R");
+    fs::write(&test_file, "test_that(\"stale\", { default() })\n").unwrap();
+
+    let rebuilt = typr(&project, &["build", "--test"]);
+    assert!(rebuilt.status.success(), "test rebuild failed: {:?}", rebuilt);
+    let content = fs::read_to_string(&test_file).unwrap();
+    assert!(
+        content.contains("default <- coords$`.test_default`"),
+        "zero-parameter fn must be bound in the test file: {content}"
+    );
+    assert!(
+        content.contains("right <- coords$`.test_right`"),
+        "plain @pub value must be bound in the test file: {content}"
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
+fn single_file_test_build_is_refused_in_a_project() {
+    let project = scaffold_project("file_test_build");
+    fs::write(project.join("TypR/coords.ty"), COORDS_TY).unwrap();
+
+    let out = typr(&project, &["build", "--test", "TypR/coords.ty"]);
+    assert!(
+        !out.status.success(),
+        "single-file test build must fail in a project: {:?}",
+        out
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("typr test"),
+        "error should point to `typr test`: {stderr}"
+    );
+    assert!(
+        !project.join("tests/testthat/test-coords.R").exists(),
+        "a refused build must not write test files"
+    );
+    assert!(
+        !project.join("coords.R").exists(),
+        "a refused build must not write R files"
+    );
+
+    // Outside a project, single-file test builds keep working.
+    let _ = fs::remove_file(project.join("DESCRIPTION"));
+    let standalone = typr(&project, &["build", "--test", "TypR/coords.ty"]);
+    assert!(
+        standalone.status.success(),
+        "standalone test build failed: {:?}",
+        standalone
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
 fn no_incremental_forces_full_rebuild() {
     let project = scaffold_project("no_incremental");
 

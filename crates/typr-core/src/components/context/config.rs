@@ -44,7 +44,7 @@ impl fmt::Display for Environment {
     }
 }
 
-/// A compilation target (rfcs/0000-compilation-targets.md §1): a language with
+/// A compilation target (rfcs/0032-compilation-targets.md §1): a language with
 /// its own semantics implementation. `R` is what TypR has always produced;
 /// `Rust` is declarable and checked (availability) but has no backend yet; `JS`
 /// stays dormant.

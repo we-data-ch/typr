@@ -18,7 +18,7 @@
 | `coherence` | aligned versions, no committed binaries |
 | `editors` | the VS Code extension compiles, the R package is analyzable |
 
-`RUST_MIN_STACK=8388608` matters more than it looks. Type checking is recursive, and it overflows the default 2 MB stack on at least one test. CI sets it for you. Locally, export it yourself if `cargo test` ever dies with a `stack overflow`.
+`cargo test` runs on the default 2 MB test-thread stack, in CI and locally: don't set `RUST_MIN_STACK`. Type checking and transpiling are recursive, one frame per nested expression, so a stack overflow in a test usually means one of those frames grew. `typing_impl`, `eval` and `<Lang as RTranslatable>::to_r` keep every match arm as a call to an `#[inline(never)]` function for that reason. Add new arms the same way, not as a body written inline.
 
 ## Proposing a language change (RFC)
 

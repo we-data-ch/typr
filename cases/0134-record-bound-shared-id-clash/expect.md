@@ -2,4 +2,4 @@
 
 Sans tag, `x` et `y` partagent un seul type : deux formes différentes sont refusées (T049).
 
-Voir `rfcs/0000-record-bound-generics.md`.
+Voir `rfcs/0035-record-bound-generics.md`.

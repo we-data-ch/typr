@@ -37,8 +37,7 @@ Fixes #NNNN
 
 These mirror the CI jobs and they block merge anyway. Check them before so you don't wait on CI:
 
-- [ ] `cargo test --workspace` passes locally.
-      *(Note: `export RUST_MIN_STACK=8388608` first, type checking recursion overflows the default 2 MB stack.)*
+- [ ] `cargo test --workspace` passes locally, without `RUST_MIN_STACK`.
 - [ ] `cargo fmt --all` applied.
 - [ ] `typr case run` shows no 'REGRESS'.
 - [ ] No binaries committed; versions stay aligned (CI `coherence`).

@@ -1,4 +1,4 @@
-Differential case (rfcs/0000-compilation-targets.md §8, Step 5): monomorphised generic functions
+Differential case (rfcs/0032-compilation-targets.md §8, Step 5): monomorphised generic functions
 (one instance per call-site type), a generic record (`Box<T>`), higher-order generics and closures
 capturing their environment. Scalars are wrapped in vectors: a boxed scalar prints differently on
 `r` (case 0112).

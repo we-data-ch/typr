@@ -23,7 +23,7 @@ pub struct FunctionMeta {
     /// `since`.
     pub until: Option<String>,
     /// `#! targets: r, rust` — the targets the entry is available on
-    /// (rfcs/0000-compilation-targets.md §4). `None`: not declared, which means
+    /// (rfcs/0032-compilation-targets.md §4). `None`: not declared, which means
     /// `r` only. Unknown target names are dropped here; they are rejected where
     /// the sources are authored (`@target`, `@extern`).
     pub targets: Option<std::collections::BTreeSet<crate::components::context::config::Target>>,

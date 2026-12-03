@@ -5,6 +5,8 @@
 mod cache;
 mod cases;
 mod cli;
+mod decisions;
+mod download;
 mod engine;
 mod format_r;
 mod fuzz;
@@ -30,6 +32,7 @@ mod toolchain;
 mod tutor;
 mod type_definition;
 mod type_registry;
+mod upgrade;
 mod vignette_renderer;
 
 fn main() {

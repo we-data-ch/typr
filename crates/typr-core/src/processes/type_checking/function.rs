@@ -265,6 +265,11 @@ fn substitute_generics(typ: &Type, subs: &std::collections::HashMap<String, Type
         Type::Tuple(ts, h) => Type::Tuple(ts.iter().map(go).collect(), h.clone()),
         Type::Tag(n, inner, h) => Type::Tag(n.clone(), Box::new(go(inner)), h.clone()),
         Type::Multi(inner, h) => Type::Multi(Box::new(go(inner)), h.clone()),
+        Type::Refined(base, set, h) => Type::Refined(Box::new(go(base)), set.clone(), h.clone()),
+        // `[#N, T] & length(> 0)` is still an intersection before reduction.
+        Type::Operator(op, left, right, h) => {
+            Type::Operator(op.clone(), Box::new(go(left)), Box::new(go(right)), h.clone())
+        }
         Type::Alias(n, params, o, h) => Type::Alias(n.clone(), params.iter().map(go).collect(), *o, h.clone()),
         _ => typ.clone(),
     }

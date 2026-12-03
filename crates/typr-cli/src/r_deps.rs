@@ -1,4 +1,4 @@
-//! Startup check for the R packages TypR needs (`devtools`, `testthat`).
+//! Startup check for the R packages TypR needs (`devtools`, `roxygen2`, `testthat`).
 //!
 //! Every `typr` invocation (except `lsp`, `init` and `std`) runs
 //! [`warn_if_missing`], which prints a one-line hint pointing at `typr init`
@@ -34,9 +34,9 @@ const RED: &str = "\x1b[31m";
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
-/// R packages TypR's own toolchain calls into (`devtools::document`,
-/// `devtools::test` → `testthat`).
-pub const REQUIRED_PACKAGES: [&str; 2] = ["devtools", "testthat"];
+/// R packages TypR's own toolchain calls into (`devtools::document` →
+/// `roxygen2`, `devtools::test` → `testthat`).
+pub const REQUIRED_PACKAGES: [&str; 3] = ["devtools", "roxygen2", "testthat"];
 
 /// Bump when the cache layout changes.
 pub const CACHE_FORMAT_VERSION: u32 = 1;
@@ -307,6 +307,13 @@ pub fn init() {
         std::process::exit(1);
     }
 
+    // uvr is checked even when every R package is already present: it is the
+    // tool that manages them, so a missing uvr is worth reporting right away.
+    if let Err(msg) = crate::toolchain::require_uvr() {
+        eprintln!("{RED}error{RESET}: {msg}");
+        std::process::exit(1);
+    }
+
     if status.missing.is_empty() {
         println!(
             "{GREEN}✓{RESET} All required R packages are already installed ({}).",
@@ -407,6 +414,12 @@ mod tests {
         let lib = tmp_dir("scan");
         fake_package(&lib, "devtools");
 
+        assert_eq!(
+            scan(std::slice::from_ref(&lib)),
+            vec!["roxygen2".to_string(), "testthat".to_string()]
+        );
+
+        fake_package(&lib, "roxygen2");
         assert_eq!(scan(std::slice::from_ref(&lib)), vec!["testthat".to_string()]);
 
         fake_package(&lib, "testthat");

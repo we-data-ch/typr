@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "Type fab not defined"
+[[rule]]
+file = "@run"
+must_contain = "Type strin not defined"
+[[rule]]
+file = "@run"
+must_contain = "Type boo not defined"
+[[rule]]
+file = "@run"
+must_contain = "Type numbr not defined"

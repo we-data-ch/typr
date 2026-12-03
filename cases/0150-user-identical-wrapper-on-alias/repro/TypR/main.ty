@@ -1,0 +1,5 @@
+type Coords <- [2, int];
+@extern base::identical: (x: T, y: T) -> bool;
+let a: Coords <- [1, 1];
+let same <- fn(x: T, y: T): bool { identical(x, y) };
+print(same(a, [1, 1]));

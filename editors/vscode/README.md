@@ -28,9 +28,9 @@ When the `typr` binary is available, the extension provides:
 |---------|-------------|----------|
 | `typR: Check Project` | Run type checking on the project | `Ctrl+Shift+C` |
 | `typR: Build Project` | Build the project | `Ctrl+Shift+B` |
-| `typR: Run Project` | Run the project | `F5` |
+| `TypR: Run` | Run the current file standalone, or its project when it is under `TypR/` | `F5` |
+| `TypR: Run Project` | Run the project containing the current file | - |
 | `typR: Check Current File` | Run type checking on current file | - |
-| `typR: Run Current File` | Run the current file | - |
 | `typR: Restart Language Server` | Restart the LSP server | - |
 
 ## Requirements
@@ -44,6 +44,7 @@ When the `typr` binary is available, the extension provides:
 | `typr.path` | string | `"typr"` | Path to the typr binary |
 | `typr.enableLsp` | boolean | `true` | Enable/disable the language server |
 | `typr.trace.server` | string | `"off"` | LSP trace level (`off`, `messages`, `verbose`) |
+| `typr.run.standaloneMode` | string | `"temporary"` | Standalone mode: `temporary` (`typr file.ty`) or `persistent` (`typr run file.ty`). Project runs always use `typr run` from the project root. |
 
 ## Installation
 

@@ -8,20 +8,19 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_MIN_STACK: 8388608
 
 jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         
       - name: Cache cargo
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/bin/
@@ -46,10 +45,10 @@ jobs:
     name: Build Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         
       - name: Build
         run: cargo build --release
@@ -58,7 +57,7 @@ jobs:
     name: Version coherence
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Cargo.toml et les éditeurs doivent porter la même version
         run: |
@@ -92,9 +91,9 @@ jobs:
     name: Editors build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
 
@@ -181,10 +180,10 @@ jobs:
     name: Regression catalog
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install R and the packages the cases exercise
         run: |
@@ -213,7 +212,7 @@ jobs:
     name: Packaging (générateur Homebrew)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Installer shellcheck
         run: |
@@ -234,22 +233,20 @@ jobs:
       - name: render.sh — suite de tests
         run: bash packaging/homebrew/tests/run-tests.sh
 
-  # Les manifestes WinGet et Scoop sont validés ici sur la fixture, donc sans
-  # réseau et sans release : c'est le même code de substitution que la release
-  # exercera, avec des empreintes factices. Ce que la fixture ne peut pas
-  # vérifier — WinGet qui installe vraiment, Scoop qui télécharge et vérifie une
-  # empreinte — appartient au job `winget` et au job `scoop` de release.yml, qui
-  # travaillent sur une release publiée.
+  # Le manifeste Scoop est validé ici sur la fixture, donc sans réseau et sans
+  # release : c'est le même code de substitution que la release exercera, avec
+  # des empreintes factices. Ce que la fixture ne peut pas vérifier — Scoop qui
+  # télécharge et vérifie une empreinte — appartient au job `scoop` de
+  # release.yml, qui travaille sur une release publiée.
   #
-  # `packaging/tests/validate-schemas.py` valide contre les JSON Schema officiels
-  # de winget-pkgs et de Scoop, téléchargés depuis leurs dépôts : winget-pkgs
-  # n'accepte que le sien, et un schéma recopié ici validerait moins que ce qui
-  # sera exigé dès la version suivante.
+  # `packaging/tests/validate-schemas.py` valide contre le JSON Schema officiel
+  # de Scoop, téléchargé depuis son dépôt : un schéma recopié ici validerait
+  # moins que ce qui sera exigé dès la version suivante.
   packaging-win:
-    name: Packaging (WinGet + Scoop)
+    name: Packaging (Scoop)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Installer shellcheck
         run: |
@@ -257,13 +254,13 @@ jobs:
           sudo apt-get install -y shellcheck
 
       - name: Installer les dépendances de validation
-        run: python3 -m pip install --user --upgrade pyyaml jsonschema
+        run: python3 -m pip install --user --upgrade jsonschema
 
       - name: Cache des schémas officiels
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/typr-packaging/schemas
-          key: winget-scoop-schemas-${{ hashFiles('packaging/**/*.in') }}
+          key: scoop-schemas-${{ hashFiles('packaging/**/*.in') }}
 
       - name: render.sh — shellcheck
         run: shellcheck -s sh packaging/render.sh
@@ -282,15 +279,14 @@ jobs:
 
       # La suite tolère que les schémas soient indisponibles — le réseau peut
       # tomber, et une suite qui échoue pour ça n'apprend rien. Ici, hors de la
-      # suite, la validation est obligatoire : un manifeste que winget-pkgs ou le
-      # dépôt Scoop refuseraient doit arrêter la PR, pas la release.
-      - name: Manifestes rendus — schémas officiels
+      # suite, la validation est obligatoire : un manifeste que Scoop refuserait
+      # doit arrêter la PR, pas la release.
+      - name: Manifestes rendus — schéma officiel
         run: |
           set -euo pipefail
           packaging/render.sh \
             --tag v9.9.9 \
             --checksums packaging/tests/fixtures/checksums-v9.9.9.txt \
-            --release-date 2026-01-02 \
             --out rendered
           python3 packaging/tests/validate-schemas.py rendered
 
@@ -309,7 +305,7 @@ jobs:
     name: Packaging (audit Homebrew)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Rendre la formule depuis la fixture
         run: |
@@ -341,7 +337,7 @@ jobs:
     name: Install scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # La suite Unix tourne nativement : `sh` et `dash` existent sur le runner,
       # et c'est `sh` qui interprète le script chez la plupart des utilisateurs.
@@ -394,7 +390,7 @@ jobs:
     name: Install scripts (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Le script s'exécute et distingue ses deux codes d'échec
         shell: pwsh
@@ -426,7 +422,7 @@ jobs:
     # un push sur une PR laisserait une page d installation qui peut mentir.
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Vérifier le jeton de déploiement
         env:

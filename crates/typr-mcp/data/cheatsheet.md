@@ -16,12 +16,36 @@ A side-by-side comparison of R and TypR.
 | Lists | `list(a = 1, b = 2)`, no validation | `list{a=1, b=2}` generates a real constructor + validator (`as.T`, `validate_T`) |
 | Sum types | no native type — ad-hoc `class` conventions | tags `.A(T) \| .B` + exhaustive `match` |
 | Method dispatch | `UseMethod`/S3, or `$` on R6/environment objects | general UFCS: `x.f(y)` ≡ `f(x, y)` for *any* type |
+| Value constraints | `stopifnot(x > 0)` written by hand | refinements in the type: `int & (> 0)`, `[char] & length(> 0)`, proven at compile time or checked at run time |
+| Input validation | written by hand | `x as! T` calls the generated `validate_T(x)` |
 | Interfaces | no formal notion | `interface { ... }` + structural validator `I(x)` at compile time |
 | Pattern matching | `switch()`, barely typed | `match` with tag/type/record/tuple/wildcard patterns |
 | Modules | packages / `local()` / ad-hoc environments | `module M { ... }` → R environment, explicit `@pub` visibility |
 | Generics | none (dynamic S3 dispatch) | type parameters `T`, kind sigils (`%R @I ^S ?B #N`) |
 | Mutation | `x <- f(x)` explicit | `expr!;` sugar + `State` for real shared mutation |
 | Output | R directly executed | transpiles to idiomatic R (`R/*.R`) — 100% of generated R is readable and executable as-is |
+
+---
+
+## Refinements and data validation
+
+```typr
+type Sale <- list {
+  product: "apple" | "pear",
+  quantity: int & (> 0) & (< 100),
+  price: num & (>= 0.5),
+  discount: num | na,
+  tags: [char] & length(> 0)
+};
+
+let read_sale <- fn(raw: Any): Sale { raw as! Sale };   # validated at run time
+```
+
+`quantity` and `price` bound a value, `tags` bounds a length, and `discount` accepts `NA`
+only because of `| na`. Properties are `(> c)`, `(>= c)`, `(< c)`, `(<= c)` on `int` and `num`, and `length(n)`,
+`length(> n)`... on vectors and data frames. There is no `!=`, `==` or free predicate. See
+[Refinements](refinements.md), and [Export a schema](schema.md) for `typr schema` and the
+`#! gen` annotations.
 
 ---
 

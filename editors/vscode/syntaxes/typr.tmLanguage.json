@@ -474,7 +474,7 @@
       ]
     },
     "types.modifier": {
-      "comment": "Prefix of a record or data-frame type (`exact list{a: int}`): a closed record (`parsing/types.rs::exact_type`, rfcs/0000-record-bound-generics.md).",
+      "comment": "Prefix of a record or data-frame type (`exact list{a: int}`): a closed record (`parsing/types.rs::exact_type`, rfcs/0035-record-bound-generics.md).",
       "patterns": [
         {
           "match": "(?<![A-Za-z0-9_])(exact)(?![A-Za-z0-9_])",
@@ -483,10 +483,10 @@
       ]
     },
     "types.primitive": {
-      "comment": "`logic` is the accepted alias of `bool` (`parsing/types.rs::boolean_type`).",
+      "comment": "The R names `integer`, `numeric`, `character`, `logical` (plus `logic` and `boolean`) are synonyms of the short forms (`parsing/types.rs`).",
       "patterns": [
         {
-          "match": "(?<![A-Za-z0-9_])(Empty|logic|Self|bool|char|Any|int|num)(?![A-Za-z0-9_])",
+          "match": "(?<![A-Za-z0-9_])(character|boolean|integer|logical|numeric|Empty|logic|Self|bool|char|Any|int|num)(?![A-Za-z0-9_])",
           "name": "support.type.primitive.typr"
         }
       ]

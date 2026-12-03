@@ -24,6 +24,8 @@ validate_Df <- function(x) {
     stop(paste0("Validation failed for type Df: missing columns: ", paste(missing_fields, collapse = ", ")))
   }
   if (!inherits(x[["id"]], "integer")) stop("Validation failed for type Df: column 'id' must be of class integer")
+  if (anyNA(x[["id"]])) stop("Validation failed for type Df: column 'id' must not contain NA")
   if (!inherits(x[["name"]], "character")) stop("Validation failed for type Df: column 'name' must be of class character")
+  if (anyNA(x[["name"]])) stop("Validation failed for type Df: column 'name' must not contain NA")
   x
 }

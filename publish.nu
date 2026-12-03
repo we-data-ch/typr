@@ -42,6 +42,12 @@ def write-version [v: string] {
   validate-version $v
   # Ne remplace la ligne `version` qu'à l'intérieur du bloc [workspace.package]
   sed -i $"/^\\[workspace\\.package\\]/,/^\\[/ s/^version = .*/version = \"($v)\"/" $CARGO_FILE
+  # Les dépendances internes (`typr-core = { path = ..., version = "0.6" }`) portent
+  # un X.Y que cargo compare au registre : si on ne les suit pas, un bump `minor`
+  # ou `major` casse `cargo check` (« failed to select a version … ^0.6 »).
+  let xy = ($v | split row "." | first 2 | str join ".")
+  let script = (r#'s/^(typr[a-z-]* = \{ path = "[^"]*", version = ")[^"]*"/\1XY"/'# | str replace "XY" $xy)
+  sed -E -i $script $CARGO_FILE
   sync-editors $v
 }
 

@@ -1,4 +1,4 @@
-//! Integration tests for the `rust` target (rfcs/0000-compilation-targets.md, Step 3):
+//! Integration tests for the `rust` target (rfcs/0032-compilation-targets.md, Step 3):
 //! `typr run --target rust` type-checks, lowers to the typed IR, writes a Cargo project under
 //! `target/rust/` and runs the binary. Each test drives the real `typr` binary on a scratch
 //! project, like `tests/r_name_lint.rs`. They need `cargo` on the PATH (always true under
