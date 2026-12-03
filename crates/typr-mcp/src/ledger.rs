@@ -698,6 +698,11 @@ fn lint_case(text: &str) -> Vec<LintIssue> {
     if string("found_in").is_none() {
         issues.push(warning("no `found_in`: the version in which it was observed"));
     }
+    if string("found_in").is_some() && string("shipped_in").is_none() {
+        issues.push(warning(
+            "no `shipped_in`: the version that shipped the behaviour (needed for the escape rate)",
+        ));
+    }
     issues
 }
 

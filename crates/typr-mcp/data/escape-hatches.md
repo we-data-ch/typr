@@ -40,7 +40,22 @@ R {
 
 `R { ... }` captures its body verbatim (balanced braces, like `function(...)`), and transpiles to a plain R block `{ ... }` — which already evaluates to the value of its last instruction, so no wrapper or call is emitted.
 
-This is the preferred form for idiomatic R that is difficult to type (pipes `%>%`/`|>`, dplyr NSE, formulas `~`, etc.) when you just want a value without worrying about the type system.
+Use `R { ... }` only as a **last resort for the smallest unavoidable interop fragment** (dplyr NSE, formulas `~`, a package call with no typed signature yet). Keep a typed TypR signature around it, and convert inputs/outputs at the boundary. Before reaching for `R { ... }`, look for a typed TypR or `typr://stdlib` equivalent.
+
+**Do not** wrap an entire function body in `R { ... }` when the logic can be written in TypR:
+
+```typr
+// Avoid: typed shell, untyped body
+fn mean_pos(xs: [num]): num {
+  R { mean(xs[xs > 0]) }
+}
+
+// Prefer: typed TypR body; use R { } only for the untyped fragment
+fn mean_pos(xs: [num]): num {
+  let pos <- xs |> filter(fn(x: num): bool { x > 0.0 });
+  mean(pos)
+}
+```
 
 ---
 
@@ -80,7 +95,7 @@ Vectorial blocks are re-parsed as a sequence of TypR elements (literals, calls, 
 |------|--------------|----------|
 | `extern` | signature yes, body no | Typed interop with existing R functions |
 | `function(...)` | no | Untyped R functions |
-| `R { }` | no | Idiomatic R values (pipes, NSE, formulas) |
+| `R { }` | no | Smallest unavoidable untyped fragment (NSE, formulas, missing typed binding); not a whole function body |
 | `JS { }` | no | JavaScript target |
 | `@{ }@` | partially (TypR elements only) | Lightweight vectorial expressions |
 | `Class(...)` | naming only | Referencing existing R classes |
