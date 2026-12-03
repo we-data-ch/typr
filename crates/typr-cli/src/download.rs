@@ -124,6 +124,13 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Lowercase hex SHA-256 of an arbitrary byte slice.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The lowercase SHA-256 that a `sha256sum`-style `checksums.txt` lists for
 /// exactly `asset` (`<hash>  <name>` or `<hash> *<name>`). A missing line, a
 /// duplicated one, or a hash that is not 64 hex digits is an error: no regex,

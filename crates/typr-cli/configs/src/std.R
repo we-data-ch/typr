@@ -170,11 +170,27 @@ typr_coerce_bool <- function(x, type = "", path = "") {
                              type, path, format(x)))
 }
 
+typr_coerce_each <- function(x, helper, type = "", path = "") {
+  if (is.null(x) || identical(x, NA)) return(x)
+  elements <- typr_elements(x)
+  for (i in seq_along(elements)) {
+    element_path <- sprintf("%s[%d]", path, i)
+    elements[[i]] <- helper(elements[[i]], type, element_path)
+  }
+  if (is.data.frame(x)) x else elements
+}
+
 # Préfixe l'échec d'un raffinement par le type et le champ concernés.
 typr_check_refinement <- function(type, path, expected, what, check, actual = NULL) {
   tryCatch(check, error = function(e) {
     if (is.null(actual)) actual <- ""
-    typr_fail(type, path, "refinement", expected, format(actual), paste0(what, ": ", conditionMessage(e)))
+    if (nzchar(path)) {
+      message <- paste0(what, ": ", conditionMessage(e))
+    } else {
+      detail <- sub("^.*: (value|length) ", "\\1 ", conditionMessage(e))
+      message <- sprintf("Validation failed for type %s: %s", type, detail)
+    }
+    typr_fail(type, path, "refinement", expected, format(actual), message)
   })
 }
 

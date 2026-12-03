@@ -11,6 +11,7 @@ use crate::components::context::Context;
 use crate::components::language::r_name_string;
 use crate::components::language::var::Var;
 use crate::components::r#type::argument_type::ArgumentType;
+use crate::components::r#type::refinement::RefinementSet;
 use crate::components::r#type::tbool::Tbool;
 use crate::components::r#type::tchar::Tchar;
 use crate::components::r#type::tint::Tint;
@@ -95,24 +96,121 @@ pub fn coerce_fields(context: &Context, type_name: &str, fields: &[&ArgumentType
     for field in fields {
         let name = r_name_string(&field.get_argument_str());
         let typ = field.body_type();
-        let base = match &typ {
-            Type::Alias(alias_name, params, _, _) => resolve_alias(context, alias_name, params).unwrap_or(typ),
-            _ => typ,
-        };
-        let helper = match base {
-            Type::Integer(..) => Some("typr_coerce_int"),
-            Type::Number(..) => Some("typr_coerce_num"),
-            Type::Boolean(..) => Some("typr_coerce_bool"),
-            _ => None,
-        };
-        if let Some(helper) = helper {
-            lines.push(format!(
-                "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- {}(x[[\"{}\"]], \"{}\", \"{}\")",
-                name, name, name, helper, name, escape_r_string_content(type_name), name
-            ));
-        }
+        coerce_field(context, type_name, &name, &typ, &mut lines);
     }
     lines.join("\n") + if lines.is_empty() { "" } else { "\n" }
+}
+
+#[derive(Clone, Copy)]
+enum CoercionBase {
+    Int,
+    Num,
+    Bool,
+    Char,
+}
+
+fn coercion_base(context: &Context, typ: &Type, visited: &mut HashSet<String>) -> Option<CoercionBase> {
+    match typ {
+        Type::Integer(..) => Some(CoercionBase::Int),
+        Type::Number(..) => Some(CoercionBase::Num),
+        Type::Boolean(..) => Some(CoercionBase::Bool),
+        Type::Char(..) => Some(CoercionBase::Char),
+        Type::Alias(name, params, _, _) => {
+            if !visited.insert(name.clone()) {
+                return None;
+            }
+            let resolved = resolve_alias(context, name, params);
+            let base = resolved
+                .or_else(|| match reduce_type(context, typ) {
+                    reduced if !matches!(reduced, Type::Alias(..)) => Some(reduced),
+                    _ => None,
+                })
+                .and_then(|definition| coercion_base(context, &definition, visited));
+            visited.remove(name);
+            base
+        }
+        Type::Refined(base, _, _) | Type::Exact(base, _) => coercion_base(context, base, visited),
+        Type::Operator(TypeOperator::Intersection, ..) => {
+            let reduced = reduce_type(context, typ);
+            if matches!(reduced, Type::Operator(TypeOperator::Intersection, ..)) {
+                None
+            } else {
+                coercion_base(context, &reduced, visited)
+            }
+        }
+        Type::Operator(TypeOperator::Union, ..) => {
+            let mut members: Vec<Type> = flatten_operator_union(typ).into_iter().collect();
+            members.retain(|member| !matches!(member, Type::NA(_) | Type::Null(_)));
+            if members.is_empty() {
+                return None;
+            }
+            let mut result = None;
+            for member in members {
+                let base = coercion_base(context, &member, visited);
+                if let Some(base) = base {
+                    let same = match (&result, base) {
+                        (None, _) => true,
+                        (Some(CoercionBase::Int), CoercionBase::Int)
+                        | (Some(CoercionBase::Num), CoercionBase::Num)
+                        | (Some(CoercionBase::Bool), CoercionBase::Bool)
+                        | (Some(CoercionBase::Char), CoercionBase::Char) => true,
+                        _ => false,
+                    };
+                    if !same {
+                        return None;
+                    }
+                    result = Some(base);
+                } else if matches!(member, Type::Integer(Tint::Unknown, _)
+                    | Type::Number(Tnum::Unknown, _)
+                    | Type::Boolean(Tbool::Unknown, _)
+                    | Type::Char(Tchar::Unknown, _))
+                {
+                    return None;
+                }
+            }
+            result
+        }
+        Type::Vec(_, _, element, _) => coercion_base(context, element, visited),
+        _ => None,
+    }
+}
+
+fn coerce_field(context: &Context, type_name: &str, name: &str, typ: &Type, lines: &mut Vec<String>) {
+    match typ {
+        Type::Vec(_, _, element, _) => {
+            let mut visited = HashSet::new();
+            if let Some(base) = coercion_base(context, element, &mut visited) {
+                if matches!(base, CoercionBase::Int | CoercionBase::Num | CoercionBase::Bool) {
+                    let helper = match base {
+                        CoercionBase::Int => "typr_coerce_int",
+                        CoercionBase::Num => "typr_coerce_num",
+                        CoercionBase::Bool => "typr_coerce_bool",
+                        CoercionBase::Char => unreachable!(),
+                    };
+                    lines.push(format!(
+                        "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- typr_coerce_each(x[[\"{}\"]], {}, \"{}\", \"{}\")",
+                        name, name, name, name, helper, escape_r_string_content(type_name), name
+                    ));
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut visited = HashSet::new();
+    if let Some(base) = coercion_base(context, typ, &mut visited) {
+        let helper = match base {
+            CoercionBase::Int => "typr_coerce_int",
+            CoercionBase::Num => "typr_coerce_num",
+            CoercionBase::Bool => "typr_coerce_bool",
+            CoercionBase::Char => return,
+        };
+        lines.push(format!(
+            "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- {}(x[[\"{}\"]], \"{}\", \"{}\")",
+            name, name, name, helper, name, escape_r_string_content(type_name), name
+        ));
+    }
 }
 
 /// The value under check: how R reads it and how messages name it.
@@ -147,11 +245,15 @@ impl Checker<'_> {
 
     /// `Validation failed for type T: field 'f'`, without the quotes.
     fn what(&self, target: &Target) -> String {
-        let kind = if self.column { "column" } else { "field" };
-        format!(
-            "Validation failed for type {}: {} '{}'",
-            self.type_name, kind, target.path
-        )
+        if target.path.is_empty() {
+            format!("Validation failed for type {}: value", self.type_name)
+        } else {
+            let kind = if self.column { "column" } else { "field" };
+            format!(
+                "Validation failed for type {}: {} '{}'",
+                self.type_name, kind, target.path
+            )
+        }
     }
 
     fn fail_unless(&self, condition: &str, target: &Target, message: &str) -> String {
@@ -210,14 +312,23 @@ impl Checker<'_> {
                     target.accessor.clone()
                 };
                 let call = wrap_set(value, set, &self.location());
-                out.push(self.refinement_check(target, call));
+                out.push(self.refinement_check(target, call, set));
             }
             _ => {}
         }
     }
 
-    fn refinement_check(&self, target: &Target, call: String) -> String {
-        let expected = "refinement";
+    fn refinement_check(&self, target: &Target, call: String, set: &RefinementSet) -> String {
+        let expected = set
+            .to_string()
+            .split(" & ")
+            .map(|part| {
+                part.strip_prefix('(')
+                    .and_then(|part| part.strip_suffix(')'))
+                    .unwrap_or(part)
+            })
+            .collect::<Vec<_>>()
+            .join(" & ");
         format!(
             "typr_check_refinement(\"{}\", \"{}\", \"{}\", {}, {call}, {})",
             escape_r_string_content(self.type_name),
@@ -420,7 +531,7 @@ impl Checker<'_> {
         if !lengths.is_trivial() {
             let value = format!("typr_unwrap({})", target.accessor);
             let call = wrap_set(value, &lengths, &self.location());
-            out.push(self.refinement_check(target, call));
+            out.push(self.refinement_check(target, call, &lengths));
         }
         self.loops += 1;
         let local = format!("v{}", self.loops);

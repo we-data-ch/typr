@@ -19,6 +19,10 @@ type Sale <- list {
   others: [Address]
 };
 type Sales <- dataframe[#N]{ qty: int & (> 0), cat: "a" | "b", price: num | na, address: Address };
+type Age <- int & (>= 0);
+#! coerce
+@pub
+type Profile <- list { age: Age, tags: [Age] };
 "#;
 
 /// `(label, R expression, expected message fragment; empty when accepted)`
@@ -145,6 +149,16 @@ report <- function(label, expr) {
 role_error <- tryCatch(validate_Role("guest"), typr_validation_error = function(e) e)
 cat("role-kind =>", role_error$kind, "\n")
 cat("role-path =>", role_error$path, "\n")
+age_expected <- tryCatch(validate_Age(-1L), typr_validation_error = function(e) e$expected)
+cat("age-expected =>", age_expected, "\n")
+age_message <- tryCatch(validate_Age(-1L), error = conditionMessage)
+cat("age-message =>", age_message, "\n")
+p_good <- coerce_Profile(list(age = 3, tags = list(1, 2)))
+cat("p-age =>", typeof(p_good$age), "\n")
+p_error <- tryCatch(coerce_Profile(list(age = 3.5, tags = list(1))), typr_cannot_convert_error = function(e) e)
+cat("p-error-kind =>", p_error$kind, "\n")
+cat("p-error-path =>", p_error$path, "\n")
+cat("p-error-expected =>", p_error$expected, "\n")
 "#,
     );
     fs::write(dir.join("check.R"), script).unwrap();
@@ -154,7 +168,12 @@ cat("role-path =>", role_error$path, "\n")
         .output()
         .expect("failed to run Rscript");
     let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stderr),
+        String::from_utf8_lossy(&run.stdout)
+    );
 
     for (label, _, expected) in CHECKS {
         let line = stdout
@@ -170,5 +189,11 @@ cat("role-path =>", role_error$path, "\n")
     }
     assert!(stdout.contains("role-kind => not_in_set"), "missing role kind:\n{stdout}");
     assert!(stdout.contains("role-path =>"), "missing role path:\n{stdout}");
+    assert!(stdout.contains("age-expected => >= 0"), "missing age expected:\n{stdout}");
+    assert!(stdout.contains("age-message => Validation failed for type Age: value -1"), "missing bare value message:\n{stdout}");
+    assert!(stdout.contains("p-age => integer"), "refined alias not coerced:\n{stdout}");
+    assert!(stdout.contains("p-error-kind => cannot_convert"), "wrong coercion kind:\n{stdout}");
+    assert!(stdout.contains("p-error-path => age"), "wrong coercion path:\n{stdout}");
+    assert!(stdout.contains("p-error-expected => integer"), "wrong coercion expected:\n{stdout}");
     let _ = fs::remove_dir_all(&dir);
 }
