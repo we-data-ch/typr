@@ -1,7 +1,7 @@
-title = "`c(var, \"x\")` échoue au typage (« Unexpected expression here »)"
+title = '`c(var, "x")` échoue au typage (« Unexpected expression here »)'
 cmd = "check"
 layer = "type"
-status = "open"
+status = "fixed"
 created = "2026-12-03"
 origin = "typrtools2"
 checked = false
