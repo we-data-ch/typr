@@ -1,0 +1,5 @@
+@invisible: (Any) -> Any;
+@withVisible: (Any) -> Any;
+let f <- fn(x: T): Any { invisible(x) };
+let w <- withVisible(f(5));
+print(w[["visible"]]);

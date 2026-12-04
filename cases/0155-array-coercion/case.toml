@@ -1,0 +1,8 @@
+title = "Array coercion converts elements and registry records element types"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-03"
+origin = "perso"
+checked = false
+test = false

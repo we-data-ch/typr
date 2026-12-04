@@ -99,6 +99,19 @@ struct CaseMeta {
     /// that has R (toolchain/rig.rs).
     #[serde(default)]
     fake_r: Option<String>,
+    /// Features involved, in the vocabulary of `typr decision list --json` (rfcs/0037): pairs
+    /// that accumulate cases are the interactions that deserve a witness first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+    /// Decisions this case puts to the test.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decisions: Vec<String>,
+    /// Version in which it was observed: gives the escape rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    found_in: Option<String>,
+    /// Version that first shipped the behaviour. With `found_in`, gives the escape rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shipped_in: Option<String>,
 }
 
 /// Directory to use as `PATH` (and, next to it, an empty `HOME`) for `fake_r`.
@@ -164,7 +177,11 @@ struct RuleResult {
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 fn case_dirs() -> Vec<PathBuf> {
-    let dir = PathBuf::from(CASES_DIR);
+    case_dirs_in(Path::new("."))
+}
+
+fn case_dirs_in(root: &Path) -> Vec<PathBuf> {
+    let dir = root.join(CASES_DIR);
     if !dir.exists() {
         return vec![];
     }
@@ -178,6 +195,31 @@ fn case_dirs() -> Vec<PathBuf> {
         .unwrap_or_default();
     dirs.sort();
     dirs
+}
+
+/// What `typr ledger` reads from a case: its directory name, tags and `found_in`.
+pub(crate) struct CaseInfo {
+    pub name: String,
+    pub status: String,
+    pub tags: Vec<String>,
+    pub found_in: Option<String>,
+    pub shipped_in: Option<String>,
+}
+
+pub(crate) fn infos(root: &Path) -> Vec<CaseInfo> {
+    case_dirs_in(root)
+        .iter()
+        .map(|d| {
+            let m = read_meta(d);
+            CaseInfo {
+                name: basename(d),
+                status: m.status,
+                tags: m.tags,
+                found_in: m.found_in,
+                shipped_in: m.shipped_in,
+            }
+        })
+        .collect()
 }
 
 fn basename(p: &Path) -> String {
@@ -616,6 +658,10 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
         checked: false,
         test: false,
         fake_r: None,
+        tags: vec![],
+        decisions: vec![],
+        found_in: None,
+        shipped_in: None,
     };
     let _ = std::fs::write(dir.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
 
@@ -759,6 +805,10 @@ pub fn snapshot(slug_arg: Option<String>) {
         checked: false,
         test: false,
         fake_r: None,
+        tags: vec![],
+        decisions: vec![],
+        found_in: None,
+        shipped_in: None,
     };
     let _ = std::fs::write(bundle.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
 

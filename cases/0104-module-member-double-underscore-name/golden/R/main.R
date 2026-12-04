@@ -22,19 +22,36 @@ validate_Pt <- function(x) {
   required_fields <- c("x")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0(
+    missing <- missing_fields[[1]]
+    message <- paste0(
       "Validation failed for type Pt: missing fields: ",
       paste(missing_fields, collapse = ", ")
-    ))
+    )
+    typr_fail("Pt", missing, "missing_field", missing, "missing", message)
   }
   if (!inherits(x[["x"]], "integer")) {
-    stop("Validation failed for type Pt: field 'x' must be of class integer")
+    typr_fail(
+      "Pt",
+      "x",
+      "wrong_class",
+      "integer",
+      class(x[["x"]])[1],
+      "Validation failed for type Pt: field 'x' must be of class integer"
+    )
   }
   if (anyNA(x[["x"]])) {
-    stop("Validation failed for type Pt: field 'x' must not contain NA")
+    typr_fail(
+      "Pt",
+      "x",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Pt: field 'x' must not contain NA"
+    )
   }
   x
 }
+
 f <- function(x, ...) UseMethod("f")
 M <- new.env(parent = emptyenv())
 local({

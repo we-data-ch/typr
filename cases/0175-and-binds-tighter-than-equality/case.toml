@@ -1,0 +1,8 @@
+title = "`a && length(x) == 1` est lu `(a && length(x)) == 1`"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

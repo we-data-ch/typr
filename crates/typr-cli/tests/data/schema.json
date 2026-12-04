@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "types": {
     "Qte": {
       "kind": "alias",
@@ -10,6 +10,13 @@
           "lo_open": true,
           "hi": null
         }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
       }
     },
     "Cat": {
@@ -18,7 +25,14 @@
       "enum": [
         "cat_02",
         "cat_01"
-      ]
+      ],
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
     },
     "Adresse": {
       "kind": "record",
@@ -40,6 +54,13 @@
             }
           }
         }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
       }
     },
     "Vente": {
@@ -55,7 +76,8 @@
         "cat": {
           "type": "ref",
           "name": "Cat",
-          "na": true
+          "na": true,
+          "optional": true
         },
         "qte": {
           "type": "int",
@@ -84,7 +106,8 @@
         },
         "remise": {
           "type": "num",
-          "na": true
+          "na": true,
+          "optional": true
         },
         "note": {
           "type": "char",
@@ -146,6 +169,13 @@
           "qte: poisson(lambda = 3)",
           "remise: na = 0.05"
         ]
+      },
+      "exported": true,
+      "package": "unknown",
+      "generated": {
+        "constructor": "Vente",
+        "validator": "validate_Vente",
+        "coercer": null
       }
     },
     "Table": {
@@ -164,6 +194,13 @@
             }
           }
         }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
       }
     },
     "Pair": {
@@ -180,6 +217,13 @@
           "type": "generic",
           "name": "T"
         }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
       }
     },
     "Paire": {
@@ -196,6 +240,13 @@
             }
           }
         }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
       }
     },
     "geo::Point": {
@@ -209,6 +260,13 @@
         "gen": [
           "xx: uniforme()"
         ]
+      },
+      "exported": true,
+      "package": "unknown",
+      "generated": {
+        "constructor": "Point",
+        "validator": "validate_Point",
+        "coercer": null
       }
     },
     "Route": {
@@ -218,7 +276,19 @@
           "type": "ref",
           "name": "geo::Point"
         }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
       }
     }
+  },
+  "generator": {
+    "compiler": "0.7.1",
+    "schema_version": 2,
+    "sources": "sha256:6f919cba0e3dbe139ba4cde7cd61c1c38c95fa14c7df86a3a364a2b535fde15f"
   }
 }

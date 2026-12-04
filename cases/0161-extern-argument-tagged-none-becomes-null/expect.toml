@@ -1,0 +1,6 @@
+[[rule]]
+file = "R/main.R"
+must_not_contain = "as.State"
+[[rule]]
+file = "@run"
+must_not_contain = "NULL"

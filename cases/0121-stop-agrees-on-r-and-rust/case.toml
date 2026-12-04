@@ -5,3 +5,4 @@ status = "fixed"
 created = ""
 origin = ""
 checked = false
+tags = ["targets"]

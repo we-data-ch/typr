@@ -1,0 +1,7 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Exécution arrêtée"
+
+[[rule]]
+file = "@run"
+must_not_contain = "could not find function"

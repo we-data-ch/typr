@@ -1,0 +1,1 @@
+let d <- fn(e: Any, f: Any): Any { f(e) };

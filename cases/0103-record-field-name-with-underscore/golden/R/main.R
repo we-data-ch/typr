@@ -22,19 +22,36 @@ validate_Pt <- function(x) {
   required_fields <- c("x_y")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0(
+    missing <- missing_fields[[1]]
+    message <- paste0(
       "Validation failed for type Pt: missing fields: ",
       paste(missing_fields, collapse = ", ")
-    ))
+    )
+    typr_fail("Pt", missing, "missing_field", missing, "missing", message)
   }
   if (!inherits(x[["x_y"]], "integer")) {
-    stop("Validation failed for type Pt: field 'x_y' must be of class integer")
+    typr_fail(
+      "Pt",
+      "x_y",
+      "wrong_class",
+      "integer",
+      class(x[["x_y"]])[1],
+      "Validation failed for type Pt: field 'x_y' must be of class integer"
+    )
   }
   if (anyNA(x[["x_y"]])) {
-    stop("Validation failed for type Pt: field 'x_y' must not contain NA")
+    typr_fail(
+      "Pt",
+      "x_y",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Pt: field 'x_y' must not contain NA"
+    )
   }
   x
 }
+
 `p` <- Pt(x_y = 1L |> as.Integer())
 
 `r` <- list(a_b = 2L |> as.Integer()) |> as.Record0()

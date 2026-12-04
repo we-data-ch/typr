@@ -511,6 +511,11 @@ impl VarType {
             Type::Integer(_, _) => "as.Integer".to_string(),
             Type::Number(_, _) => "as.Number".to_string(),
             Type::Char(_, _) => "as.Character".to_string(),
+            // `Any` is an untyped R value: tagging it would be a lie, and
+            // the alias fallback below used to match it against any alias
+            // whose target is `Any` (`opaque State<T> <- Any` -> `as.State`),
+            // breaking `identical`, `invisible()` and environments.
+            Type::Any(_) => "identity".to_string(),
             // `Vec[N, T]` values — and, since step ③ of the vector/array
             // unification, any array whose element type is primitive
             // (`atomic_array_elem`) — are plain R atomic vectors: there is

@@ -1,0 +1,12 @@
+# exit=101
+
+## stdout/stderr
+
+  Parsing...
+thread 'main' (984283) panicked at crates/typr-cli/src/engine.rs:78:58:
+Path "TypR/main.ty" not found
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+## R généré
+

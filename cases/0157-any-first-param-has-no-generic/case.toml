@@ -1,0 +1,8 @@
+title = "Une fonction dont le 1er paramètre est `Any` n'a pas de générique (`f.default` seul)"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

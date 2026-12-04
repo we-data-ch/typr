@@ -5,3 +5,5 @@ status = "fixed"
 created = "2026-10-12"
 origin = "perso"
 checked = false
+test = false
+tags = ["stdlib"]

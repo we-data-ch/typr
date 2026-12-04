@@ -1,0 +1,6 @@
+let a <- fn(x: int): int {
+  if (x > 1) {
+    let k <- 2;
+    k
+  } else { 1 }
+};

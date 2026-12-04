@@ -1,0 +1,3 @@
+[[rule]]
+file = "R/main.R"
+must_contain = "#' @export"

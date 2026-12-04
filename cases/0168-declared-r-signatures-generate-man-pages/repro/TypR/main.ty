@@ -1,0 +1,2 @@
+@stop: (Any) -> Empty;
+@pub let ff <- fn(x: int): int { x };

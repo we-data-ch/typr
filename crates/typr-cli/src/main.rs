@@ -5,6 +5,7 @@
 mod cache;
 mod cases;
 mod cli;
+mod contracts;
 mod decisions;
 mod download;
 mod engine;
@@ -13,6 +14,7 @@ mod fuzz;
 mod gen_types;
 mod graph;
 mod io;
+mod ledger;
 mod md_renderer;
 mod metaprogramming;
 mod progress;

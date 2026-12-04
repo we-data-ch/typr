@@ -9,7 +9,7 @@
 use crate::cache;
 use crate::engine::{parse_code, parse_code_from_str, parse_code_with_info, write_std_for_type_checking};
 use crate::progress::Step;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -24,10 +24,13 @@ use typr_core::components::error_message::help_data::HelpData;
 use typr_core::components::error_message::help_message::ErrorMsg;
 use typr_core::components::error_message::syntax_error::SyntaxError;
 use typr_core::components::language::var::Var;
+use typr_core::components::language::r_name_string;
 use typr_core::components::language::Lang;
 use typr_core::components::r#type::type_system::TypeSystem;
 use typr_core::processes::rust_backend::Platform;
 use typr_core::processes::spg::build_spg_from_items;
+use typr_core::processes::schema::export_schema;
+use typr_core::processes::schema::{Literal, Node, Range, Refine};
 use typr_core::processes::spg::model::{NodePayload, Spg, Visibility};
 use typr_core::processes::type_checking::type_checker::TypeChecker;
 
@@ -889,19 +892,24 @@ pub fn check_project(target: Option<&str>) {
     );
 
     let step = Step::new("Parsing");
-    let (lang, syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let (program, mut syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let contracts = crate::contracts::load(Path::new("."), context.get_environment());
+    syntax_errors.extend(contracts.syntax_errors.clone());
     if report_syntax_errors(syntax_errors) {
         step.fail();
         std::process::exit(1);
     }
     step.done();
+    let lang = crate::contracts::weave(&contracts, program.clone());
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    if type_checker.has_errors() {
+    let contract_errors = crate::contracts::errors(&contracts, &program, &type_checker.get_context());
+    if type_checker.has_errors() || !contract_errors.is_empty() {
         step.fail();
         eprintln!("Type errors found:");
         type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
         std::process::exit(1);
     }
     step.done();
@@ -1198,7 +1206,16 @@ pub fn schema_file(file: Option<&Path>) {
         std::process::exit(1);
     }
     warn_annotations(&type_checker.get_context(), &lang);
-    let schema = typr_core::processes::schema::export_schema(&type_checker.get_context(), &lang);
+    let mut schema = typr_core::processes::schema::export_schema(&type_checker.get_context(), &lang);
+    schema.generator.sources = single_file_source_hash(&dir, &path)
+        .unwrap_or_else(|error| {
+            eprintln!("error: cannot hash schema source: {error}");
+            std::process::exit(1);
+        });
+    let package = get_package_name().unwrap_or_else(|_| "unknown".to_string());
+    for (_, declaration) in &mut schema.types.0 {
+        declaration.package = declaration.exported.then(|| package.clone());
+    }
     match serde_json::to_string_pretty(&schema) {
         Ok(json) => println!("{json}"),
         Err(e) => {
@@ -1386,6 +1403,301 @@ fn inject_roxygen_into_module_files(r_dir: &Path, entries: &[(String, String)]) 
     }
 }
 
+fn r_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+}
+
+fn r_literal(value: &Literal) -> String {
+    match value {
+        Literal::Int(value) => format!("{value}L"),
+        Literal::Num(value) => value.to_string(),
+        Literal::Char(value) => format!("\"{}\"", r_escape(value)),
+        Literal::Bool(value) => if *value { "TRUE".to_string() } else { "FALSE".to_string() },
+    }
+}
+
+fn r_range(range: &Range) -> String {
+    let lo = range.lo.as_ref().map(r_literal).unwrap_or_else(|| "NULL".to_string());
+    let lo_open = range.lo_open.unwrap_or(false);
+    let hi = range.hi.as_ref().map(r_literal).unwrap_or_else(|| "NULL".to_string());
+    let hi_open = range.hi_open.unwrap_or(false);
+    format!(
+        "list(lo = {}, lo_open = {}, hi = {}, hi_open = {})",
+        lo,
+        if lo_open { "TRUE" } else { "FALSE" },
+        hi,
+        if hi_open { "TRUE" } else { "FALSE" }
+    )
+}
+
+fn r_enum(values: &[Literal]) -> Option<String> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "c({})",
+            values.iter().map(r_literal).collect::<Vec<_>>().join(", ")
+        ))
+    }
+}
+
+fn resolved_alias_node<'a>(
+    schema: &'a typr_core::processes::schema::Schema,
+    name: &str,
+) -> Option<&'a Node> {
+    let mut candidates = Vec::new();
+    for (key, declaration) in &schema.types.0 {
+        if key.rsplit("::").next() == Some(name) {
+            candidates.push(&declaration.node);
+        }
+    }
+    candidates.into_iter().find(|node| node.type_ != "ref")
+}
+
+fn r_refine(refine: &Refine) -> Option<String> {
+    if let Some(value) = &refine.value {
+        return Some(r_range(value));
+    }
+    refine.length.as_ref().map(r_range)
+}
+
+fn r_field(name: &str, node: &Node, schema: &typr_core::processes::schema::Schema) -> String {
+    let type_name = if node.type_ == "ref" {
+        node.name.as_deref().unwrap_or(name).rsplit("::").next().unwrap_or(name).to_string()
+    } else if !node.type_.is_empty() {
+        node.type_.to_string()
+    } else {
+        name.to_string()
+    };
+    let mut parts = vec![format!("type = \"{}\"", r_escape(&type_name))];
+    parts.push(format!("optional = {}", if node.optional { "TRUE" } else { "FALSE" }));
+    if let Some(values) = &node.values {
+        if let Some(enum_value) = r_enum(values) {
+            parts.push(format!("enum = {enum_value}"));
+        }
+    }
+    if node.type_ == "ref" {
+        if let Some(alias_name) = node.name.as_deref().map(|n| n.rsplit("::").next().unwrap_or(n)) {
+            if let Some(alias) = resolved_alias_node(schema, alias_name) {
+                if !alias.type_.is_empty() {
+                    parts.push(format!("base = \"{}\"", r_escape(alias.type_)));
+                }
+                if let Some(values) = &alias.values {
+                    if let Some(enum_value) = r_enum(values) {
+                        parts.push(format!("enum = {enum_value}"));
+                    }
+                }
+                if let Some(refine) = &alias.refine {
+                    if let Some(refine) = r_refine(refine) {
+                        parts.push(format!("refine = {refine}"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(refine) = &node.refine {
+        if let Some(refine) = r_refine(refine) {
+            parts.push(format!("refine = {refine}"));
+        }
+    }
+    if node.type_ == "array" {
+        if let Some(of) = &node.of {
+            parts.push(format!("of = {}", r_field("", of, schema)));
+        }
+    }
+    format!("list({})", parts.join(", "))
+}
+
+fn single_file_source_hash(project_root: &Path, path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path)
+        .map_err(|error| format!("cannot read source file {}: {error}", path.display()))?;
+    let relative = path
+        .strip_prefix(project_root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let relative = if relative.is_empty() {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        relative
+    };
+    let normalized = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").as_bytes().to_vec();
+    let mut byte_stream = Vec::new();
+    byte_stream.extend_from_slice(relative.as_bytes());
+    byte_stream.push(b'\n');
+    byte_stream.extend_from_slice(normalized.len().to_string().as_bytes());
+    byte_stream.push(b'\n');
+    byte_stream.extend_from_slice(&normalized);
+    byte_stream.push(b'\n');
+    Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
+}
+
+fn source_hash(project_root: &Path, files: &BTreeMap<String, u64>) -> Result<String, String> {
+    let mut paths: Vec<PathBuf> = files.keys().map(PathBuf::from).collect();
+    paths.sort_by(|a, b| {
+        let a_text = a.to_string_lossy().replace('\\', "/");
+        let b_text = b.to_string_lossy().replace('\\', "/");
+        let a_main = a_text.ends_with("/TypR/main.ty") || a_text == "TypR/main.ty";
+        let b_main = b_text.ends_with("/TypR/main.ty") || b_text == "TypR/main.ty";
+        b_main.cmp(&a_main).then_with(|| a_text.cmp(&b_text))
+    });
+
+    let mut byte_stream = Vec::new();
+    for path in paths {
+        let bytes = fs::read(&path)
+            .map_err(|error| format!("cannot read source file {}: {error}", path.display()))?;
+        let relative = path.strip_prefix(project_root).unwrap_or(&path);
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let normalized = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").as_bytes().to_vec();
+        byte_stream.extend_from_slice(relative.as_bytes());
+        byte_stream.push(b'\n');
+        byte_stream.extend_from_slice(normalized.len().to_string().as_bytes());
+        byte_stream.push(b'\n');
+        byte_stream.extend_from_slice(&normalized);
+        byte_stream.push(b'\n');
+    }
+    Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
+}
+
+fn write_typr_registry(context: &Context, lang: &Lang, dir: &Path, package: &str, source_files: &BTreeMap<String, u64>) {
+    let schema = export_schema(context, lang);
+    let mut entries = Vec::new();
+    for (name, mut declaration) in schema.types.0.clone() {
+        if !declaration.exported {
+            continue;
+        }
+        declaration.package = Some(package.to_string());
+        let name = name.rsplit("::").next().unwrap_or(&name).to_string();
+        let constructor = declaration.generated.constructor.clone().unwrap_or_else(|| name.to_string());
+        let validator = declaration.generated.validator.clone();
+        let coercer = declaration.generated.coercer.clone();
+        let kind = declaration.kind;
+        let mut fields = Vec::new();
+        if let Some(record_fields) = &declaration.node.fields {
+            for (field_name, field_node) in &record_fields.0 {
+                fields.push(format!("{} = {}", r_name_string(field_name), r_field(field_name, field_node, &schema)));
+            }
+        }
+        let mut alias_parts = Vec::new();
+        if declaration.kind == "alias" {
+            if let Some(alias) = resolved_alias_node(&schema, &name) {
+                if !alias.type_.is_empty() {
+                    alias_parts.push(format!("base = \"{}\"", r_escape(alias.type_)));
+                }
+                if let Some(values) = &alias.values {
+                    if let Some(enum_value) = r_enum(values) {
+                        alias_parts.push(format!("enum = {enum_value}"));
+                    }
+                }
+                if let Some(refine) = &alias.refine {
+                    if let Some(refine) = r_refine(refine) {
+                        alias_parts.push(format!("refine = {refine}"));
+                    }
+                }
+            }
+        }
+        entries.push(format!(
+            "{name} = list(name = \"{name}\", kind = \"{kind}\", package = \"{package}\", exported = TRUE, constructor = \"{constructor}\", validator = {validator}, coercer = {coercer}, fields = list({fields}){alias_suffix})",
+            validator = validator.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
+            coercer = coercer.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
+            fields = fields.join(", "),
+            alias_suffix = if alias_parts.is_empty() { String::new() } else { format!(", {}", alias_parts.join(", ")) },
+        ));
+    }
+    let sources = source_hash(dir.parent().unwrap_or(dir), source_files)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let content = format!(
+        ".typr_registry <- list(\n  {}\n)\nattr(.typr_registry, \"generator\") <- list(compiler = \"{}\", schema_version = {}L, sources = \"sha256:{}\")\n",
+        entries.join(",\n  "),
+        env!("CARGO_PKG_VERSION"),
+        typr_core::processes::schema::SCHEMA_VERSION,
+        sources.strip_prefix("sha256:").unwrap_or(&sources)
+    );
+    let _ = fs::write(dir.join("R").join("typr_registry.R"), content);
+}
+
+pub fn build_project_check(no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
+    let r_dir = PathBuf::from("R");
+    let mut before = Vec::<(PathBuf, Vec<u8>)>::new();
+    if r_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&r_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        before.push((path, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    build_project_impl(false, checked_mode, strict_mode, true, true, !no_incremental, edge);
+
+    let mut after = Vec::<(PathBuf, Vec<u8>)>::new();
+    if r_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&r_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        after.push((path, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut differing = Vec::new();
+    for (path, old) in &before {
+        if after.iter().find(|(p, _)| p == path).map(|(_, new)| new) != Some(old) {
+            differing.push(path.display().to_string());
+        }
+    }
+    for (path, _) in &after {
+        if !before.iter().any(|(p, _)| p == path) {
+            differing.push(path.display().to_string());
+        }
+    }
+
+    let old_sources = before.iter().find(|(path, _)| path == &PathBuf::from("R/typr_registry.R"));
+    let new_sources = after.iter().find(|(path, _)| path == &PathBuf::from("R/typr_registry.R"));
+    if let (Some((_, old)), Some((_, new))) = (old_sources, new_sources) {
+        let source_marker = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .find(|line| line.contains("sources = \"sha256:"))
+                .map(str::to_owned)
+        };
+        if source_marker(old) != source_marker(new) {
+            differing.push("sources changed".to_string());
+        }
+    }
+
+    for (path, _) in &after {
+        if !before.iter().any(|(p, _)| p == path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    for (path, old) in before {
+        let _ = fs::write(path, old);
+    }
+
+    if !differing.is_empty() {
+        for path in differing {
+            eprintln!("typr build --check: {path} is out of date");
+        }
+        std::process::exit(1);
+    }
+}
+
 pub fn build_project(test_mode: bool, no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
     build_project_impl(
         test_mode,
@@ -1520,6 +1832,9 @@ fn build_project_impl(
     let step = Step::new("Parsing");
     let (mut lang, mut expansion_info) =
         parse_code_with_info(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let contracts = crate::contracts::load(Path::new("."), context.get_environment());
+    expansion_info.syntax_errors.extend(contracts.syntax_errors.clone());
+    expansion_info.files.extend(contracts.files.iter().cloned());
     if test_mode {
         let extra_modules = test_modules
             .into_iter()
@@ -1547,7 +1862,11 @@ fn build_project_impl(
     // Per-module type-check cache: unchanged modules (same source + deps +
     // upstream context) are replayed from .typr_cache/modules/ instead of
     // being re-typed. See typr-core's module_cache for the replay semantics.
-    let module_store = if incremental {
+    // The program the contract is checked against: `TypR/` alone.
+    let program = lang.clone();
+    let lang = crate::contracts::weave(&contracts, lang);
+    // A contract's types sit upstream of every module: their cache would not see it change.
+    let module_store = if incremental && contracts.is_empty() {
         let store = cache::FsModuleStore::new(dir.join(cache::CACHE_DIR).join("modules"));
         typr_core::processes::type_checking::module_cache::install(
             Box::new(store.clone()),
@@ -1561,10 +1880,12 @@ fn build_project_impl(
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    let type_errors = type_checker.has_errors();
+    let contract_errors = crate::contracts::errors(&contracts, &program, &type_checker.get_context());
+    let type_errors = type_checker.has_errors() || !contract_errors.is_empty();
     if type_errors {
         step.fail();
         type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
     } else {
         step.done();
     }
@@ -1608,6 +1929,13 @@ fn build_project_impl(
     let step = Step::new("Writing R files");
     write_header(type_checker.get_context(), &dir, Environment::Project, &auto_defaults);
     write_to_r_lang(content, &PathBuf::from("R"), "main.R", context.get_environment());
+    write_typr_registry(
+        &type_checker.get_context(),
+        &lang,
+        &dir,
+        &package,
+        &expansion_info.files,
+    );
     write_loader(&dir);
     step.done();
     write_edge_cases(&type_checker.get_context(), &lang, &dir.join("R"), edge);

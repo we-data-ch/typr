@@ -21,14 +21,17 @@ validate_Object <- function(x) {
   required_fields <- c("a", "b")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0("Validation failed for type Object: missing fields: ", paste(missing_fields, collapse = ", ")))
+    missing <- missing_fields[[1]]
+    message <- paste0("Validation failed for type Object: missing fields: ", paste(missing_fields, collapse = ", "))
+    typr_fail("Object", missing, "missing_field", missing, "missing", message)
   }
-  if (!inherits(x[["a"]], "integer")) stop("Validation failed for type Object: field 'a' must be of class integer")
-  if (anyNA(x[["a"]])) stop("Validation failed for type Object: field 'a' must not contain NA")
-  if (!inherits(x[["b"]], "logical")) stop("Validation failed for type Object: field 'b' must be of class logical")
-  if (anyNA(x[["b"]])) stop("Validation failed for type Object: field 'b' must not contain NA")
+  if (!inherits(x[["a"]], "integer")) typr_fail("Object", "a", "wrong_class", "integer", class(x[["a"]])[1], "Validation failed for type Object: field 'a' must be of class integer")
+  if (anyNA(x[["a"]])) typr_fail("Object", "a", "na", "integer", "NA", "Validation failed for type Object: field 'a' must not contain NA")
+  if (!inherits(x[["b"]], "logical")) typr_fail("Object", "b", "wrong_class", "logical", class(x[["b"]])[1], "Validation failed for type Object: field 'b' must be of class logical")
+  if (anyNA(x[["b"]])) typr_fail("Object", "b", "na", "logical", "NA", "Validation failed for type Object: field 'b' must not contain NA")
   x
 }
+
 # @case : public function defined
 #' @method do Object
 `do.Object` <- (function(self) {

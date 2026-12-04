@@ -1,0 +1,8 @@
+title = "`for (x in v)` avec `v: Any` échoue avec « Unexpected expression here »"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

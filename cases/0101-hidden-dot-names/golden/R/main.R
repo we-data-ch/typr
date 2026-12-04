@@ -25,27 +25,56 @@ validate_Pt <- function(x) {
   required_fields <- c(".secret", "x")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0(
+    missing <- missing_fields[[1]]
+    message <- paste0(
       "Validation failed for type Pt: missing fields: ",
       paste(missing_fields, collapse = ", ")
-    ))
+    )
+    typr_fail("Pt", missing, "missing_field", missing, "missing", message)
   }
   if (!inherits(x[[".secret"]], "integer")) {
-    stop(
+    typr_fail(
+      "Pt",
+      ".secret",
+      "wrong_class",
+      "integer",
+      class(x[[".secret"]])[1],
       "Validation failed for type Pt: field '.secret' must be of class integer"
     )
   }
   if (anyNA(x[[".secret"]])) {
-    stop("Validation failed for type Pt: field '.secret' must not contain NA")
+    typr_fail(
+      "Pt",
+      ".secret",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Pt: field '.secret' must not contain NA"
+    )
   }
   if (!inherits(x[["x"]], "integer")) {
-    stop("Validation failed for type Pt: field 'x' must be of class integer")
+    typr_fail(
+      "Pt",
+      "x",
+      "wrong_class",
+      "integer",
+      class(x[["x"]])[1],
+      "Validation failed for type Pt: field 'x' must be of class integer"
+    )
   }
   if (anyNA(x[["x"]])) {
-    stop("Validation failed for type Pt: field 'x' must not contain NA")
+    typr_fail(
+      "Pt",
+      "x",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Pt: field 'x' must not contain NA"
+    )
   }
   x
 }
+
 #' @method .norm Pt
 `.norm.Pt` <- (function(p) {
   {
@@ -94,25 +123,56 @@ validate_Seg <- function(x) {
   required_fields <- c("a", "b")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0(
+    missing <- missing_fields[[1]]
+    message <- paste0(
       "Validation failed for type Seg: missing fields: ",
       paste(missing_fields, collapse = ", ")
-    ))
+    )
+    typr_fail("Seg", missing, "missing_field", missing, "missing", message)
   }
   if (!inherits(x[["a"]], "integer")) {
-    stop("Validation failed for type Seg: field 'a' must be of class integer")
+    typr_fail(
+      "Seg",
+      "a",
+      "wrong_class",
+      "integer",
+      class(x[["a"]])[1],
+      "Validation failed for type Seg: field 'a' must be of class integer"
+    )
   }
   if (anyNA(x[["a"]])) {
-    stop("Validation failed for type Seg: field 'a' must not contain NA")
+    typr_fail(
+      "Seg",
+      "a",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Seg: field 'a' must not contain NA"
+    )
   }
   if (!inherits(x[["b"]], "integer")) {
-    stop("Validation failed for type Seg: field 'b' must be of class integer")
+    typr_fail(
+      "Seg",
+      "b",
+      "wrong_class",
+      "integer",
+      class(x[["b"]])[1],
+      "Validation failed for type Seg: field 'b' must be of class integer"
+    )
   }
   if (anyNA(x[["b"]])) {
-    stop("Validation failed for type Seg: field 'b' must not contain NA")
+    typr_fail(
+      "Seg",
+      "b",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Seg: field 'b' must not contain NA"
+    )
   }
   x
 }
+
 #' @method .norm Seg
 `.norm.Seg` <- (function(s) {
   {

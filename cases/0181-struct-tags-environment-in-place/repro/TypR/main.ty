@@ -1,0 +1,6 @@
+@extern base::`new.env`: () -> Any;
+@class: (Any) -> Any;
+let g <- fn(e: T): Any { e };
+let e <- `new.env`();
+let r <- g(e);
+print(class(e));

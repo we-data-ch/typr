@@ -1063,10 +1063,13 @@ fn try_homogeneous_scalars(types: &[Type], n: usize, h: &HelpData) -> Option<Typ
     if !types.iter().all(is_scalar_type) {
         return None;
     }
-    if !are_homogenous_types(types) {
+    let elem = if let Some(any) = types.iter().find(|t| matches!(t, Type::Any(_))) {
+        any.clone()
+    } else if are_homogenous_types(types) {
+        types[0].clone().generalize()
+    } else {
         return None;
-    }
-    let elem = types[0].clone().generalize();
+    };
     Some(Type::vec(
         VecType::Vector,
         builder::integer_type(n as i32),
@@ -2944,6 +2947,11 @@ mod tests {
     //use crate::processes::parsing::parse;
     use super::*;
 
+    fn check_source(src: &str) -> TypingResult {
+        let ast = crate::processes::parsing::parse_from_string(src, "test");
+        typing_with_errors(&Context::default(), &ast)
+    }
+
     #[test]
     fn test_function_application_unknown_function() {
         // Test that calling an unknown function collects an error instead of panicking
@@ -2965,6 +2973,30 @@ mod tests {
         // Rule 3: c(1, 2, 3) : Vec[3, int]
         let typ = FluentParser::new().check_typing("c(1, 2, 3)");
         assert_eq!(typ.pretty(), "Vec[3, int]");
+    }
+
+    #[test]
+    fn test_c_concatenates_same_type_scalar_variables() {
+        let result = check_source("let f <- fn(x: int, y: int): [int] { c(x, y) };");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_c_concatenates_same_type_vector_variables() {
+        let result = check_source("let f <- fn(x: [int], y: [int]): [int] { c(x, y) };");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_c_any_argument_produces_any_vector() {
+        let result = check_source("let g <- fn(x: Any): [Any] { c(x, \"b\") };");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_c_rejects_mixed_scalar_types() {
+        let result = check_source("c(1, \"b\")");
+        assert!(result.has_errors(), "Expected an error for mixed scalar types");
     }
 
     #[test]

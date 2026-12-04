@@ -115,19 +115,101 @@ typr_refine_value <- function(x, lo, lo_open, hi, hi_open, loc) {
 
 # --- Validateurs générés (validate_<Type>) ---
 
+# Validation and coercion failures use structured R conditions. The message
+# stays byte-for-byte compatible with the existing generated validators.
+typr_fail <- function(type, path, kind, expected, actual, message) {
+  stop(structure(
+    class = c(paste0("typr_", kind, "_error"), "typr_validation_error", "error", "condition"),
+    list(message = message, call = NULL,
+         type = type, path = path, kind = kind,
+         expected = expected, actual = actual)
+  ))
+}
+
+typr_coercion_fail <- function(type, path, expected, actual, message) {
+  stop(structure(
+    class = c("typr_cannot_convert_error", "typr_coercion_error", "error", "condition"),
+    list(message = message, call = NULL,
+         type = type, path = path, kind = "cannot_convert",
+         expected = expected, actual = actual)
+  ))
+}
+
+typr_coerce_int <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA_integer_)
+  if (is.integer(x)) return(x)
+  if (is.numeric(x) && length(x) == 1L && is.finite(x) && x == trunc(x) &&
+      x >= -.Machine$integer.max && x <= .Machine$integer.max) return(as.integer(x))
+  if (is.character(x) && length(x) == 1L && grepl("^[+-]?[0-9]+$", x)) {
+    y <- suppressWarnings(as.numeric(x))
+    if (!is.na(y) && is.finite(y) && y == trunc(y) &&
+        y >= -.Machine$integer.max && y <= .Machine$integer.max) return(as.integer(y))
+  }
+  typr_coercion_fail(type, path, "integer", format(x),
+                     sprintf("Coercion failed for type %s: field '%s': cannot convert %s to integer",
+                             type, path, format(x)))
+}
+
+typr_coerce_num <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA_real_)
+  if (is.numeric(x)) return(as.numeric(x))
+  if (is.character(x) && length(x) == 1L) {
+    y <- suppressWarnings(as.numeric(x))
+    if (!is.na(y) && !is.nan(y)) return(y)
+  }
+  typr_coercion_fail(type, path, "numeric", format(x),
+                     sprintf("Coercion failed for type %s: field '%s': cannot convert %s to numeric",
+                             type, path, format(x)))
+}
+
+typr_coerce_bool <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA)
+  if (is.logical(x)) return(x)
+  if (is.character(x) && length(x) == 1L && x %in% c("TRUE", "FALSE")) {
+    return(as.logical(x))
+  }
+  typr_coercion_fail(type, path, "logical", format(x),
+                     sprintf("Coercion failed for type %s: field '%s': cannot convert %s to logical",
+                             type, path, format(x)))
+}
+
+typr_coerce_each <- function(x, helper, type = "", path = "") {
+  if (is.null(x) || identical(x, NA)) return(x)
+  if (is.data.frame(x)) return(x)
+  elements <- as.list(typr_elements(x))
+  for (i in seq_along(elements)) {
+    element_path <- sprintf("%s[%d]", path, i)
+    elements[[i]] <- helper(elements[[i]], type, element_path)
+  }
+  if (length(elements) == 0L) return(x)
+  out <- unlist(elements, use.names = FALSE)
+  if (!is.null(names(x))) names(out) <- names(x)
+  out
+}
+
 # Préfixe l'échec d'un raffinement par le type et le champ concernés.
-typr_check_refinement <- function(what, check) {
+typr_check_refinement <- function(type, path, expected, what, check, actual = NULL) {
   tryCatch(check, error = function(e) {
-    stop(paste0(what, ": ", conditionMessage(e)), call. = FALSE)
+    if (is.null(actual)) actual <- ""
+    if (nzchar(path)) {
+      message <- paste0(what, ": ", conditionMessage(e))
+    } else {
+      detail <- sub("^.*: (value|length) ", "\\1 ", conditionMessage(e))
+      message <- sprintf("Validation failed for type %s: %s", type, detail)
+    }
+    typr_fail(type, path, "refinement", expected, format(actual), message)
   })
 }
 
-typr_check_enum <- function(x, allowed, what) {
+typr_check_enum <- function(type, path, x, allowed, what) {
   bad <- x[!is.na(x) & !(x %in% allowed)]
   if (length(bad) > 0L) {
     show <- function(v) if (is.character(v)) paste0("\"", v, "\"") else as.character(v)
-    stop(sprintf("%s must be one of %s, got %s",
-                 what, paste(show(allowed), collapse = ", "), show(bad[1L])), call. = FALSE)
+    message <- sprintf("%s must be one of %s, got %s",
+                       what, paste(show(allowed), collapse = ", "), show(bad[1L]))
+    typr_fail(type, path, "not_in_set",
+              paste("one of", paste(show(allowed), collapse = ", ")),
+              show(bad[1L]), message)
   }
 }
 
@@ -238,7 +320,7 @@ contains.default   <- function(a, b, ...) base::grepl(a, b, fixed = TRUE)
 grepl.default      <- function(a, b, ...) base::grepl(a, b, ...)
 setwd.default      <- function(a, ...) base::setwd(a)
 unlink.default     <- function(a, ...) base::unlink(a, ...) == 0L
-system2.default <- function(command, args, stdout, stderr, stdin, ...) {
+system2.default <- function(command, args = character(), stdout = "", stderr = "", stdin = "", ...) {
   base::system2(command, args = args, stdout = stdout, stderr = stderr, stdin = stdin, ...)
 }
 

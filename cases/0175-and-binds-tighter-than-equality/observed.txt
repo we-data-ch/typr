@@ -1,0 +1,21 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (3 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: No signature of function '`&&`' matches this call.
+   ╭─[TypR/main.ty:2:29]
+ 1 │ @length: (Any) -> int;
+ 2 │ let g <- fn(x: Any): bool { true && length(x) == 1 };
+   ·                             ──┬─
+   ·                               ╰── Called with 2 argument(s): (true, int)
+   ╰────
+  help: '`&&`' exists but none of its signature(s) accepts these arguments:
+            (bool, bool) -> bool
+
+
+
+## R généré
+

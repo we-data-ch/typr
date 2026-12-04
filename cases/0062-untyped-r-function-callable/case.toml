@@ -4,3 +4,4 @@ layer = "type"
 status = "fixed"
 created = "2026-09-12"
 origin = "perso"
+tags = ["type-system"]

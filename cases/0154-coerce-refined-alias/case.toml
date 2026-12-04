@@ -1,0 +1,8 @@
+title = "Coerce fields whose aliases resolve to refined atoms"
+cmd = "build"
+layer = "transpile"
+status = "open"
+created = "2026-12-03"
+origin = "perso"
+checked = false
+test = false

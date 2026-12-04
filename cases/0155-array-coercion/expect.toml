@@ -1,0 +1,7 @@
+[[rule]]
+file = "R/main.R"
+must_contain = "x[[\"xs\"]] <- typr_coerce_each(x[[\"xs\"]], typr_coerce_int, \"Batch\", \"xs\")"
+
+[[rule]]
+file = "R/typr_registry.R"
+must_contain = "of = list(type = \"int\", optional = FALSE)"

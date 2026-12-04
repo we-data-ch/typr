@@ -1,0 +1,2 @@
+type Meters <- int;
+@distance: (Meters, Meters) -> int;

@@ -4,3 +4,4 @@ layer = "r-run"
 status = "fixed"
 created = "2026-10-13"
 origin = "perso"
+tags = ["soundness", "targets"]

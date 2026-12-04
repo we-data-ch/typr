@@ -82,6 +82,7 @@ use serde::{Deserialize, Serialize};
 
 mod explain;
 mod feedback;
+pub mod ledger;
 pub mod tutor;
 
 use std::sync::Arc;
@@ -140,6 +141,11 @@ const RELEASE_NOTES_MD: &str = include_str!("../data/release-notes.md");
 /// URL; [`search_docs`] parses it at request time. Regenerate with the
 /// one-off script noted in that function's docs whenever a page is added,
 /// removed, or its title/description frontmatter changes.
+/// Vendored snapshot of the "What an agent does" section of
+/// `rfcs/0037-project-ledger.md`: the protocol for changing a project that has `spec/`, `rfcs/`,
+/// `decisions/` or `cases/`. `tests::workflow_snapshot_matches_the_rfc` catches drift.
+const WORKFLOW_MD: &str = include_str!("../data/workflow.md");
+
 const DOCS_INDEX_MD: &str = include_str!("../data/docs-index.md");
 
 const LEXICON_URI: &str = "typr://lexicon";
@@ -150,6 +156,7 @@ const ESCAPE_HATCHES_URI: &str = "typr://escape-hatches";
 const CHEATSHEET_URI: &str = "typr://cheatsheet";
 const RELEASE_NOTES_URI: &str = "typr://release-notes";
 const DOCS_INDEX_URI: &str = "typr://docs-index";
+const WORKFLOW_URI: &str = "typr://workflow";
 
 fn syntax_resources() -> Vec<Resource> {
     vec![
@@ -192,8 +199,9 @@ fn syntax_resources() -> Vec<Resource> {
             .with_description(
                 "The sanctioned ways to drop out of TypR's type system to write raw R or \
                  JavaScript ('extern', untyped 'function(...)' values, 'R { }' blocks) — what \
-                 each one checks and what it doesn't, so an agent reaches for the right one \
-                 instead of the bluntest one.",
+                 each one checks and what it doesn't. Use them only for the smallest \
+                 unavoidable interop fragment; do not wrap a whole typed function body in \
+                 `R { ... }` when typed TypR or `typr://stdlib` can express it.",
             )
             .with_mime_type("text/markdown"),
         Resource::new(CHEATSHEET_URI, "cheatsheet")
@@ -211,6 +219,15 @@ fn syntax_resources() -> Vec<Resource> {
             .with_description(
                 "What changed in this TypR release since the previous one: new behaviour \
                  and fixes, with the RFCs behind them.",
+            )
+            .with_mime_type("text/markdown"),
+        Resource::new(WORKFLOW_URI, "workflow")
+            .with_title("Project ledger workflow")
+            .with_description(
+                "How to change a project that has spec/, rfcs/, decisions/ or cases/: ground \
+                 rules (never edit spec/ or spec.lock, never accept a decision, propose \
+                 instead), and the steps for an incoming RFC, a spec change, an implementation, \
+                 a choice to make, a surprise, and a release.",
             )
             .with_mime_type("text/markdown"),
         Resource::new(DOCS_INDEX_URI, "docs-index")
@@ -234,6 +251,7 @@ fn read_syntax_resource(uri: &str) -> Result<ReadResourceResult, McpError> {
         CHEATSHEET_URI => CHEATSHEET_MD,
         RELEASE_NOTES_URI => RELEASE_NOTES_MD,
         DOCS_INDEX_URI => DOCS_INDEX_MD,
+        WORKFLOW_URI => WORKFLOW_MD,
         _ => {
             return Err(McpError::invalid_params(format!("unknown resource uri: {uri}"), None));
         }
@@ -591,6 +609,30 @@ pub struct DocsSearchResult {
     pub matches: Vec<DocMatch>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WitnessParams {
+    /// The witness: `#@` header lines, then TypR code.
+    pub source: String,
+    /// Texts of the contract files (`spec/*.spec.ty`) to put in scope, in order.
+    #[serde(default)]
+    pub contracts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LedgerLintParams {
+    /// `decision`, `rfc`, `case` or `witness`.
+    pub kind: String,
+    /// The document's text.
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LedgerLintResult {
+    /// No `error`-severity issue.
+    pub ok: bool,
+    pub issues: Vec<ledger::LintIssue>,
+}
+
 /// One row of the vendored `docs-index.md` table.
 struct DocPage {
     title: String,
@@ -827,6 +869,105 @@ impl TyprMcpServer {
     }
 }
 
+/// The sections of `workflow.md` for one intent: the heading prefixes under `####`.
+fn workflow_sections(intent: &str) -> Option<(&'static str, &'static str)> {
+    // (section heading, kickoff)
+    Some(match intent {
+        "rfc" => (
+            "#### When an RFC comes in",
+            "An RFC is coming in. Follow the steps above; stop with the gate-1 packet.",
+        ),
+        "spec" => (
+            "#### When a spec comes in or changes",
+            "A spec was written or changed. Type-check it, look for what makes it unimplementable, find the decision behind each change; stop with the gate-1 packet.",
+        ),
+        "implement" => (
+            "#### When you implement after the lock",
+            "Implement after the lock. Check the precondition first; spec/ is read-only.",
+        ),
+        "decide" => (
+            "#### When you need to decide",
+            "A choice has to be made. Classify it before making it.",
+        ),
+        "case" => (
+            "#### When something surprising happens",
+            "Something surprising happened. Make it a case, then try to reduce it.",
+        ),
+        "release" => (
+            "#### At a release",
+            "A release is being prepared. Take the facts from the ledger, never from diffs.",
+        ),
+        _ => return None,
+    })
+}
+
+/// `heading` and everything up to the next `####` (or the end).
+fn workflow_section(heading: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in WORKFLOW_MD.lines() {
+        if line.starts_with("#### ") {
+            inside = line.trim() == heading;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn ground_rules() -> String {
+    workflow_section("#### Ground rules, for every task")
+}
+
+impl TyprMcpServer {
+    fn ledger_prompt(&self, request: &GetPromptRequestParams) -> Result<GetPromptResponse, McpError> {
+        let arg = |name: &str| {
+            request
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get(name))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let intent = arg("intent").ok_or_else(|| {
+            McpError::invalid_params(
+                "`intent` is required: rfc, spec, implement, decide, case or release",
+                None,
+            )
+        })?;
+        let (heading, kickoff) = workflow_sections(&intent).ok_or_else(|| {
+            McpError::invalid_params(
+                format!("unknown intent `{intent}`: expected rfc, spec, implement, decide, case or release"),
+                None,
+            )
+        })?;
+        let reference = arg("ref");
+        self.log.record(
+            "prompt",
+            "ledger",
+            serde_json::json!({ "intent": intent, "ref": reference }),
+            serde_json::Value::Null,
+            0,
+        );
+        let mut kickoff = kickoff.to_string();
+        if let Some(r) = &reference {
+            kickoff.push_str(&format!(" Subject: `{r}`."));
+        }
+        kickoff.push_str(
+            " The full protocol is the `typr://workflow` resource. You reach the ledger through the `typr` CLI, not through this server.",
+        );
+        Ok(GetPromptResult::new(vec![
+            PromptMessage::new_text(Role::User, ground_rules()),
+            PromptMessage::new_text(Role::User, workflow_section(heading)),
+            PromptMessage::new_text(Role::User, kickoff),
+        ])
+        .into())
+    }
+}
+
 #[tool_router]
 impl TyprMcpServer {
     pub fn new() -> Self {
@@ -896,6 +1037,45 @@ impl TyprMcpServer {
                 explain_code(&code)
             }),
         )
+    }
+
+    #[tool(description = "Judge a witness: a small TypR program with a `#@witness <id>` / \
+        `#@expect compiles|rejects <CODE>…` header (see `typr://workflow`). Parses the header, \
+        type-checks `source` with the contract files in `contracts` (each the text of a \
+        `spec/*.spec.ty`) in scope, and returns `{ declared, observed: { ok, codes }, agrees, \
+        verdict }`. Verdicts name diagnostic codes, never message text. `#@expect runs` and the \
+        stdout rules need R and return `unsupported_in_mcp`: use `typr ledger verdicts`.")]
+    async fn witness(&self, Parameters(params): Parameters<WitnessParams>) -> Json<ledger::WitnessResult> {
+        Json(self.logged(
+            "tool",
+            "witness",
+            &serde_json::json!({ "source": params.source, "contracts": params.contracts }),
+            || ledger::check_witness(&params.source, &params.contracts.clone().unwrap_or_default()),
+        ))
+    }
+
+    #[tool(
+        description = "Shape diagnostics for a ledger document before it is written. `kind` is \
+        `decision` (the whole file, front matter included), `rfc`, `case` (the text of \
+        `case.toml`) or `witness`. Reports missing fields, an empty `## Decision` on an accepted \
+        entry, a missing `proposed_by`, a malformed origin, an unknown code in `#@expect`. Reads \
+        the text only: it never touches the filesystem."
+    )]
+    async fn ledger_lint(
+        &self,
+        Parameters(params): Parameters<LedgerLintParams>,
+    ) -> Result<Json<LedgerLintResult>, McpError> {
+        let issues = ledger::lint(&params.kind, &params.text).map_err(|e| McpError::invalid_params(e, None))?;
+        let ok = !issues.iter().any(|i| i.severity == "error");
+        let result = LedgerLintResult { ok, issues };
+        self.log.record(
+            "tool",
+            "ledger_lint",
+            serde_json::json!({ "kind": params.kind }),
+            serde_json::json!({ "ok": result.ok, "issues": result.issues.len() }),
+            0,
+        );
+        Ok(Json(result))
     }
 
     #[tool(description = "Search typr.github.io/docs/ by keyword and get back matching pages \
@@ -1048,7 +1228,7 @@ const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR
      keyword and returns matching page titles/URLs — reach for it whenever the user's \
      question is broader than a diagnostic (a tutorial, design rationale, a how-to for \
      dplyr/Shiny/R6...) and redirect them to the URL instead of guessing; empty results \
-     mean try a different term or browse `typr://docs-index`. Eight resources: \
+     mean try a different term or browse `typr://docs-index`. Nine resources: \
      `typr://lexicon` and `typr://operators` hold the reference tables for TypR's \
      keywords, sigils and operators — read one when a diagnostic mentions a token whose \
      meaning is unclear. `typr://stdlib` holds typed signatures for the R standard \
@@ -1058,7 +1238,12 @@ const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR
      gotchas, the sanctioned ways to drop out of the type system, and a side-by-side \
      R/TypR comparison (including refined types such as `int & (> 0)` and data \
      validation) — read these to write idiomatic TypR instead of R with type \
-     annotations bolted on. `typr://release-notes` lists what changed in this release \
+     annotations bolted on. When writing TypR, prefer typed TypR and functions from \
+     `typr://stdlib`; before reaching for `R { ... }`, look for a typed stdlib or \
+     TypR equivalent. Do not wrap a whole function body in `R { ... }`: keep a typed \
+     signature, write the body in TypR when possible, and use `R { ... }`/`extern` \
+     only for the smallest unavoidable interop fragment (NSE, formulas, an untyped \
+     package call), converting values at the boundary. `typr://release-notes` lists what changed in this release \
      (new behaviour, fixes) — read it when code that worked on an older TypR behaves \
      differently. `typr://docs-index` lists every page on the docs site \
      with its URL, for browsing the full table `docs_search` searches over. \
@@ -1068,7 +1253,11 @@ const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR
      and offer to report it; call it only once they agree, with an anonymized repro. \
      `tutor_lessons`/`tutor_lesson`/`tutor_check`/`tutor_hint` run an interactive TypR \
      course for newcomers (the `tutor` prompt explains how to teach it): when a user \
-     wants to learn TypR, offer it.";
+     wants to learn TypR, offer it. Before changing a project that has `spec/`, `rfcs/`, \
+     `decisions/` or `cases/`, read `typr://workflow` and follow it: never edit `spec/` or \
+     `spec.lock`, never accept a decision; propose instead. `witness` judges a witness \
+     (a program with a declared verdict) and `ledger_lint` checks a decision, RFC, case or \
+     witness before it is written; the `ledger` prompt gives the steps for one task.";
 
 #[tool_handler]
 impl ServerHandler for TyprMcpServer {
@@ -1088,14 +1277,29 @@ impl ServerHandler for TyprMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, McpError> {
-        Ok(ListPromptsResult::with_all_items(vec![Prompt::new(
-            "tutor",
-            Some("Learn TypR step by step with an AI tutor: hands-on lessons graded by the real compiler, each one leading into the documentation."),
-            Some(vec![PromptArgument::new("lesson")
-                .with_description("Lesson number to start from (default: 1).")
-                .with_required(false)]),
-        )
-        .with_title("TypR tutor")]))
+        Ok(ListPromptsResult::with_all_items(vec![
+            Prompt::new(
+                "tutor",
+                Some("Learn TypR step by step with an AI tutor: hands-on lessons graded by the real compiler, each one leading into the documentation."),
+                Some(vec![PromptArgument::new("lesson")
+                    .with_description("Lesson number to start from (default: 1).")
+                    .with_required(false)]),
+            )
+            .with_title("TypR tutor"),
+            Prompt::new(
+                "ledger",
+                Some("Change a project that has spec/, rfcs/, decisions/ or cases/ the safe way: the ground rules plus the steps for one task. You propose, a human signs."),
+                Some(vec![
+                    PromptArgument::new("intent")
+                        .with_description("rfc, spec, implement, decide, case or release.")
+                        .with_required(true),
+                    PromptArgument::new("ref")
+                        .with_description("A path or an id (an RFC file, a decision number, a case).")
+                        .with_required(false),
+                ]),
+            )
+            .with_title("Project ledger"),
+        ]))
     }
 
     async fn get_prompt(
@@ -1103,6 +1307,9 @@ impl ServerHandler for TyprMcpServer {
         request: GetPromptRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, McpError> {
+        if request.name == "ledger" {
+            return self.ledger_prompt(&request);
+        }
         if request.name != "tutor" {
             return Err(McpError::invalid_params(
                 format!("unknown prompt: {}", request.name),
@@ -1175,6 +1382,39 @@ mod tests {
         PITFALLS_URI, RELEASE_NOTES_URI, SERVER_INSTRUCTIONS, STDLIB_URI,
     };
     use rmcp::model::ResourceContents;
+
+    #[test]
+    fn workflow_snapshot_matches_the_rfc() {
+        let rfc = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rfcs/0037-project-ledger.md");
+        let Ok(rfc) = std::fs::read_to_string(rfc) else { return };
+        let start = rfc.find("#### Ground rules, for every task").unwrap();
+        let end = rfc.find("### Teaching it to an R user").unwrap();
+        assert!(
+            super::WORKFLOW_MD.contains(rfc[start..end].trim_end()),
+            "crates/typr-mcp/data/workflow.md is out of sync with the \"What an agent does\" section of rfcs/0037-project-ledger.md"
+        );
+    }
+
+    #[test]
+    fn workflow_resource_and_instructions() {
+        let r = read_syntax_resource("typr://workflow").unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &r.contents[0] else {
+            panic!()
+        };
+        assert!(text.contains("Never write the state"));
+        assert!(SERVER_INSTRUCTIONS.contains("typr://workflow"));
+        assert_eq!(syntax_resources().len(), 9);
+    }
+
+    #[test]
+    fn ledger_prompt_sections_exist_for_every_intent() {
+        for intent in ["rfc", "spec", "implement", "decide", "case", "release"] {
+            let (heading, _) = super::workflow_sections(intent).unwrap();
+            assert!(!super::workflow_section(heading).is_empty(), "{intent}");
+        }
+        assert!(super::ground_rules().contains("Never accept"));
+        assert!(super::workflow_sections("nope").is_none());
+    }
 
     #[test]
     fn valid_source_has_no_diagnostics() {
@@ -1275,7 +1515,7 @@ mod tests {
     }
 
     #[test]
-    fn syntax_resources_lists_all_eight_resources() {
+    fn syntax_resources_lists_all_nine_resources() {
         let uris: Vec<String> = syntax_resources().into_iter().map(|r| r.uri).collect();
         assert_eq!(
             uris,
@@ -1287,6 +1527,7 @@ mod tests {
                 ESCAPE_HATCHES_URI,
                 CHEATSHEET_URI,
                 RELEASE_NOTES_URI,
+                super::WORKFLOW_URI,
                 DOCS_INDEX_URI,
             ]
         );

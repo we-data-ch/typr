@@ -1,0 +1,36 @@
+---
+source: crates/typr-core/tests/snapshot_tests.rs
+assertion_line: 164
+expression: r
+---
+Person <- function(age, name, .spread = NULL) {
+  explicit <- list()
+  if (!missing(age)) explicit[["age"]] <- age
+  if (!missing(name)) explicit[["name"]] <- name
+  x <- typr_spread_record(explicit, .spread)
+  as.Person(x)
+}
+as.Person <- function(x) {
+  if (!inherits(x, "Person")) class(x) <- c("Person", "list")
+  x <- validate_Person(x)
+  x <- validate(x)
+  x
+}
+validate_Person <- function(x) {
+  required_fields <- c("age", "name")
+  missing_fields <- setdiff(required_fields, names(x))
+  if (length(missing_fields) > 0) {
+    missing <- missing_fields[[1]]
+    message <- paste0("Validation failed for type Person: missing fields: ", paste(missing_fields, collapse = ", "))
+    typr_fail("Person", missing, "missing_field", missing, "missing", message)
+  }
+  if (!inherits(x[["age"]], "integer")) typr_fail("Person", "age", "wrong_class", "integer", class(x[["age"]])[1], "Validation failed for type Person: field 'age' must be of class integer")
+  if (anyNA(x[["age"]])) typr_fail("Person", "age", "na", "integer", "NA", "Validation failed for type Person: field 'age' must not contain NA")
+  if (!inherits(x[["name"]], "character")) typr_fail("Person", "name", "wrong_class", "character", class(x[["name"]])[1], "Validation failed for type Person: field 'name' must be of class character")
+  if (anyNA(x[["name"]])) typr_fail("Person", "name", "na", "character", "NA", "Validation failed for type Person: field 'name' must not contain NA")
+  x
+}
+
+`bob` <- Person(name = "Bob" |> as.Character(), age = 12L |> as.Integer())
+
+Person(name = "Alice" |> as.Character(), age = bob$age)

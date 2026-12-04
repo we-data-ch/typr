@@ -25,25 +25,56 @@ validate_Qq <- function(x) {
   required_fields <- c("a.b", "c")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0(
+    missing <- missing_fields[[1]]
+    message <- paste0(
       "Validation failed for type Qq: missing fields: ",
       paste(missing_fields, collapse = ", ")
-    ))
+    )
+    typr_fail("Qq", missing, "missing_field", missing, "missing", message)
   }
   if (!inherits(x[["a.b"]], "integer")) {
-    stop("Validation failed for type Qq: field 'a.b' must be of class integer")
+    typr_fail(
+      "Qq",
+      "a.b",
+      "wrong_class",
+      "integer",
+      class(x[["a.b"]])[1],
+      "Validation failed for type Qq: field 'a.b' must be of class integer"
+    )
   }
   if (anyNA(x[["a.b"]])) {
-    stop("Validation failed for type Qq: field 'a.b' must not contain NA")
+    typr_fail(
+      "Qq",
+      "a.b",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Qq: field 'a.b' must not contain NA"
+    )
   }
   if (!inherits(x[["c"]], "integer")) {
-    stop("Validation failed for type Qq: field 'c' must be of class integer")
+    typr_fail(
+      "Qq",
+      "c",
+      "wrong_class",
+      "integer",
+      class(x[["c"]])[1],
+      "Validation failed for type Qq: field 'c' must be of class integer"
+    )
   }
   if (anyNA(x[["c"]])) {
-    stop("Validation failed for type Qq: field 'c' must not contain NA")
+    typr_fail(
+      "Qq",
+      "c",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Qq: field 'c' must not contain NA"
+    )
   }
   x
 }
+
 `r` <- list(a.b = 1L |> as.Integer(), c = 2L |> as.Integer()) |> as.Record0()
 
 `q` <- Qq(a.b = 2L |> as.Integer(), c = 3L |> as.Integer())

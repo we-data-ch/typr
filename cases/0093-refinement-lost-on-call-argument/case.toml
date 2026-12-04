@@ -5,3 +5,4 @@ status = "open"
 created = "2026-10-01"
 origin = "perso"
 checked = false
+tags = ["refinement"]
