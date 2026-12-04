@@ -7,6 +7,8 @@
 #! example: stop("something went wrong")
 #! targets: r, rust
 @stop: (msg: char) -> Empty;
+@stop: (condition: Any) -> Empty;
+@warning: (...values: Any) -> Empty;
 
 # OPTION TYPE -------------
 type Option<T> = .Some(T) | .None;

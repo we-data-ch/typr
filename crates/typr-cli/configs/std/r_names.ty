@@ -107,6 +107,8 @@
 #! example: is_infinite(42.0)   # -> FALSE
 #! seealso: is.finite
 @extern(r = "is.infinite") is_infinite: (x: num) -> bool;
+@extern(r = "is.infinite") is_infinite: (x: Any) -> bool;
+@`is.infinite`: (x: Any) -> bool;
 
 #! pkg: base
 #! tier: T1
@@ -371,3 +373,69 @@
 #! example: object_size(mtcars)   # -> ~6-7 KB
 #! seealso: str, ls.str
 @extern(r = "object.size") object_size: (x: Any) -> Any;
+
+# Standard base/utils interop signatures
+@identical: (x: Any, y: Any) -> bool;
+@anyNA: (x: [#N, T]) -> bool;
+@anyNA: (x: Any) -> bool;
+@nzchar: (x: char) -> bool;
+@nzchar: (x: Any) -> bool;
+
+@head: (x: [#N, T], n: int) -> [#M, T];
+@head: (x: Any, n: int) -> Any;
+@head: (x: Any, n: Any) -> Any;
+@tail: (x: [#N, T], n: int) -> [#M, T];
+@tail: (x: Any, n: int) -> Any;
+@tail: (x: Any, n: Any) -> Any;
+
+@paste0: (...values: Any) -> char;
+@paste: (...values: Any) -> char;
+@structure: (...values: Any) -> Any;
+@length: (x: Any) -> int;
+@message: (...values: Any) -> Empty;
+@invisible: (x: Any) -> Any;
+@unname: (x: Any) -> Any;
+@attr: (x: Any, which: char) -> Any;
+@suppressWarnings: (x: Any) -> Any;
+@`suppressWarnings`: (x: Any) -> Any;
+@do_call: (what: Any, args: Any) -> Any;
+@`do.call`: (what: Any, args: Any) -> Any;
+@lapply: (x: Any, f: Any) -> Any;
+@vapply: (...values: Any) -> Any;
+@data_frame: (...values: Any) -> Any;
+@`data.frame`: (...values: Any) -> Any;
+@rbind: (...values: Any) -> Any;
+
+@isTRUE: (x: Any) -> bool;
+@is_environment: (x: Any) -> bool;
+@`is.environment`: (x: Any) -> bool;
+@dir_exists: (path: Any) -> bool;
+@`dir.exists`: (path: Any) -> bool;
+@isNamespace: (x: Any) -> bool;
+@requireNamespace: (...values: Any) -> bool;
+@loadedNamespaces: () -> [#N, char];
+@asNamespace: (x: Any) -> Any;
+@getNamespaceName: (x: Any) -> char;
+@topenv: (x: Any) -> Any;
+@globalenv: () -> Any;
+@parent_frame: () -> Any;
+@`parent.frame`: () -> Any;
+@get0: (...values: Any) -> Any;
+@getOption: (x: char) -> Any;
+
+@`is.null`: (x: Any) -> bool;
+@`is.character`: (x: Any) -> bool;
+@`is.na`: (x: Any) -> bool;
+@`is.numeric`: (x: Any) -> bool;
+@`is.logical`: (x: Any) -> bool;
+@`as.integer`: (x: Any) -> int;
+@`as.character`: (x: Any) -> char;
+@`Sys.which`: (name: Any) -> Any;
+
+@`[[`: (x: Any, index: Any) -> Any;
+@`[[<-`: (x: Any, index: Any, value: Any) -> Any;
+@`[`: (...values: Any) -> Any;
+
+@as__character: (x: Any) -> char;
+@file__exists: (path: char) -> bool;
+@dir__create: (path: char) -> bool;

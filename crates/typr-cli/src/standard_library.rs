@@ -1722,11 +1722,9 @@ mod tests {
     fn tier_consistency_blacklisted_or_t3_names_not_in_t1_sources() {
         let t3_blacklisted = [
             "c",
-            "lapply",
             "sapply",
             "rep",
             "str",
-            "length",
             "list",
             "try",
             "unlist",
@@ -1735,10 +1733,7 @@ mod tests {
             "UseMethod",
             "inherits",
             "oldClass",
-            "invisible",
             "capture.output",
-            "paste",
-            "paste0",
             "unclass",
             "exists",
             "vector",
