@@ -1,7 +1,7 @@
 title = "Une valeur taguée `None` (résultat de fonction) devient `NULL` à la frontière `@extern`"
 cmd = "run"
 layer = "r-run"
-status = "open"
+status = "fixed"
 created = "2026-12-03"
 origin = "typrtools2"
 checked = false

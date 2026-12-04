@@ -1038,6 +1038,13 @@ impl Context {
             .collect()
     }
 
+    /// Will `generic_functions.R` carry a `UseMethod` stub for `name`?
+    pub fn has_dispatch_stub(&self, name: &str) -> bool {
+        self.get_all_generic_functions()
+            .iter()
+            .any(|(var, _)| var.get_name().trim_matches('`') == name)
+    }
+
     pub fn get_all_generic_functions(&self) -> Vec<(Var, Type)> {
         let res = self
             .typing_context

@@ -1775,6 +1775,16 @@ impl Lang {
                     // `display_type` already resolved them to `name.default` via
                     // `get_class`'s "default" fallback, so they fall through to
                     // the catch-all `_` arm below and use `new_name` as-is.
+                    //
+                    // `.default` only makes sense behind a `UseMethod` stub, and
+                    // `get_all_generic_functions` never emits one for a
+                    // function whose first parameter is `Any`. When no other
+                    // overload of this name gets a stub, `ff.default` would be
+                    // unreachable (`ff` not found at run time, case 0157), so
+                    // the function is defined under its plain name instead.
+                    Type::Any(_) if !cont.has_dispatch_stub(new_name.trim_matches('`')) => {
+                        (format!("{} <- {}", new_name, body_str), new_name.clone())
+                    }
                     Type::Any(_) => (
                         format!(
                             "{} <- {}",

@@ -11,6 +11,6 @@
       inherits = erase(to_native(FALSE |> as.Boolean()))
     )
   } |>
-    as.State()
+    identity()
 }) |>
   as.Generic()

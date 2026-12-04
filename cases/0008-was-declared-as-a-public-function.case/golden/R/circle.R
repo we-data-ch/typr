@@ -26,24 +26,27 @@ validate_Circle <- function(x) {
   required_fields <- c("fill", "id", "position", "radius", "stroke")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0("Validation failed for type Circle: missing fields: ", paste(missing_fields, collapse = ", ")))
+    missing <- missing_fields[[1]]
+    message <- paste0("Validation failed for type Circle: missing fields: ", paste(missing_fields, collapse = ", "))
+    typr_fail("Circle", missing, "missing_field", missing, "missing", message)
   }
-  if (!inherits(x[["fill"]], "character")) stop("Validation failed for type Circle: field 'fill' must be of class character")
-  if (anyNA(x[["fill"]])) stop("Validation failed for type Circle: field 'fill' must not contain NA")
-  if (!inherits(x[["id"]], "character")) stop("Validation failed for type Circle: field 'id' must be of class character")
-  if (anyNA(x[["id"]])) stop("Validation failed for type Circle: field 'id' must not contain NA")
-  typr_check_refinement("Validation failed for type Circle: field 'position'", typr_refine_length(typr_unwrap(x[["position"]]), 2L, "validate_Circle"))
+  if (!inherits(x[["fill"]], "character")) typr_fail("Circle", "fill", "wrong_class", "character", class(x[["fill"]])[1], "Validation failed for type Circle: field 'fill' must be of class character")
+  if (anyNA(x[["fill"]])) typr_fail("Circle", "fill", "na", "character", "NA", "Validation failed for type Circle: field 'fill' must not contain NA")
+  if (!inherits(x[["id"]], "character")) typr_fail("Circle", "id", "wrong_class", "character", class(x[["id"]])[1], "Validation failed for type Circle: field 'id' must be of class character")
+  if (anyNA(x[["id"]])) typr_fail("Circle", "id", "na", "character", "NA", "Validation failed for type Circle: field 'id' must not contain NA")
+  typr_check_refinement("Circle", "position", "length(2)", "Validation failed for type Circle: field 'position'", typr_refine_length(typr_unwrap(x[["position"]]), 2L, "validate_Circle"), x[["position"]])
   v1 <- typr_atomic(x[["position"]])
   if (length(v1) > 0) {
-    if (!(is.integer(v1) || (is.numeric(v1) && all(v1 == trunc(v1), na.rm = TRUE)))) stop("Validation failed for type Circle: field 'position' must be of class integer")
-    if (anyNA(v1)) stop("Validation failed for type Circle: field 'position' must not contain NA")
+    if (!(is.integer(v1) || (is.numeric(v1) && all(v1 == trunc(v1), na.rm = TRUE)))) typr_fail("Circle", "position", "wrong_class", "integer", class(v1)[1], "Validation failed for type Circle: field 'position' must be of class integer")
+    if (anyNA(v1)) typr_fail("Circle", "position", "na", "integer", "NA", "Validation failed for type Circle: field 'position' must not contain NA")
   }
-  if (!inherits(x[["radius"]], "integer")) stop("Validation failed for type Circle: field 'radius' must be of class integer")
-  if (anyNA(x[["radius"]])) stop("Validation failed for type Circle: field 'radius' must not contain NA")
-  if (!inherits(x[["stroke"]], "character")) stop("Validation failed for type Circle: field 'stroke' must be of class character")
-  if (anyNA(x[["stroke"]])) stop("Validation failed for type Circle: field 'stroke' must not contain NA")
+  if (!inherits(x[["radius"]], "integer")) typr_fail("Circle", "radius", "wrong_class", "integer", class(x[["radius"]])[1], "Validation failed for type Circle: field 'radius' must be of class integer")
+  if (anyNA(x[["radius"]])) typr_fail("Circle", "radius", "na", "integer", "NA", "Validation failed for type Circle: field 'radius' must not contain NA")
+  if (!inherits(x[["stroke"]], "character")) typr_fail("Circle", "stroke", "wrong_class", "character", class(x[["stroke"]])[1], "Validation failed for type Circle: field 'stroke' must be of class character")
+  if (anyNA(x[["stroke"]])) typr_fail("Circle", "stroke", "na", "character", "NA", "Validation failed for type Circle: field 'stroke' must not contain NA")
   x
 }
+
 #' @method new_circle character
 `new_circle.character` <- (function(id, r) {
 Circle(id = id, position = c(0L |> as.Integer(), 0L |> as.Integer()), radius = r, stroke = "#000000" |> as.Character(), fill = "#ffffff" |> as.Character())

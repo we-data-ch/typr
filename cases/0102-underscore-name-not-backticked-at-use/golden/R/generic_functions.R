@@ -32,8 +32,6 @@ cvec <- function(x, ...) UseMethod('cvec', x)
 #' @export
 derive <- function(x, ...) UseMethod('derive', x)
 #' @export
-dir <- function(x, ...) UseMethod('dir', x)
-#' @export
 dir__create <- function(x, ...) UseMethod('dir__create', x)
 #' @export
 div <- function(x, ...) UseMethod('div', x)
@@ -72,8 +70,6 @@ fold <- function(x, ...) UseMethod('fold', x)
 #' @export
 get <- function(x, ...) UseMethod('get', x)
 #' @export
-getwd <- function(x, ...) UseMethod('getwd', x)
-#' @export
 is_none <- function(x, ...) UseMethod('is_none', x)
 #' @export
 is_some <- function(x, ...) UseMethod('is_some', x)
@@ -81,8 +77,6 @@ is_some <- function(x, ...) UseMethod('is_some', x)
 join <- function(x, ...) UseMethod('join', x)
 #' @export
 levels <- function(x, ...) UseMethod('levels', x)
-#' @export
-list__files <- function(x, ...) UseMethod('list__files', x)
 #' @export
 lvec <- function(x, ...) UseMethod('lvec', x)
 #' @export
