@@ -635,7 +635,7 @@ mod semantic_tokens_tests {
             .collect()
     }
 
-    fn find<'a>(tokens: &'a [Decoded], line: u32, character: u32) -> Option<&'a Decoded> {
+    fn find(tokens: &[Decoded], line: u32, character: u32) -> Option<&Decoded> {
         tokens.iter().find(|t| t.line == line && t.character == character)
     }
 

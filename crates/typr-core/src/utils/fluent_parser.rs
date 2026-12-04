@@ -237,7 +237,7 @@ impl FluentParser {
         self.saved_r
             .iter()
             .cloned()
-            .reduce(|acc, x| format!("{}\n{}", acc, &x))
+            .reduce(|acc, x| format!("{}\n{}", acc, x))
             .unwrap_or("".to_string())
     }
 

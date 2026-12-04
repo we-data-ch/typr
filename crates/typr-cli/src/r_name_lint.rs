@@ -104,10 +104,12 @@ fn r_name(name: &str) -> String {
 /// Hand-written `std.R` forwarders (`<name>.default`) whose R target compares
 /// or hashes the *representation* of its arguments. RFC-0000 rule 4: each one
 /// must call `erase()` on what it forwards, or TypR's own S3 tags leak into R.
+#[cfg(test)]
 pub const REPRESENTATION_INSPECTING_FORWARDERS: &[&str] = &["expect_equal", "unique"];
 
 /// Names from [`REPRESENTATION_INSPECTING_FORWARDERS`] whose `.default` in
 /// `std_r` is missing or does not call `erase(`.
+#[cfg(test)]
 pub fn forwarders_missing_erase(std_r: &str) -> Vec<&'static str> {
     REPRESENTATION_INSPECTING_FORWARDERS
         .iter()

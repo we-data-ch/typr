@@ -1153,7 +1153,7 @@ fn rust_crate_name(root: &Path) -> String {
 
 /// `typr ir FILE`: type-check a file and print its typed IR. Type errors are reported and stop
 /// the command: an IR with `?` types is not worth reading.
-pub fn ir_file(path: &PathBuf) {
+pub fn ir_file(path: &Path) {
     let dir = crate::metaprogramming::find_project_root(&path.to_string_lossy()).unwrap_or_else(|| PathBuf::from("."));
     let context = crate::standard_library::load_project_type_definitions(
         &dir,
@@ -2135,6 +2135,7 @@ pub fn run_file(path: &Path) {
 
 /// run the file while keeping the generated
 /// R files (app.R, std.R, types.R, generic_functions.R)
+#[allow(non_snake_case)]
 pub fn run_file_keep_R_files(path: &Path, profile: bool, checked_mode: bool, strict_mode: bool) {
     run_file_impl(path, true, profile, checked_mode, strict_mode);
 }

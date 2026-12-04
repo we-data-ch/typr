@@ -58,9 +58,7 @@ pub(crate) fn rewrite(typ: &Type, f: &mut dyn FnMut(&Type) -> Option<Type>) -> T
         ),
         Type::Tag(name, inner, h) => Type::Tag(name.clone(), Box::new(rewrite(inner, f)), h.clone()),
         Type::Multi(inner, h) => Type::Multi(Box::new(rewrite(inner, f)), h.clone()),
-        Type::Operator(op, a, b, h) => {
-            Type::Operator(op.clone(), Box::new(rewrite(a, f)), Box::new(rewrite(b, f)), h.clone())
-        }
+        Type::Operator(op, a, b, h) => Type::Operator(*op, Box::new(rewrite(a, f)), Box::new(rewrite(b, f)), h.clone()),
         Type::Params(ts, h) => Type::Params(ts.iter().map(|t| rewrite(t, f)).collect(), h.clone()),
         Type::Tuple(ts, h) => Type::Tuple(ts.iter().map(|t| rewrite(t, f)).collect(), h.clone()),
         Type::Alias(name, params, opaque, h) => Type::Alias(
@@ -237,7 +235,7 @@ pub fn normalize_signature(context: &Context, params: &[ArgumentType], ret: &Typ
     let all: Vec<_> = param_occurrences.iter().chain(ret_occurrences.iter()).collect();
     let mut reported: Vec<&String> = Vec::new();
     for (i, (id, bound, _)) in all.iter().enumerate() {
-        if reported.contains(&&*id) {
+        if reported.contains(&id) {
             continue;
         }
         let reduced = reduce_type(context, bound);
@@ -245,7 +243,7 @@ pub fn normalize_signature(context: &Context, params: &[ArgumentType], ret: &Typ
             .iter()
             .find(|(other_id, other, _)| other_id == id && reduce_type(context, other) != reduced);
         if let Some((_, other, h)) = clash {
-            reported.push(&*id);
+            reported.push(id);
             errors.push(TypRError::Type(TypeError::ConflictingBound(
                 id.clone(),
                 bound.pretty(),
@@ -479,12 +477,12 @@ pub fn instantiate_at_call(
     let declared = params.iter().any(|p| !bounded_occurrences(p).is_empty());
     let occurrences: Vec<String> = norm_params
         .iter()
-        .flat_map(|p| bounded_occurrences(p))
+        .flat_map(bounded_occurrences)
         .map(|(id, _, _)| id)
         .collect();
     let tied_records = norm_params
         .iter()
-        .flat_map(|p| bounded_occurrences(p))
+        .flat_map(bounded_occurrences)
         .any(|(_, bound, _)| is_bare_record(&bound));
     let shared = occurrences
         .iter()

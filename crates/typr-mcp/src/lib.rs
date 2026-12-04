@@ -711,7 +711,7 @@ fn search_docs(query: &str) -> DocsSearchResult {
         .map(|page| (score(&page, &query_words), page))
         .filter(|(s, _)| *s > 0)
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let matches = scored
         .into_iter()
@@ -1374,6 +1374,17 @@ impl ServerHandler for TyprMcpServer {
     }
 }
 
+/// Run the MCP server over stdio until the client disconnects.
+///
+/// Type checking recurses over the AST, so callers should drive this future
+/// from a thread with a large stack (the `typr lsp` subcommand sets up an
+/// 8MB-stack tokio runtime for the same reason).
+pub async fn run_stdio() -> anyhow::Result<()> {
+    let service = TyprMcpServer::new().serve(stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1786,15 +1797,4 @@ mod tests {
         assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(result.diagnostics[0].code, "S000");
     }
-}
-
-/// Run the MCP server over stdio until the client disconnects.
-///
-/// Type checking recurses over the AST, so callers should drive this future
-/// from a thread with a large stack (the `typr lsp` subcommand sets up an
-/// 8MB-stack tokio runtime for the same reason).
-pub async fn run_stdio() -> anyhow::Result<()> {
-    let service = TyprMcpServer::new().serve(stdio()).await?;
-    service.waiting().await?;
-    Ok(())
 }

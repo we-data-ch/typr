@@ -294,7 +294,7 @@ mod tests {
     fn test_reduce_function_reduces_args_and_return() {
         let context = Context::default().push_alias("Meters".to_string(), builder::integer_type_default());
         let alias_field = Type::Alias("Meters".to_string(), vec![], false, HelpData::default());
-        let fn_type = builder::function_type(&[alias_field.clone()], alias_field);
+        let fn_type = builder::function_type(std::slice::from_ref(&alias_field), alias_field.clone());
 
         match reduce_type(&context, &fn_type) {
             Type::Function(args, ret, _) => {

@@ -169,7 +169,7 @@ pub fn verify(contract: &Contract, program: &Lang, context: &Context) -> Vec<Typ
             .into_iter()
             .map(|(_, typ)| typ)
             .collect();
-        if !found.iter().any(|typ| *typ == promise.signature) {
+        if !found.contains(&promise.signature) {
             if let Some(first) = found.into_iter().next() {
                 errors.push(TypRError::type_error(TypeError::ContractMismatch(
                     promise.name.clone(),
@@ -196,7 +196,7 @@ mod tests {
         errors.extend(redeclared(&contract, &program));
         let checked = typing_with_errors(&Context::default(), &weave(&contract, program.clone()));
         errors.extend(checked.get_errors().iter().cloned());
-        errors.extend(verify(&contract, &program, &checked.get_context()));
+        errors.extend(verify(&contract, &program, checked.get_context()));
         let mut out: Vec<&'static str> = errors
             .iter()
             .map(|e| match e {

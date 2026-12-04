@@ -515,7 +515,7 @@ impl Type {
             // A parameter that already fixes a length keeps it: lifting only
             // widens scalars and unsized vectors, it must not turn `[2, num]`
             // into `[3, num]` to make a `[3, num]` argument fit.
-            Type::Vec(_, i, _, _) if matches!(i, Length::Range(iv) if iv.as_point().is_some()) => self,
+            Type::Vec(_, Length::Range(iv), _, _) if iv.as_point().is_some() => self,
             // `length(> 0)` and the like constrain the length: not widened.
             Type::Vec(_, i, _, _) if i.as_proper_range().is_some() => self,
             Type::Vec(v, _, t, h) => Type::Vec(v, Length::known(max_index.1), t.clone(), h.clone()),
@@ -1700,6 +1700,11 @@ impl From<TypeToken> for Type {
     }
 }
 
+/// Name prefix given by `Context::fresh_rigid_name`.
+pub(crate) fn is_rigid_name(name: &str) -> bool {
+    name.starts_with("__rigid_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1864,34 +1869,34 @@ mod tests {
             ("name".to_string(), builder::character_type_default()),
             ("age".to_string(), builder::integer_type_default()),
         ]);
-        assert_eq!(person.is_subtype(&name, &Context::default()).0, true);
+        assert!(person.is_subtype(&name, &Context::default()).0);
     }
 
     #[test]
     fn test_type_subtyping1() {
         let t1 = builder::number_type();
-        assert_eq!(t1.is_subtype(&t1, &Context::default()).0, true);
+        assert!(t1.is_subtype(&t1, &Context::default()).0);
     }
 
     #[test]
     fn test_interface_and_type_subtyping1() {
         let self_fn_type = builder::function_type(&[builder::self_generic_type()], builder::character_type_default());
         let int_type = builder::integer_type_default();
-        let fn_type = builder::function_type(&[int_type.clone()], builder::character_type_default());
+        let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
         let interface = builder::interface_type(&[("view", self_fn_type.clone())]);
 
         let var = Var::from_name("view").set_type(int_type.clone());
         let ctx = Context::default();
         let context = ctx.clone().push_var_type(var, fn_type, &ctx);
 
-        assert_eq!(int_type.is_subtype(&interface, &context).0, true);
+        assert!(int_type.is_subtype(&interface, &context).0);
     }
 
     #[test]
     fn test_interface_and_type_subtyping2() {
         let self_fn_type = builder::function_type(&[builder::self_generic_type()], builder::character_type_default());
         let int_type = builder::integer_type_default();
-        let fn_type = builder::function_type(&[int_type.clone()], builder::character_type_default());
+        let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
         let interface = builder::interface_type(&[("view", self_fn_type.clone())]);
 
         let var = Var::from_name("view").set_type(int_type.clone());
@@ -1908,7 +1913,7 @@ mod tests {
     #[test]
     fn test_replace_function_type() {
         let int_type = builder::integer_type_default();
-        let fn_type = builder::function_type(&[int_type.clone()], builder::character_type_default());
+        let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
 
         let new_type = fn_type.replace_function_types(int_type, builder::self_generic_type());
         assert_eq!(
@@ -2067,9 +2072,4 @@ mod tests {
         assert!(big.is_subtype(&pos, &ctx).0, "(> 5) implies (> 0)");
         assert!(!pos.is_subtype(&big, &ctx).0, "(> 0) does not imply (> 5)");
     }
-}
-
-/// Name prefix given by `Context::fresh_rigid_name`.
-pub(crate) fn is_rigid_name(name: &str) -> bool {
-    name.starts_with("__rigid_")
 }

@@ -885,8 +885,7 @@ mod tests {
         // `toJSON` declared with one extra fixed argument beyond its real
         // `formals()` — a real, existing export with the wrong arity — plus
         // a name that plain doesn't exist in the package at all.
-        let wrong_arity_args = std::iter::repeat("Any")
-            .take(real.params.len() + 1)
+        let wrong_arity_args = std::iter::repeat_n("Any", real.params.len() + 1)
             .collect::<Vec<_>>()
             .join(", ");
         let src = format!(

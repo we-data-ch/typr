@@ -358,17 +358,15 @@ fn explain(
                         queue.push_back((c, fu, n));
                     }
                 }
-                None if r.is_call => {
-                    if stdlib.lookup(&r.name).is_some_and(|a| !a.contains(&target)) {
-                        let mut c = chain.clone();
-                        c.push(r.name.clone());
-                        return Some(Explanation {
-                            chain: c,
-                            first_use: first_use.or_else(|| Some(r.site.clone())),
-                            leaf: LeafReason::Stdlib,
-                            site: r.site.clone(),
-                        });
-                    }
+                None if r.is_call && stdlib.lookup(&r.name).is_some_and(|a| !a.contains(&target)) => {
+                    let mut c = chain.clone();
+                    c.push(r.name.clone());
+                    return Some(Explanation {
+                        chain: c,
+                        first_use: first_use.or_else(|| Some(r.site.clone())),
+                        leaf: LeafReason::Stdlib,
+                        site: r.site.clone(),
+                    });
                 }
                 None => {}
             }
@@ -546,15 +544,13 @@ fn walk(v: &Value, near: Option<&HelpData>, d: &mut Def, locals: &mut HashSet<St
                         }
                     }
                     "FunctionApp" | "VecFunctionApp" => {
-                        if let Some(callee) = payload.get("identifier").and_then(variant) {
-                            if let ("Variable", c) = callee {
-                                if let Some(name) = c.get("name").and_then(Value::as_str) {
-                                    d.refs.push(Reference {
-                                        name: name.to_string(),
-                                        site: help_of(c).unwrap_or_else(|| site.clone()),
-                                        is_call: true,
-                                    });
-                                }
+                        if let Some(("Variable", c)) = payload.get("identifier").and_then(variant) {
+                            if let Some(name) = c.get("name").and_then(Value::as_str) {
+                                d.refs.push(Reference {
+                                    name: name.to_string(),
+                                    site: help_of(c).unwrap_or_else(|| site.clone()),
+                                    is_call: true,
+                                });
                             }
                         }
                     }

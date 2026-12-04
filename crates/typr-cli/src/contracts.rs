@@ -41,7 +41,7 @@ pub fn load(root: &Path, environment: Environment) -> Loaded {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let (lang, syntax_errors) = crate::engine::parse_code(&path, environment.clone());
+        let (lang, syntax_errors) = crate::engine::parse_code(&path, environment);
         loaded.syntax_errors.extend(syntax_errors);
         let (part, errors) = conformance::split(&lang);
         loaded.contract.extend(part);

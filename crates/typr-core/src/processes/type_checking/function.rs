@@ -267,9 +267,7 @@ fn substitute_generics(typ: &Type, subs: &std::collections::HashMap<String, Type
         Type::Multi(inner, h) => Type::Multi(Box::new(go(inner)), h.clone()),
         Type::Refined(base, set, h) => Type::Refined(Box::new(go(base)), set.clone(), h.clone()),
         // `[#N, T] & length(> 0)` is still an intersection before reduction.
-        Type::Operator(op, left, right, h) => {
-            Type::Operator(op.clone(), Box::new(go(left)), Box::new(go(right)), h.clone())
-        }
+        Type::Operator(op, left, right, h) => Type::Operator(*op, Box::new(go(left)), Box::new(go(right)), h.clone()),
         Type::Alias(n, params, o, h) => Type::Alias(n.clone(), params.iter().map(go).collect(), *o, h.clone()),
         _ => typ.clone(),
     }
@@ -837,7 +835,7 @@ mod tests {
             .type_next();
         // With a named alias, the function type uses Alias("Addable") not the expanded Interface
         let addable = Type::Alias("Addable".to_string(), vec![], false, HelpData::default());
-        let expected = builder::function_type(&[addable.clone()], addable);
+        let expected = builder::function_type(std::slice::from_ref(&addable), addable.clone());
         assert_eq!(fp.get_last_type(), expected);
     }
 

@@ -965,27 +965,27 @@ impl Emitter {
                 format!("({},)", parts.join(", "))
             }
             K::Record { name, fields } => self.record(e, name.as_deref(), fields),
-            K::Tag { name, payload } => match {
+            K::Tag { name, payload } => {
                 let ctx = if matches!(want, IrType::Named(..)) {
                     want.clone()
                 } else {
                     e.ty.clone()
                 };
-                self.tag_info(name, &ctx, at)
-            } {
-                Some((en, pty)) => {
-                    if pty == IrType::Unit {
-                        format!("{en}::{}", mangle_type(name))
-                    } else {
-                        let p = self.expr(payload, &pty);
-                        format!("{en}::{}({p})", mangle_type(name))
+                match self.tag_info(name, &ctx, at) {
+                    Some((en, pty)) => {
+                        if pty == IrType::Unit {
+                            format!("{en}::{}", mangle_type(name))
+                        } else {
+                            let p = self.expr(payload, &pty);
+                            format!("{en}::{}({p})", mangle_type(name))
+                        }
+                    }
+                    None => {
+                        self.err(at, format!("tag `.{name}` is not part of a declared union"));
+                        "todo!()".into()
                     }
                 }
-                None => {
-                    self.err(at, format!("tag `.{name}` is not part of a declared union"));
-                    "todo!()".into()
-                }
-            },
+            }
             K::Field { target, name } => {
                 if let K::Var(m) = &target.kind {
                     if self.modules.contains(m) && self.lookup(m).is_none() {

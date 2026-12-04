@@ -2322,7 +2322,10 @@ impl Lang {
                 } else {
                     String::new()
                 };
-                (format!("{constructor}\n{annotator}\n{validator}\n{coercer}"), cont.clone())
+                (
+                    format!("{constructor}\n{annotator}\n{validator}\n{coercer}"),
+                    cont.clone(),
+                )
             }
             // Dataframe alias (`type Df <- dataframe[#N]{ ... }` /
             // `df[3]{ ... }`): same constructor/annotator/validator
@@ -2492,7 +2495,7 @@ impl Lang {
                 // validation_variant_d_union.md).
                 let union_name = &name;
                 let members = flatten_operator_union(typ);
-                let bare_checks = validators::bare_check(cont, &name, &typ);
+                let bare_checks = validators::bare_check(cont, &name, typ);
                 let scalar_validator = if bare_checks.is_empty() {
                     String::new()
                 } else {

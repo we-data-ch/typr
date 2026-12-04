@@ -985,9 +985,8 @@ mod mod_completion_tests {
     #[test]
     fn does_not_trigger_after_semicolon() {
         let prefix = "mod person;\nlet x <- ";
-        match detect_completion_context(prefix) {
-            CompletionCtx::ModuleFile => panic!("should not detect ModuleFile after `;`"),
-            _ => {}
+        if let CompletionCtx::ModuleFile = detect_completion_context(prefix) {
+            panic!("should not detect ModuleFile after `;`")
         }
     }
 }
