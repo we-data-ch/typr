@@ -71,6 +71,7 @@ pub struct Schema {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Generator {
     pub compiler: String,
+    pub schema_version: u32,
     pub sources: String,
 }
 
@@ -256,6 +257,7 @@ fn export_with_annotations(context: &Context, program: &Lang) -> (Schema, Vec<(S
         types: Ordered(types),
         generator: Generator {
             compiler: env!("CARGO_PKG_VERSION").to_string(),
+            schema_version: SCHEMA_VERSION,
             sources: "sha256:".to_string(),
         },
     };

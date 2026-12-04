@@ -1207,6 +1207,11 @@ pub fn schema_file(file: Option<&Path>) {
     }
     warn_annotations(&type_checker.get_context(), &lang);
     let mut schema = typr_core::processes::schema::export_schema(&type_checker.get_context(), &lang);
+    schema.generator.sources = single_file_source_hash(&dir, &path)
+        .unwrap_or_else(|error| {
+            eprintln!("error: cannot hash schema source: {error}");
+            std::process::exit(1);
+        });
     let package = get_package_name().unwrap_or_else(|_| "unknown".to_string());
     for (_, declaration) in &mut schema.types.0 {
         declaration.package = declaration.exported.then(|| package.clone());
@@ -1499,7 +1504,39 @@ fn r_field(name: &str, node: &Node, schema: &typr_core::processes::schema::Schem
             parts.push(format!("refine = {refine}"));
         }
     }
+    if node.type_ == "array" {
+        if let Some(of) = &node.of {
+            parts.push(format!("of = {}", r_field("", of, schema)));
+        }
+    }
     format!("list({})", parts.join(", "))
+}
+
+fn single_file_source_hash(project_root: &Path, path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path)
+        .map_err(|error| format!("cannot read source file {}: {error}", path.display()))?;
+    let relative = path
+        .strip_prefix(project_root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let relative = if relative.is_empty() {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        relative
+    };
+    let normalized = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").as_bytes().to_vec();
+    let mut byte_stream = Vec::new();
+    byte_stream.extend_from_slice(relative.as_bytes());
+    byte_stream.push(b'\n');
+    byte_stream.extend_from_slice(normalized.len().to_string().as_bytes());
+    byte_stream.push(b'\n');
+    byte_stream.extend_from_slice(&normalized);
+    byte_stream.push(b'\n');
+    Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
 }
 
 fn source_hash(project_root: &Path, files: &BTreeMap<String, u64>) -> Result<String, String> {

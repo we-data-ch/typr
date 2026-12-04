@@ -1,0 +1,20 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (3 ms)
+  Type checking... failed
+  × Type error: 'get0' is an untyped R function taking 4 argument(s), called
+  │ with 3.
+   ╭─[TypR/main.ty:2:26]
+ 1 │ @extern base::get0: (Any, Any, Any, Any) -> Any;
+ 2 │ let f <- fn(x: T): Any { get0("a", envir = x, inherits = false) };
+   ·                          ──┬─
+   ·                            ╰── Called with 3 argument(s) here
+   ╰────
+  help: Its body is not type-checked; only the number of arguments is.
+
+
+
+## R généré
+

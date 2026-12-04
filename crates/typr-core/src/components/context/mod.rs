@@ -1045,6 +1045,10 @@ impl Context {
             .filter(|(_, typ)| typ.is_function())
             .filter(|(var, _)| not_in_blacklist(&var.get_name()))
             .filter(|(var, _)| !var.get_type().is_any())
+            // A zero-parameter function has nothing to dispatch on: the
+            // `name <- function(x, ...) UseMethod('name', x)` stub would mask
+            // the base function (`globalenv()` then fails with `x` missing).
+            .filter(|(_, typ)| !matches!(typ, Type::Function(args, _, _) if args.is_empty()))
             // `@extern`/`@importFrom` names call an existing R function
             // directly by (possibly package-qualified) name — never through
             // `UseMethod` dispatch. Emitting the standard `name <- function(x,

@@ -1,0 +1,20 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (2 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: Cannot access field 'k': type any is not a record
+   ╭─[TypR/main.ty:1:30]
+ 1 │ let a <- fn(e: Any): Any { e$k };
+   ·                              ┬
+   ·                              ╰── any has no field 'k'
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+
+
+## R généré
+

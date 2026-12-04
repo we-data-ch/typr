@@ -126,11 +126,20 @@ impl Op {
     }
 
     pub fn get_binding_power(&self) -> i32 {
+        // R precedence, loosest to tightest: `||` `|`, `&&` `&`, comparisons,
+        // `+ -`, `* / %%`, then the postfix-like operators.
         match self {
-            Op::AsExcl(_) => 4,
-            Op::Dot(_) | Op::Pipe(_) | Op::Dollar(_) | Op::In(_) => 4,
-            Op::Mul(_) | Op::Div(_) | Op::Modulo(_) => 3,
-            Op::Add(_) | Op::Minus(_) => 2,
+            Op::AsExcl(_) => 6,
+            Op::Dot(_) | Op::Pipe(_) | Op::Dollar(_) | Op::In(_) => 6,
+            Op::Mul(_) | Op::Div(_) | Op::Modulo(_) => 5,
+            Op::Add(_) | Op::Minus(_) => 4,
+            Op::Eq(_)
+            | Op::NotEq(_)
+            | Op::LesserThan(_)
+            | Op::GreaterThan(_)
+            | Op::LesserOrEqual(_)
+            | Op::GreaterOrEqual(_) => 3,
+            Op::And(_) | Op::And2(_) => 2,
             _ => 1,
         }
     }

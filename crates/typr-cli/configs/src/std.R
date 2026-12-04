@@ -136,6 +136,7 @@ typr_coercion_fail <- function(type, path, expected, actual, message) {
 }
 
 typr_coerce_int <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA_integer_)
   if (is.integer(x)) return(x)
   if (is.numeric(x) && length(x) == 1L && is.finite(x) && x == trunc(x) &&
       x >= -.Machine$integer.max && x <= .Machine$integer.max) return(as.integer(x))
@@ -150,6 +151,7 @@ typr_coerce_int <- function(x, type = "", path = "") {
 }
 
 typr_coerce_num <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA_real_)
   if (is.numeric(x)) return(as.numeric(x))
   if (is.character(x) && length(x) == 1L) {
     y <- suppressWarnings(as.numeric(x))
@@ -161,6 +163,7 @@ typr_coerce_num <- function(x, type = "", path = "") {
 }
 
 typr_coerce_bool <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA)
   if (is.logical(x)) return(x)
   if (is.character(x) && length(x) == 1L && x %in% c("TRUE", "FALSE")) {
     return(as.logical(x))
@@ -172,12 +175,16 @@ typr_coerce_bool <- function(x, type = "", path = "") {
 
 typr_coerce_each <- function(x, helper, type = "", path = "") {
   if (is.null(x) || identical(x, NA)) return(x)
-  elements <- typr_elements(x)
+  if (is.data.frame(x)) return(x)
+  elements <- as.list(typr_elements(x))
   for (i in seq_along(elements)) {
     element_path <- sprintf("%s[%d]", path, i)
     elements[[i]] <- helper(elements[[i]], type, element_path)
   }
-  if (is.data.frame(x)) x else elements
+  if (length(elements) == 0L) return(x)
+  out <- unlist(elements, use.names = FALSE)
+  if (!is.null(names(x))) names(out) <- names(x)
+  out
 }
 
 # Préfixe l'échec d'un raffinement par le type et le champ concernés.
@@ -313,7 +320,7 @@ contains.default   <- function(a, b, ...) base::grepl(a, b, fixed = TRUE)
 grepl.default      <- function(a, b, ...) base::grepl(a, b, ...)
 setwd.default      <- function(a, ...) base::setwd(a)
 unlink.default     <- function(a, ...) base::unlink(a, ...) == 0L
-system2.default <- function(command, args, stdout, stderr, stdin, ...) {
+system2.default <- function(command, args = character(), stdout = "", stderr = "", stdin = "", ...) {
   base::system2(command, args = args, stdout = stdout, stderr = stderr, stdin = stdin, ...)
 }
 

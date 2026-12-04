@@ -288,6 +288,7 @@
   },
   "generator": {
     "compiler": "0.7.1",
-    "sources": "sha256:"
+    "schema_version": 2,
+    "sources": "sha256:6f919cba0e3dbe139ba4cde7cd61c1c38c95fa14c7df86a3a364a2b535fde15f"
   }
 }

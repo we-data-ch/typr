@@ -1,0 +1,3 @@
+@class: (Any) -> Any;
+@pub let ff <- fn(x: T): Any { x };
+print(class(ff("a")));

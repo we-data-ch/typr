@@ -1,0 +1,3 @@
+[[rule]]
+file = "man/stop.Rd"
+must_not_contain = "stop"

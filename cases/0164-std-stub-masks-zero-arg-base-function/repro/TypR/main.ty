@@ -1,0 +1,3 @@
+@globalenv: () -> Any;
+@class: (Any) -> Any;
+print(class(globalenv()));

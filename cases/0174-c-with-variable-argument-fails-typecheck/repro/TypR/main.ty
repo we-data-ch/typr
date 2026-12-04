@@ -1,0 +1,2 @@
+@c: (...Any) -> Any;
+let g <- fn(x: Any): Any { c(x, "b") };

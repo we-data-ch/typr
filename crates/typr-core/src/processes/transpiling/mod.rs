@@ -461,10 +461,23 @@ fn native_argument(
     if let Some(wrapper) = wrap_callback_for_native(original, cont) {
         return (wrapper, cont.clone());
     }
-    let (code, c2) = prepared.to_r(cont);
+    // A named argument (`envir = x`) keeps its name outside the boundary
+    // wrappers: `envir = erase(to_native(x))`, never `to_native(envir = x)`.
+    let (name, inner) = match prepared {
+        Lang::KeyValue { key, value, .. } => (Some(key.clone()), value.as_ref()),
+        _ => (None, prepared),
+    };
+    let (code, c2) = inner.to_r(cont);
     let code = if lower { format!("to_native({})", code) } else { code };
     let erased = declared.map(|t| is_polymorphic_param(t, cont)).unwrap_or(false);
-    (if erased { format!("erase({})", code) } else { code }, c2)
+    let code = if erased { format!("erase({})", code) } else { code };
+    (
+        match name {
+            Some(n) => format!("{} = {}", n, code),
+            None => code,
+        },
+        c2,
+    )
 }
 
 fn type_to_r_check(typ: &Type) -> Option<&'static str> {

@@ -1,0 +1,8 @@
+title = "`system2.default` de la std exige `stdin` (pas de valeur par défaut)"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

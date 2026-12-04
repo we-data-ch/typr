@@ -1,0 +1,18 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (2 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:1:40]
+ 1 │ let a <- fn(x: Any): Any { let h <- 0; for (n in x) { h = 1; }; h };
+   ·                                        ─────────────┬────────────
+   ·                                                     ╰── Unexpected expression here
+   ╰────
+
+
+
+## R généré
+

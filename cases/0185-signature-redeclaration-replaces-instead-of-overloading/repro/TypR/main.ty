@@ -1,0 +1,3 @@
+@nc: (Any, Any) -> int;
+@nc: (Any, Any, Any) -> int;
+let g <- fn(): int { nc("a", "b") };

@@ -1,0 +1,8 @@
+title = "`invisible()` est perdu car le résultat est enveloppé par `as.State()`"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false
