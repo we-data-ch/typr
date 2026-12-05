@@ -13,7 +13,7 @@ Df <- function(id, name, .spread = NULL) {
 as.Df <- function(x) {
   if (!inherits(x, "Df")) class(x) <- c("Df", "data.frame", "list")
   x <- validate_Df(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Df <- function(x) {

@@ -654,7 +654,7 @@ fn tag_variant_pipeline(variant_name: &str, union_name: &str, inner_type: &Type)
     // the internal validator and the user validator (`validate` S3 generic,
     // which dispatches to `validate.{variant_name}` then `validate.{union_name}`).
     let annotator = format!(
-        "as.{variant_name} <- function(x) {{\n  if (!inherits(x, \"{variant_name}\")) class(x) <- c(\"{variant_name}\", \"{union_name}\", \"Tag\", \"list\")\n  x <- validate_{variant_name}(x)\n  x <- validate(x)\n  x\n}}"
+        "as.{variant_name} <- function(x) {{\n  if (!inherits(x, \"{variant_name}\")) class(x) <- c(\"{variant_name}\", \"{union_name}\", \"Tag\", \"list\")\n  x <- validate_{variant_name}(x)\n  x <- typr_validate(x)\n  x\n}}"
     );
     // Internal validator: pure structural invariants (tag identity + payload).
     let body_validation = tag_body_validation(variant_name, inner_type);
@@ -2300,7 +2300,7 @@ impl Lang {
                 // (idempotently), runs the internal validator, then the
                 // user validator (`validate` S3 generic, default = identity).
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, \"list\")\n  x <- validate_{name}(x)\n  x <- typr_validate(x)\n  x\n}}"
                 );
                 let fields_quoted = sorted_fields
                     .iter()
@@ -2364,7 +2364,7 @@ impl Lang {
                 // Annotator: adds the class (idempotently), runs the
                 // internal validator, then the user validator.
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\", \"data.frame\", \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\", \"data.frame\", \"list\")\n  x <- validate_{name}(x)\n  x <- typr_validate(x)\n  x\n}}"
                 );
                 let fields_quoted = sorted_fields
                     .iter()
@@ -2437,7 +2437,7 @@ impl Lang {
                 let constructor = format!("{name} <- function(x) {{\n  as.{name}(x)\n}}");
                 let supertype_class_str = array_supertype_class_str(&name, typ, cont);
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- typr_validate(x)\n  x\n}}"
                 );
                 let elem_check = match cont.atomic_array_elem(typ) {
                     Some(Type::Integer(_, _)) => format!(
@@ -2470,7 +2470,7 @@ impl Lang {
                 );
                 let supertype_class_str = array_supertype_class_str(&name, typ, cont);
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- typr_validate(x)\n  x\n}}"
                 );
                 let elem_check = record_field_class(elem_type.as_ref(), cont).map(|cls| {
                     format!(
@@ -4502,7 +4502,7 @@ mod tests {
             r_str.contains("as.Circle <- function(x) {")
                 && r_str.contains("class(x) <- c(\"Circle\", \"Shape\", \"Tag\", \"list\")")
                 && r_str.contains("x <- validate_Circle(x)")
-                && r_str.contains("x <- validate(x)"),
+                && r_str.contains("x <- typr_validate(x)"),
             "expected Circle annotator, got: {r_str}"
         );
         // Internal validator checks tag identity and payload type.

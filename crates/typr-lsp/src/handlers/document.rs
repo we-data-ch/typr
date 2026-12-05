@@ -55,8 +55,9 @@ pub fn analyze_document(content: &str, file_path: &str) -> Option<DocumentAnalys
     let environment = detect_environment(file_path);
     let ast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| metaprogrammation(ast, environment))).ok()?;
 
+    let program = crate::contracts::prepare(file_path, ast.clone(), environment).program;
     let context = Context::default().set_environment(environment);
-    let type_context = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typing(&context, &ast)));
+    let type_context = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typing(&context, &program)));
     let context = type_context.ok()?.context;
 
     Some(DocumentAnalysis::new(context, ast))

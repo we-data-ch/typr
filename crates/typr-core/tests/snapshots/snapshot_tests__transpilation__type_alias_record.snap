@@ -13,7 +13,7 @@ Point <- function(x, y, .spread = NULL) {
 as.Point <- function(x) {
   if (!inherits(x, "Point")) class(x) <- c("Point", "list")
   x <- validate_Point(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Point <- function(x) {

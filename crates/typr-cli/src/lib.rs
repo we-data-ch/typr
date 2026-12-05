@@ -69,6 +69,7 @@ pub mod standard_library;
 pub mod syntax;
 pub mod toolchain;
 pub mod tutor;
+pub mod type_contracts;
 pub mod type_definition;
 pub mod type_registry;
 pub mod upgrade;

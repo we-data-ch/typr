@@ -273,10 +273,12 @@ factor <- function(a, ...) UseMethod("factor")
 annotate_factor <- function(a, ...) UseMethod("annotate_factor")
 nlevels <- function(a, ...) UseMethod("nlevels")
 
-# User validator hook for record types: `as.T` calls validate() after the
-# internal validate_T. Default is identity; users extend it with validate.T.
-validate <- function(x, ...) UseMethod("validate")
-validate.default <- function(x) x
+# User validator hook for record types: `as.T` calls typr_validate() after the
+# internal validate_T. Default is identity; users extend it with typr_validate.T.
+# Not called `validate`: that name belongs to user code (and to packages such as
+# typrtools that export a `validate()` of their own).
+typr_validate <- function(x, ...) UseMethod("typr_validate")
+typr_validate.default <- function(x, ...) x
 
 # --- Méthodes par défaut et types de base ---
 

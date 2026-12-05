@@ -9,7 +9,7 @@ IntArr <- function(x) {
 as.IntArr <- function(x) {
   if (!inherits(x, "IntArr")) class(x) <- c("IntArr", class(x))
   x <- validate_IntArr(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_IntArr <- function(x) {

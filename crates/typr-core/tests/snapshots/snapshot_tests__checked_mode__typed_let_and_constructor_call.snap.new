@@ -1,6 +1,6 @@
 ---
 source: crates/typr-core/tests/snapshot_tests.rs
-assertion_line: 458
+assertion_line: 457
 expression: r
 ---
 Point <- function(x, y, .spread = NULL) {
@@ -13,7 +13,7 @@ Point <- function(x, y, .spread = NULL) {
 as.Point <- function(x) {
   if (!inherits(x, "Point")) class(x) <- c("Point", "list")
   x <- validate_Point(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Point <- function(x) {

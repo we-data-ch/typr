@@ -32,6 +32,7 @@ mod standard_library;
 mod syntax;
 mod toolchain;
 mod tutor;
+mod type_contracts;
 mod type_definition;
 mod type_registry;
 mod upgrade;

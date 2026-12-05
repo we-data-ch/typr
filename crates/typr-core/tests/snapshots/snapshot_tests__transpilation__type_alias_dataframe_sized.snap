@@ -13,7 +13,7 @@ Df3 <- function(id, score, .spread = NULL) {
 as.Df3 <- function(x) {
   if (!inherits(x, "Df3")) class(x) <- c("Df3", "data.frame", "list")
   x <- validate_Df3(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Df3 <- function(x) {

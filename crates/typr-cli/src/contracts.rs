@@ -8,8 +8,9 @@ use typr_core::components::context::Context;
 use typr_core::components::error_message::syntax_error::SyntaxError;
 use typr_core::components::error_message::typr_error::TypRError;
 use typr_core::components::language::Lang;
-use typr_core::processes::conformance::{self, Contract};
+use typr_core::processes::conformance::{self, Contract, FileRole};
 
+#[derive(Default)]
 pub struct Loaded {
     pub contract: Contract,
     /// `(path, content hash)` of every contract file: a change invalidates the build cache.
@@ -27,6 +28,12 @@ impl Loaded {
 
 /// Every `spec/**/*.spec.ty` of the project, parsed and taken apart.
 pub fn load(root: &Path, environment: Environment) -> Loaded {
+    load_except(root, environment, None)
+}
+
+/// Like [`load`], leaving out the contract file `except` (the one being checked on its own).
+pub fn load_except(root: &Path, environment: Environment, except: Option<&Path>) -> Loaded {
+    let except = except.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
     let mut loaded = Loaded {
         contract: Contract::default(),
         files: Vec::new(),
@@ -34,10 +41,13 @@ pub fn load(root: &Path, environment: Environment) -> Loaded {
         syntax_errors: Vec::new(),
     };
     for relative in crate::ledger::files_under(root, "spec") {
-        if !relative.ends_with(".spec.ty") {
+        if conformance::file_role(&relative) != FileRole::Contract {
             continue;
         }
         let path: PathBuf = root.join(&relative);
+        if except.is_some() && std::path::absolute(&path).ok() == except {
+            continue;
+        }
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -51,6 +61,15 @@ pub fn load(root: &Path, environment: Environment) -> Loaded {
             .push((path.to_string_lossy().into_owned(), crate::cache::hash_str(&content)));
     }
     loaded
+}
+
+/// The role of `path` in the project at `root` (`Other` when it is not under `root`).
+pub fn role_in(root: &Path, path: &Path) -> FileRole {
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    match absolute(path).strip_prefix(absolute(root)) {
+        Ok(relative) => conformance::file_role(&relative.to_string_lossy()),
+        Err(_) => FileRole::Other,
+    }
 }
 
 /// The program to type-check: contract types, `TypR/`, contract tests.

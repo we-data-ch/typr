@@ -74,6 +74,12 @@ enum Commands {
         /// file exists, later builds keep it up to date.
         #[arg(long)]
         edge: bool,
+        /// Write only the project's types (constructors, validators, coercers,
+        /// registry) to one self-contained file, `R/typr_types.R` unless
+        /// `typr.toml [contracts] output` says otherwise. The default for a
+        /// project with no DESCRIPTION.
+        #[arg(long)]
+        contracts: bool,
         /// Target to build for (`r`, `rust`). Default: the first of `typr.toml [project] targets`.
         #[arg(long, value_name = "TARGET")]
         target: Option<String>,
@@ -683,6 +689,19 @@ enum StdCommands {
 /// stdio and are driven by an editor/agent rather than a human, and `std`
 /// only touches TypR's own `.bin` files — no R involved.
 fn skips_r_deps_check(command: &Option<Commands>) -> bool {
+    // A contracts build (`--contracts`, or a project with no DESCRIPTION)
+    // writes one R file and runs no R package at all.
+    if let Some(Commands::Build {
+        file: None,
+        test: false,
+        contracts,
+        ..
+    }) = command
+    {
+        if *contracts || !std::path::Path::new("DESCRIPTION").is_file() {
+            return true;
+        }
+    }
     matches!(
         command,
         // `cache` maintains typr's own R-name table; `refresh` needs Rscript
@@ -749,14 +768,15 @@ pub fn start() {
             checked,
             strict,
             edge,
+            contracts,
             target,
             platform,
         }) => match crate::project::build_target(file.as_deref(), target.as_deref()) {
             BuildTarget::Rust => rust_build(file.as_deref(), false, platform.as_deref()),
             _ => match file {
                 Some(path) => build_file(&path, test, checked, strict, edge),
-                _ if check => crate::project::build_project_check(no_incremental, checked, strict, edge),
-                _ => build_project(test, no_incremental, checked, strict, edge),
+                _ if check => crate::project::build_project_check(no_incremental, checked, strict, edge, contracts),
+                _ => build_project(test, no_incremental, checked, strict, edge, contracts),
             },
         },
         // $ typr check
@@ -1115,10 +1135,18 @@ fn run_cache_command(command: CacheCommands) {
                     println!("  S3 generic:  {}", entry.s3_generic);
                     println!("  S4 generic:  {}", entry.s4_generic);
                     println!("  has default: {}", entry.has_default);
-                    if entry.needs_generated_default() {
+                    if crate::r_name_lint::is_internal_generic_primitive(&name) {
+                        println!("  → typr emits no stub: the primitive dispatches internally.");
+                    } else if entry.needs_generated_default() {
                         println!(
                             "  → typr generates `{name}.default <- function(...) {}::{name}(...)` \
                              so its stub does not strand the original.",
+                            entry.pkg
+                        );
+                    } else if entry.s3_generic && !entry.s4_generic && !entry.has_default {
+                        println!(
+                            "  → typr generates a `{name}.default` that calls the default method \
+                             registered in `{}` (it is not exported).",
                             entry.pkg
                         );
                     } else {

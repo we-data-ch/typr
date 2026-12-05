@@ -51,15 +51,36 @@ pub struct StubPlan {
     /// `(name, pkg)` pairs needing a generated `<name>.default` that forwards
     /// to `pkg::name`, because shadowing `name` would otherwise strand it.
     pub auto_defaults: Vec<(String, String)>,
+    /// `(name, pkg)` pairs for a name that *is* S3-generic in `pkg` but whose
+    /// default method is only registered there (`utils:::tail.default`), not
+    /// visible. The stub's `UseMethod` cannot see it, and forwarding to
+    /// `pkg::name` would re-dispatch to the generated default and recurse, so
+    /// the generated default fetches the registered method itself.
+    pub registered_defaults: Vec<(String, String)>,
 }
 
 impl StubPlan {
     /// The R source for the generated defaults, appended to
     /// `generic_functions.R` next to the stubs themselves.
-    pub fn render_auto_defaults(&self) -> String {
-        if self.auto_defaults.is_empty() {
+    ///
+    /// `export` tags each default `#' @export`, so that roxygen2 registers it
+    /// (`S3method(name, default)`): the stub is exported, and a call to it
+    /// from outside the package dispatches through the package's S3 table,
+    /// where an unregistered default is invisible.
+    pub fn render_auto_defaults(&self, export: bool) -> String {
+        if self.auto_defaults.is_empty() && self.registered_defaults.is_empty() {
             return String::new();
         }
+        let tag = if export { "#' @export\n" } else { "" };
+        let registered = self.registered_defaults.iter().map(|(name, pkg)| {
+            format!(
+                "# `{name}` is S3-generic in `{pkg}`, but its default method is only registered\n\
+                 # there: the stub above cannot reach it, and `{pkg}::{name}` would come back here.\n\
+                 {tag}{} <- function(...) getS3method(\"{}\", \"default\", envir = asNamespace(\"{pkg}\"))(...)",
+                r_name(&format!("{name}.default")),
+                name.replace('\\', "\\\\").replace('"', "\\\""),
+            )
+        });
         let body = self
             .auto_defaults
             .iter()
@@ -71,11 +92,12 @@ impl StubPlan {
                 format!(
                     "# `{name}` is not S3-generic in `{pkg}`: without this, the stub above\n\
                      # would strand it (\"no applicable method for '{name}'\").\n\
-                     {} <- function(...) {pkg}::{}(...)",
+                     {tag}{} <- function(...) {pkg}::{}(...)",
                     r_name(&format!("{name}.default")),
                     r_name(name)
                 )
             })
+            .chain(registered)
             .collect::<Vec<_>>()
             .join("\n");
         format!("\n# ---- Generated `.default` fallbacks (see r_name_lint.rs) ----\n{body}\n")
@@ -171,7 +193,43 @@ const ZERO_ARITY_STDLIB_EXEMPT: &[&str] = &["dir", "getwd"];
 /// roxygen2 then sees the primitive bound to the documented name and dies on
 /// `class(val) <- c("s3generic", "function")` ("cannot set an attribute on a
 /// 'builtin'").
-const INTERNAL_GENERIC_PRIMITIVES: &[&str] = &["names", "dim", "dimnames", "length", "lengths"];
+///
+/// A generated `<name>.default <- function(...) base::<name>(...)` is no way
+/// out either: for a classed object the primitive dispatches internally again,
+/// finds that `.default` and recurses until the C stack overflows.
+///
+/// The list is R's `.S3PrimitiveGenerics` (R 4.6, replacement forms left out:
+/// they never get a stub), plus `lengths`.
+const INTERNAL_GENERIC_PRIMITIVES: &[&str] = &[
+    "anyNA",
+    "as.call",
+    "as.character",
+    "as.complex",
+    "as.double",
+    "as.environment",
+    "as.integer",
+    "as.logical",
+    "as.numeric",
+    "as.raw",
+    "c",
+    "dim",
+    "dimnames",
+    "is.array",
+    "is.finite",
+    "is.infinite",
+    "is.matrix",
+    "is.na",
+    "is.nan",
+    "is.numeric",
+    "length",
+    "lengths",
+    "log10",
+    "log2",
+    "names",
+    "rep",
+    "seq.int",
+    "xtfrm",
+];
 
 /// Whether `name` is a base primitive that dispatches S3 internally, and so
 /// must never get a `UseMethod` stub in `generic_functions.R`.
@@ -247,6 +305,14 @@ pub fn plan_generic_stubs(
                 continue;
             }
             plan.auto_defaults.push((name.clone(), entry.pkg.clone()));
+            continue;
+        }
+        // Row 1b: S3-generic in its package, but the default is registered
+        // there rather than visible (`head`, `tail`). Same stdlib-homonym rule.
+        if entry.s3_generic && !entry.s4_generic && !entry.has_default && !emits_default(name, generated_r) {
+            if !(stdlib_owned.contains(name) && !cache.is_seed_package(&entry.pkg)) {
+                plan.registered_defaults.push((name.clone(), entry.pkg.clone()));
+            }
             continue;
         }
 
@@ -343,8 +409,36 @@ mod tests {
         // The stub is simply never emitted (see `is_internal_generic_primitive`).
         let p = plan(&["names"], "", false);
         assert!(p.auto_defaults.is_empty());
-        assert!(p.render_auto_defaults().is_empty());
+        assert!(p.render_auto_defaults(false).is_empty());
         assert!(is_internal_generic_primitive("names"));
+    }
+
+    #[test]
+    fn every_s3_primitive_generic_is_internal() {
+        // `anyNA` (stdlib `@anyNA`) used to get a stub with nothing behind it:
+        // every generated validator calling `anyNA()` failed with "no
+        // applicable method for 'anyNA'".
+        for name in ["anyNA", "is.na", "c", "as.character", "rep", "xtfrm"] {
+            assert!(is_internal_generic_primitive(name), "{name}");
+            let p = plan(&[name], "", false);
+            assert!(p.render_auto_defaults(false).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn registered_only_default_is_fetched_not_forwarded() {
+        // `tail` is S3-generic in utils, whose `tail.default` is registered,
+        // not exported. `utils::tail(...)` from a generated default would
+        // dispatch back to that default and recurse.
+        let p = plan(&["tail"], "", false);
+        assert!(p.auto_defaults.is_empty());
+        assert_eq!(p.registered_defaults, vec![("tail".to_string(), "utils".to_string())]);
+        let r = p.render_auto_defaults(false);
+        assert!(
+            r.contains(r#"tail.default <- function(...) getS3method("tail", "default", envir = asNamespace("utils"))(...)"#),
+            "{r}"
+        );
+        assert!(!r.contains("utils::tail("), "{r}");
     }
 
     #[test]
@@ -355,7 +449,7 @@ mod tests {
         let plan = plan(&["crossprod"], "", false);
         assert!(plan.findings.is_empty());
         assert_eq!(plan.auto_defaults, vec![("crossprod".to_string(), "base".to_string())]);
-        let r = plan.render_auto_defaults();
+        let r = plan.render_auto_defaults(false);
         assert!(
             r.contains("crossprod.default <- function(...) base::crossprod(...)"),
             "{r}"

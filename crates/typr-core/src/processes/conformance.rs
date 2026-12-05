@@ -27,6 +27,8 @@ pub struct Promise {
     pub name: String,
     pub signature: Type,
     pub help_data: HelpData,
+    /// The `@name: T;` statement itself, for [`standalone`].
+    pub statement: Lang,
 }
 
 /// A contract file, taken apart.
@@ -50,6 +52,56 @@ impl Contract {
         self.tests.extend(other.tests);
         self.promises.extend(other.promises);
     }
+
+    /// The types alone, what a file of `TypR/` sees when it is checked on its own: its tests
+    /// call what the whole program defines, and its promises are checked against the whole
+    /// program, so neither belongs to one file.
+    pub fn types_only(&self) -> Contract {
+        Contract {
+            declarations: self.declarations.clone(),
+            tests: Vec::new(),
+            promises: Vec::new(),
+        }
+    }
+}
+
+/// Where a file sits in a project, as conformance sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRole {
+    /// `spec/**/*.spec.ty`, witnesses excluded: a contract file.
+    Contract,
+    /// `TypR/**`: the code the contract is checked against.
+    Program,
+    /// Anything else (a witness, a script outside the project's folders).
+    Other,
+}
+
+/// The role of the file at `relative`, a path from the project root (`/` or `\` separators).
+pub fn file_role(relative: &str) -> FileRole {
+    let path = relative.replace('\\', "/");
+    let path = path.trim_start_matches("./");
+    if path.starts_with("spec/") && !path.starts_with("spec/witnesses/") && path.ends_with(".spec.ty") {
+        FileRole::Contract
+    } else if path.starts_with("TypR/") {
+        FileRole::Program
+    } else {
+        FileRole::Other
+    }
+}
+
+/// A contract file checked on its own: the types and promises of the other contract files
+/// (`others`), then the file itself, signatures included. Until `TypR/` defines them, the
+/// signatures stand for the promised functions, so the file's tests type-check against what
+/// the contract promises, and a contract can be checked before any code exists (gate 1).
+pub fn standalone(others: &Contract, file: Lang) -> Lang {
+    let help_data = file.get_help_data();
+    let mut value: Vec<Lang> = others.declarations.clone();
+    value.extend(others.promises.iter().map(|p| p.statement.clone()));
+    match file {
+        Lang::Lines { value: body, .. } => value.extend(body),
+        other => value.push(other),
+    }
+    Lang::Lines { value, help_data }
 }
 
 fn statements(lang: &Lang) -> Vec<&Lang> {
@@ -85,6 +137,7 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
                 name: identifier.get_name(),
                 signature: target_type.clone(),
                 help_data: help_data.clone(),
+                statement: statement.clone(),
             }),
             Lang::TestBlock { .. } => contract.tests.push(statement.clone()),
             Lang::Let {
@@ -130,6 +183,33 @@ fn declared_types(statements: &[&Lang]) -> Vec<(String, HelpData)> {
         .collect()
 }
 
+/// The names `program` defines at its top level.
+fn defined_names(program: &Lang) -> Vec<String> {
+    statements(program)
+        .iter()
+        .filter_map(|s| match s {
+            Lang::Let { variable, .. } => Some(name_of(variable)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`weave`], with the promises `program` does not define yet put in scope as signatures: the
+/// view of a contract file, where a missing definition is reported once, as `T065`, and the
+/// contract's tests are still checked against what it promises.
+pub fn weave_pending(contract: &Contract, program: Lang) -> Lang {
+    let defined = defined_names(&program);
+    let mut with_pending = contract.clone();
+    with_pending.declarations.extend(
+        contract
+            .promises
+            .iter()
+            .filter(|p| !defined.contains(&p.name))
+            .map(|p| p.statement.clone()),
+    );
+    weave(&with_pending, program)
+}
+
 /// `T064`: a type declared by the contract, declared again in `TypR/`.
 pub fn redeclared(contract: &Contract, program: &Lang) -> Vec<TypRError> {
     let promised: Vec<String> = declared_types(&contract.declarations.iter().collect::<Vec<_>>())
@@ -146,13 +226,7 @@ pub fn redeclared(contract: &Contract, program: &Lang) -> Vec<TypRError> {
 /// `T065` / `T066`: every promise must be defined in `TypR/`, with exactly its signature.
 /// `program` is `TypR/` alone (before [`weave`]); `context` is the one after type checking.
 pub fn verify(contract: &Contract, program: &Lang, context: &Context) -> Vec<TypRError> {
-    let defined: Vec<String> = statements(program)
-        .iter()
-        .filter_map(|s| match s {
-            Lang::Let { variable, .. } => Some(name_of(variable)),
-            _ => None,
-        })
-        .collect();
+    let defined = defined_names(program);
     let mut errors = Vec::new();
     for promise in &contract.promises {
         if !defined.contains(&promise.name) {
@@ -249,6 +323,41 @@ mod tests {
     fn redeclaring_a_contract_type_is_t064() {
         let program = "type Meters <- int;\nlet distance <- fn(a: Meters, b: Meters): int { a };";
         assert!(codes(CONTRACT, program).contains(&"T064"));
+    }
+
+    #[test]
+    fn file_roles_follow_the_ledger_layout() {
+        assert_eq!(file_role("spec/dist.spec.ty"), FileRole::Contract);
+        assert_eq!(file_role("./spec/sub/a.spec.ty"), FileRole::Contract);
+        assert_eq!(file_role("spec\\a.spec.ty"), FileRole::Contract);
+        assert_eq!(file_role("spec/witnesses/0001/a.spec.ty"), FileRole::Other);
+        assert_eq!(file_role("spec/notes.ty"), FileRole::Other);
+        assert_eq!(file_role("TypR/main.ty"), FileRole::Program);
+        assert_eq!(file_role("TypR/geo.ty"), FileRole::Program);
+        assert_eq!(file_role("script.ty"), FileRole::Other);
+    }
+
+    #[test]
+    fn a_module_file_sees_the_contract_types() {
+        let (contract, _) = split(&parse_from_string(CONTRACT, "spec/a.spec.ty"));
+        let program = parse_from_string("let keep <- fn(a: Meters): Meters { a };", "TypR/geo.ty");
+        let checked = typing_with_errors(&Context::default(), &weave(&contract.types_only(), program));
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+    }
+
+    #[test]
+    fn a_contract_checked_alone_sees_its_own_promises() {
+        let others = split(&parse_from_string(
+            "type Meters <- int;\n@origin: () -> Meters;\n",
+            "spec/a.spec.ty",
+        ))
+        .0;
+        let file = parse_from_string(
+            "@distance: (Meters, Meters) -> Meters;\nlet d <- distance(origin(), 2);\n",
+            "spec/b.spec.ty",
+        );
+        let checked = typing_with_errors(&Context::default(), &standalone(&others, file));
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
     }
 
     #[test]

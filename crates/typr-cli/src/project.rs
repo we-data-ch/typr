@@ -23,10 +23,12 @@ use typr_core::components::context::Context;
 use typr_core::components::error_message::help_data::HelpData;
 use typr_core::components::error_message::help_message::ErrorMsg;
 use typr_core::components::error_message::syntax_error::SyntaxError;
+use typr_core::components::error_message::typr_error::TypRError;
 use typr_core::components::language::var::Var;
 use typr_core::components::language::r_name_string;
 use typr_core::components::language::Lang;
 use typr_core::components::r#type::type_system::TypeSystem;
+use typr_core::processes::conformance::FileRole;
 use typr_core::processes::rust_backend::Platform;
 use typr_core::processes::spg::build_spg_from_items;
 use typr_core::processes::schema::export_schema;
@@ -558,7 +560,7 @@ fn plan_r_names(context: &Context, generated_r: &str, root: &Path, strict_mode: 
     }
     (
         crate::r_name_lint::report_findings(&findings),
-        plan.render_auto_defaults(),
+        plan.render_auto_defaults(true),
     )
 }
 
@@ -931,22 +933,47 @@ pub fn check_file(path: &PathBuf, target: Option<&str>) {
         Context::default().set_environment(Environment::Project),
     );
     write_std_for_type_checking(&dir);
+    let role = crate::contracts::role_in(&dir, path);
+    if role == FileRole::Contract {
+        return check_contract_file(&dir, path, context);
+    }
 
     let step = Step::new("Parsing");
-    let (lang, syntax_errors) = parse_code(path, context.get_environment());
+    let (program, mut syntax_errors) = parse_code(path, context.get_environment());
+    // A file of `TypR/` sees the types of `spec/`, as it does in a project check
+    // (rfcs/0037-project-ledger.md): checking it alone must not report them as unknown.
+    let contracts = match role {
+        FileRole::Program => crate::contracts::load(&dir, context.get_environment()),
+        _ => crate::contracts::Loaded::default(),
+    };
+    syntax_errors.extend(contracts.syntax_errors.clone());
     if report_syntax_errors(syntax_errors) {
         step.fail();
         std::process::exit(1);
     }
     step.done();
+    // The entry point is the whole program: the contract's tests and promises apply to it.
+    // Any other file of `TypR/` gets the contract's types only.
+    let is_entry = std::path::absolute(path).ok() == std::path::absolute(dir.join("TypR/main.ty")).ok();
+    let contract = if is_entry {
+        contracts.contract.clone()
+    } else {
+        contracts.contract.types_only()
+    };
+    let lang = typr_core::processes::conformance::weave(&contract, program.clone());
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
     write_context_json(&type_checker.get_context(), &dir);
-    if type_checker.has_errors() {
+    let mut contract_errors = typr_core::processes::conformance::redeclared(&contract, &program);
+    if is_entry {
+        contract_errors.extend(crate::contracts::errors(&contracts, &program, &type_checker.get_context()));
+    }
+    if type_checker.has_errors() || !contract_errors.is_empty() {
         step.fail();
         eprintln!("Type errors found:");
         type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
         std::process::exit(1);
     }
     step.done();
@@ -956,6 +983,77 @@ pub fn check_file(path: &PathBuf, target: Option<&str>) {
     }
     crate::r_manifest::warn(&dir);
     println!("File verification {:?} successful!", path);
+}
+
+/// `typr check spec/<file>.spec.ty`: the contract file is checked first on its own (the types
+/// of the other contract files, then the file, its signatures standing for the promised
+/// functions), which is the verdict; then, when the project has a `TypR/main.ty`, how far
+/// `TypR/` conforms to it, reported without failing: before the code exists every promise is
+/// missing, and the project check (`typr check`) is the gate for conformance.
+fn check_contract_file(dir: &Path, path: &PathBuf, context: Context) {
+    use typr_core::processes::conformance;
+    let environment = context.get_environment();
+
+    let step = Step::new("Parsing");
+    let (own, mut syntax_errors) = parse_code(path, environment);
+    let others = crate::contracts::load_except(dir, environment, Some(path));
+    syntax_errors.extend(others.syntax_errors.clone());
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
+        std::process::exit(1);
+    }
+    step.done();
+    let (own_contract, body_errors) = conformance::split(&own);
+
+    let step = Step::new("Type checking");
+    let alone = conformance::standalone(&others.contract, own.clone());
+    let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&alone);
+    write_context_json(&type_checker.get_context(), dir);
+    if type_checker.has_errors() || !body_errors.is_empty() {
+        step.fail();
+        eprintln!("Type errors found:");
+        type_checker.show_errors();
+        crate::contracts::show(&body_errors);
+        std::process::exit(1);
+    }
+    step.done();
+
+    let main = dir.join("TypR/main.ty");
+    if main.is_file() {
+        let step = Step::new("Conformance of TypR/");
+        let (program, syntax_errors) = parse_code(&main, environment);
+        if !syntax_errors.is_empty() {
+            step.fail();
+            eprintln!("TypR/ does not parse: run `typr check` for the details.");
+        } else {
+            let mut contract = others.contract.clone();
+            contract.extend(own_contract);
+            let checked = TypeChecker::new(context.clone()).typing_no_panic(&conformance::weave_pending(&contract, program.clone()));
+            let own_file = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            let in_this_file = |error: &TypRError| {
+                error.get_help_data().is_some_and(|h| {
+                    std::path::absolute(h.get_file_name()).ok().as_ref() == Some(&own_file)
+                })
+            };
+            let mut findings: Vec<TypRError> = checked.get_errors().iter().filter(|e| in_this_file(e)).cloned().collect();
+            findings.extend(conformance::redeclared(&contract, &program));
+            findings.extend(conformance::verify(&contract, &program, &checked.get_context()).into_iter().filter(|e| in_this_file(e)));
+            if findings.is_empty() {
+                step.done();
+            } else {
+                step.fail();
+                eprintln!("TypR/ does not conform to this contract yet:");
+                crate::contracts::show(&findings);
+                println!(
+                    "Contract {:?} is valid; TypR/ does not conform to it yet ({} finding(s) above).",
+                    path,
+                    findings.len()
+                );
+                return;
+            }
+        }
+    }
+    println!("Contract verification {:?} successful!", path);
 }
 
 /// The target `typr build|run` works for: `--target`, else the first target the project
@@ -1566,14 +1664,27 @@ fn source_hash(project_root: &Path, files: &BTreeMap<String, u64>) -> Result<Str
     Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
 }
 
-fn write_typr_registry(context: &Context, lang: &Lang, dir: &Path, package: &str, source_files: &BTreeMap<String, u64>) {
+/// The `.typr_registry` R source. `package` is `None` for a project that is not
+/// an R package (contracts mode): its entries say `package = NA` and
+/// `origin = "project"`, those of a package `origin = "package"`.
+fn typr_registry_source(
+    context: &Context,
+    lang: &Lang,
+    project_root: &Path,
+    package: Option<&str>,
+    source_files: &BTreeMap<String, u64>,
+) -> String {
     let schema = export_schema(context, lang);
+    let (package_r, origin) = match package {
+        Some(package) => (format!("\"{}\"", r_escape(package)), "package"),
+        None => ("NA_character_".to_string(), "project"),
+    };
     let mut entries = Vec::new();
     for (name, mut declaration) in schema.types.0.clone() {
         if !declaration.exported {
             continue;
         }
-        declaration.package = Some(package.to_string());
+        declaration.package = package.map(str::to_string);
         let name = name.rsplit("::").next().unwrap_or(&name).to_string();
         let constructor = declaration.generated.constructor.clone().unwrap_or_else(|| name.to_string());
         let validator = declaration.generated.validator.clone();
@@ -1604,56 +1715,108 @@ fn write_typr_registry(context: &Context, lang: &Lang, dir: &Path, package: &str
             }
         }
         entries.push(format!(
-            "{name} = list(name = \"{name}\", kind = \"{kind}\", package = \"{package}\", exported = TRUE, constructor = \"{constructor}\", validator = {validator}, coercer = {coercer}, fields = list({fields}){alias_suffix})",
+            "{name} = list(name = \"{name}\", kind = \"{kind}\", package = {package_r}, origin = \"{origin}\", exported = TRUE, constructor = \"{constructor}\", validator = {validator}, coercer = {coercer}, fields = list({fields}){alias_suffix})",
             validator = validator.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
             coercer = coercer.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
             fields = fields.join(", "),
             alias_suffix = if alias_parts.is_empty() { String::new() } else { format!(", {}", alias_parts.join(", ")) },
         ));
     }
-    let sources = source_hash(dir.parent().unwrap_or(dir), source_files)
-        .unwrap_or_else(|error| panic!("{error}"));
-    let content = format!(
+    let sources = source_hash(project_root, source_files).unwrap_or_else(|error| panic!("{error}"));
+    format!(
         ".typr_registry <- list(\n  {}\n)\nattr(.typr_registry, \"generator\") <- list(compiler = \"{}\", schema_version = {}L, sources = \"sha256:{}\")\n",
         entries.join(",\n  "),
         env!("CARGO_PKG_VERSION"),
         typr_core::processes::schema::SCHEMA_VERSION,
         sources.strip_prefix("sha256:").unwrap_or(&sources)
-    );
+    )
+}
+
+fn write_typr_registry(context: &Context, lang: &Lang, dir: &Path, package: &str, source_files: &BTreeMap<String, u64>) {
+    let content = typr_registry_source(context, lang, dir.parent().unwrap_or(dir), Some(package), source_files);
     let _ = fs::write(dir.join("R").join("typr_registry.R"), content);
 }
 
-pub fn build_project_check(no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
-    let r_dir = PathBuf::from("R");
-    let mut before = Vec::<(PathBuf, Vec<u8>)>::new();
-    if r_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&r_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    if let Ok(bytes) = fs::read(&path) {
-                        before.push((path, bytes));
-                    }
+/// Contracts mode: write the one file of rfcs/0000-project-type-contracts.md.
+fn write_type_contracts(
+    type_checker: &TypeChecker,
+    lang: &Lang,
+    out: &Path,
+    source_files: &BTreeMap<String, u64>,
+) {
+    let context = type_checker.get_context();
+    let code: Vec<Lang> = type_checker.get_code().iter().cloned().collect();
+    let types_r = crate::type_contracts::transpile_types(&code, &context);
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let registry_r = typr_registry_source(&context, lang, &root, None, source_files);
+    let mut sources: Vec<String> = source_files
+        .keys()
+        .map(|p| {
+            Path::new(p)
+                .strip_prefix(&root)
+                .unwrap_or(Path::new(p))
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .filter(|p| p.ends_with(".ty"))
+        .collect();
+    sources.sort();
+    let content = crate::type_contracts::render(&types_r, &registry_r, &sources);
+    let content = crate::format_r::format_r_code_cached(&content, Path::new(cache::CACHE_DIR));
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).expect("Cannot create the contracts file's directory");
+        }
+    }
+    cache::write_if_changed(out, &content).expect("Cannot write the contracts file");
+}
+
+/// Every file directly under `dir`, with its bytes.
+fn snapshot_dir(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Ok(bytes) = fs::read(&path) {
+                    files.push((path, bytes));
                 }
             }
         }
     }
+    files
+}
 
-    build_project_impl(false, checked_mode, strict_mode, true, true, !no_incremental, edge);
-
-    let mut after = Vec::<(PathBuf, Vec<u8>)>::new();
-    if r_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&r_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    if let Ok(bytes) = fs::read(&path) {
-                        after.push((path, bytes));
-                    }
-                }
+/// The files `--check` compares: `R/`, plus the contracts file wherever
+/// `typr.toml` puts it.
+fn snapshot_outputs(contracts_out: Option<&Path>) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = snapshot_dir(Path::new("R"));
+    if let Some(out) = contracts_out {
+        if !files.iter().any(|(p, _)| p == out) {
+            if let Ok(bytes) = fs::read(out) {
+                files.push((out.to_path_buf(), bytes));
             }
         }
     }
+    files
+}
+
+pub fn build_project_check(no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool, contracts: bool) {
+    let contracts_out = contracts_output_or_exit(contracts);
+    let before = snapshot_outputs(contracts_out.as_deref());
+
+    build_project_impl(
+        false,
+        checked_mode,
+        strict_mode,
+        true,
+        true,
+        !no_incremental,
+        edge,
+        contracts_out.clone(),
+    );
+
+    let after = snapshot_outputs(contracts_out.as_deref());
 
     let mut differing = Vec::new();
     for (path, old) in &before {
@@ -1698,7 +1861,25 @@ pub fn build_project_check(no_incremental: bool, checked_mode: bool, strict_mode
     }
 }
 
-pub fn build_project(test_mode: bool, no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
+/// The contracts file of the current project, or `None` for a package build;
+/// a bad `[contracts] output` stops the command.
+fn contracts_output_or_exit(forced: bool) -> Option<PathBuf> {
+    crate::type_contracts::output_path(Path::new("."), forced).unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    })
+}
+
+pub fn build_project(
+    test_mode: bool,
+    no_incremental: bool,
+    checked_mode: bool,
+    strict_mode: bool,
+    edge: bool,
+    contracts: bool,
+) {
+    // A test build exposes module members to testthat: that is a package build.
+    let contracts_out = if test_mode { None } else { contracts_output_or_exit(contracts) };
     build_project_impl(
         test_mode,
         checked_mode,
@@ -1707,6 +1888,7 @@ pub fn build_project(test_mode: bool, no_incremental: bool, checked_mode: bool, 
         false,
         !no_incremental,
         edge,
+        contracts_out,
     );
 }
 
@@ -1785,9 +1967,12 @@ fn build_project_impl(
     skip_document: bool,
     incremental: bool,
     edge: bool,
+    contracts_out: Option<PathBuf>,
 ) {
     enforce_r_constraint();
     let dir = PathBuf::from(".");
+    // Contracts mode writes one file and runs no R: nothing to document.
+    let skip_document = skip_document || contracts_out.is_some();
     let test_modules = if test_mode {
         match discover_test_modules(&dir.join("TypR")) {
             Ok(modules) => modules,
@@ -1807,9 +1992,10 @@ fn build_project_impl(
     // only ever built via `typr run` still gets its NAMESPACE updated.
     // The manifest says nothing of an edge file still to be created.
     let edge_missing = edge && !is_generated_edge_file(&dir.join("R").join(EDGE_FILE));
+    let output_missing = contracts_out.as_ref().is_some_and(|out| !out.is_file());
     // Test builds must rediscover unimported modules containing `Test`
     // blocks, including files added since the previous build.
-    if incremental && !test_mode && !edge_missing {
+    if incremental && !test_mode && !edge_missing && !output_missing {
         if let Some(manifest) = cache::load_manifest(&dir) {
             let document_done = skip_document || manifest.devtools_input_hash.is_some();
             if manifest.is_compatible(test_mode, checked_mode) && document_done && manifest.is_up_to_date(&dir) {
@@ -1912,6 +2098,22 @@ fn build_project_impl(
     let items: Vec<Lang> = type_checker.get_code().iter().cloned().collect();
     let spg = build_spg_from_items(&items, &package, &version, None);
     let roxygen_entries = build_roxygen_entries(&spg);
+
+    if let Some(out) = &contracts_out {
+        let step = Step::new("Writing the contracts file");
+        write_type_contracts(&type_checker, &lang, out, &expansion_info.files);
+        step.done();
+        if incremental {
+            let mut manifest = cache::BuildManifest::new(test_mode, checked_mode);
+            manifest.source_hashes = expansion_info.files.clone();
+            manifest.output_hashes = cache::collect_output_hashes(&dir);
+            cache::save_manifest(&dir, &manifest);
+        }
+        if !quiet {
+            println!("R contracts successfully generated in {}", out.display());
+        }
+        return;
+    }
 
     let step = Step::new("Transpiling");
     typr_core::processes::transpiling::reset_include_stack();
@@ -2066,7 +2268,8 @@ fn rprof_wrap(r_body: &str) -> String {
 }
 
 pub fn run_in_project(profile: bool, checked_mode: bool, strict_mode: bool) {
-    build_project_impl(false, checked_mode, strict_mode, true, true, true, false);
+    // `typr run` executes the program through load_module(): a full build.
+    build_project_impl(false, checked_mode, strict_mode, true, true, true, false, None);
     // Use the TypR loader instead of devtools to respect module encapsulation.
     // Top-level code in main.ty already runs as a side effect of sourcing it
     // (sys.source() inside load_module()). The `module Main { @pub let main
@@ -2327,7 +2530,7 @@ fn write_context_json(context: &Context, output_dir: &Path) {
 }
 
 pub fn test(profile: bool) {
-    build_project(true, false, false, false, false);
+    build_project(true, false, false, false, false, false);
     // Load modules in test mode so @testable members are accessible in test files.
     // Then delegate test discovery to devtools::test().
     let base_command = concat!(

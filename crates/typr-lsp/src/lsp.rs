@@ -862,10 +862,14 @@ pub fn check_code_and_extract_errors(
         ast = expanded;
     }
 
+    // 1c. Contract files (`spec/**/*.spec.ty`), as `typr check` loads them: their types are
+    // in scope in `TypR/`, and a contract file is checked as a contract, not as code.
+    let prepared = crate::contracts::prepare(path, ast.clone(), environment);
+
     // 2. Attempt type checking with error collection
     let context = Context::default().set_environment(environment);
     let typing_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        typr_core::typing_with_errors(&context, &ast)
+        typr_core::typing_with_errors(&context, &prepared.program)
     }));
 
     let mut final_context = None;
@@ -874,7 +878,10 @@ pub fn check_code_and_extract_errors(
             use typr_core::TypRError;
 
             final_context = Some(result.get_context().clone());
-            for error in result.get_errors() {
+            let mut errors: Vec<TypRError> = result.get_errors().to_vec();
+            errors.extend(prepared.errors.iter().cloned());
+            errors.extend(prepared.after_typing(result.get_context(), &context));
+            for error in &errors {
                 // Skip errors that originate from an imported module file: their
                 // offsets are relative to *that* file and would map to bogus
                 // positions in this buffer. Only report errors for the file the
@@ -887,6 +894,9 @@ pub fn check_code_and_extract_errors(
                 }
                 let msg = error.simple_message();
                 let severity = match error {
+                    // A promise `TypR/` does not define yet: the normal state of a contract
+                    // before it is implemented, so not an error in the editor.
+                    TypRError::Type(t) if t.code() == "T065" => DiagnosticSeverity::WARNING,
                     TypRError::Type(_) => DiagnosticSeverity::ERROR,
                     TypRError::Syntax(_) => DiagnosticSeverity::WARNING,
                 };
@@ -1639,6 +1649,76 @@ let x <- pi;
             "imported module member wrongly flagged undefined: {:?}",
             undefined
         );
+    }
+
+    /// A project with `spec/dist.spec.ty`, in a fresh temporary directory.
+    fn ledger_project(tag: &str, main: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("typr_lsp_spec_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("TypR")).unwrap();
+        std::fs::create_dir_all(dir.join("spec")).unwrap();
+        std::fs::write(dir.join("DESCRIPTION"), "Package: x\n").unwrap();
+        std::fs::write(dir.join("NAMESPACE"), "").unwrap();
+        std::fs::write(
+            dir.join("spec/dist.spec.ty"),
+            "type Meters <- int;\n@distance: (Meters, Meters) -> int;\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("TypR/main.ty"), main).unwrap();
+        dir
+    }
+
+    fn messages(diags: &[Diagnostic]) -> Vec<String> {
+        diags.iter().map(|d| d.message.clone()).collect()
+    }
+
+    #[test]
+    fn a_typr_file_sees_the_types_of_spec() {
+        let main = "let distance <- fn(a: Meters, b: Meters): int { a + b };\n";
+        let dir = ledger_project("types", main);
+        let module = dir.join("TypR/geo.ty");
+        let module_src = "let keep <- fn(a: Meters): Meters { a };\n";
+        std::fs::write(&module, module_src).unwrap();
+        let (main_diags, _, _) = check_code_and_extract_errors(main, dir.join("TypR/main.ty").to_str().unwrap());
+        let (module_diags, _, _) = check_code_and_extract_errors(module_src, module.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(main_diags.is_empty(), "{:?}", messages(&main_diags));
+        assert!(module_diags.is_empty(), "{:?}", messages(&module_diags));
+    }
+
+    #[test]
+    fn redeclaring_a_spec_type_in_typr_is_reported() {
+        let main = "type Meters <- int;\nlet distance <- fn(a: Meters, b: Meters): int { a + b };\n";
+        let dir = ledger_project("redeclared", main);
+        let (diags, _, _) = check_code_and_extract_errors(main, dir.join("TypR/main.ty").to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            messages(&diags).iter().any(|m| m.contains("declared by the contract")),
+            "{:?}",
+            messages(&diags)
+        );
+    }
+
+    #[test]
+    fn a_contract_file_is_checked_as_a_contract() {
+        let dir = ledger_project("contract", "let distance <- fn(a: Meters): int { a };\n");
+        let file = dir.join("spec/area.spec.ty");
+        // `distance` is promised by the other contract file; `area` by this one; `helper` has a body.
+        let src = "@area: (Meters) -> int;\nlet helper <- fn(a: int): int { a };\n\
+                   Test {\n  let d <- distance(1, 2);\n}\n";
+        std::fs::write(&file, src).unwrap();
+        let (diags, _, _) = check_code_and_extract_errors(src, file.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        let all = messages(&diags);
+        assert!(all.iter().any(|m| m.contains("`helper` has a body")), "{all:?}");
+        let missing = diags.iter().find(|d| d.message.contains("does not define `area`"));
+        assert_eq!(
+            missing.and_then(|d| d.severity),
+            Some(DiagnosticSeverity::WARNING),
+            "{all:?}"
+        );
+        assert!(!all.iter().any(|m| m.contains("not defined in this scope")), "{all:?}");
+        assert!(!all.iter().any(|m| m.contains("Type alias not found")), "{all:?}");
     }
 
     /// `documentSymbol` must report top-level `let`/`module`/`type` symbols,

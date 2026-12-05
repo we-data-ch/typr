@@ -13,7 +13,7 @@ Person <- function(age, name, .spread = NULL) {
 as.Person <- function(x) {
   if (!inherits(x, "Person")) class(x) <- c("Person", "list")
   x <- validate_Person(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Person <- function(x) {
