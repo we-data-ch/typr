@@ -1,0 +1,9 @@
+title = "contract types are ordered by dependency, not by file name"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-05"
+origin = "perso"
+checked = false
+test = false
+tags = ["conformance", "contract"]

@@ -1,0 +1,1 @@
+type Circle <- list { id: char, position: Coords };

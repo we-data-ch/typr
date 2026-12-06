@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "imports a module in a contract file"
+[[rule]]
+file = "@run"
+must_contain = "spec/circle.spec.ty"
+[[rule]]
+file = "@run"
+must_not_contain = "panicked"
+[[rule]]
+file = "@run"
+must_not_contain = "Can't read module file"

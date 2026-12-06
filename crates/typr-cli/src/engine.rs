@@ -52,6 +52,35 @@ impl<'a> TypRFile<'a> {
     }
 }
 
+/// The content of the source file at `path`, or a clean error and exit code 1 when it cannot
+/// be read. A missing `TypR/main.ty` gets its own message: it is the entry point of a project,
+/// and `spec/` (contract files) cannot stand in for it.
+fn read_source(path: &Path) -> String {
+    if let Some(content) = read_file(path) {
+        return content;
+    }
+    let text = path.to_string_lossy().replace('\\', "/");
+    if text == "TypR/main.ty" || text.ends_with("/TypR/main.ty") {
+        eprintln!(
+            "error: no TypR/main.ty: a TypR project starts from it.\n\
+             The code goes in TypR/; spec/ holds contract files (types, `@name: type;` \
+             signatures and `Test {{}}` blocks), checked against TypR/ but never compiled."
+        );
+    } else {
+        eprintln!("error: cannot read {}", path.display());
+    }
+    std::process::exit(1);
+}
+
+/// Parse one file without expanding its `mod` imports: a contract file, whose imports are
+/// reported (`T067`) rather than resolved in `TypR/`.
+pub fn parse_code_unexpanded(path: &Path) -> (Lang, Vec<SyntaxError>) {
+    let file = get_os_file(path.to_str().unwrap());
+    let file_content = read_source(path);
+    let parse_result = TypRFile::new(&file_content, file).parse_with_errors();
+    (parse_result.ast, parse_result.errors)
+}
+
 /// Parse code and return the AST, plus every syntax error collected while
 /// parsing the entry file and every module file it (transitively) imports.
 /// Previously these were silently discarded — see `wrong_comment` in
@@ -59,7 +88,7 @@ impl<'a> TypRFile<'a> {
 /// mechanism this now actually surfaces.
 pub fn parse_code(path: &Path, environment: Environment) -> (Lang, Vec<SyntaxError>) {
     let file = get_os_file(path.to_str().unwrap());
-    let file_content = read_file(path).unwrap_or_else(|| panic!("Path {:?} not found", path));
+    let file_content = read_source(path);
     let base_file = TypRFile::new(&file_content, file);
 
     let parse_result = base_file.parse_with_errors();
@@ -75,7 +104,7 @@ pub fn parse_code(path: &Path, environment: Environment) -> (Lang, Vec<SyntaxErr
 /// imported module are folded into `ExpansionInfo::syntax_errors`.
 pub fn parse_code_with_info(path: &Path, environment: Environment) -> (Lang, ExpansionInfo) {
     let file = get_os_file(path.to_str().unwrap());
-    let file_content = read_file(path).unwrap_or_else(|| panic!("Path {:?} not found", path));
+    let file_content = read_source(path);
     let base_file = TypRFile::new(&file_content, file);
 
     let parse_result = base_file.parse_with_errors();

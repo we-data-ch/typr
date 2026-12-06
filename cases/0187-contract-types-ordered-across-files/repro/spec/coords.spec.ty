@@ -1,0 +1,1 @@
+type Coords <- [2, int];

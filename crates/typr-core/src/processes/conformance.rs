@@ -19,6 +19,7 @@ use crate::components::error_message::help_data::HelpData;
 use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::Lang;
+use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 
 /// What a contract file promises: `@name: T;`.
@@ -93,14 +94,28 @@ pub fn file_role(relative: &str) -> FileRole {
 /// (`others`), then the file itself, signatures included. Until `TypR/` defines them, the
 /// signatures stand for the promised functions, so the file's tests type-check against what
 /// the contract promises, and a contract can be checked before any code exists (gate 1).
+/// Only the *types* of the other files are taken: anything else they hold is theirs to answer
+/// for, when they are checked.
 pub fn standalone(others: &Contract, file: Lang) -> Lang {
     let help_data = file.get_help_data();
-    let mut value: Vec<Lang> = others.declarations.clone();
+    let body: Vec<Lang> = match file {
+        Lang::Lines { value, .. } => value,
+        other => vec![other],
+    };
+    // Every type first, this file's included and in dependency order: a type of another file
+    // may name one this file declares. An import is `T067` (see [`split`]); left in, it would
+    // also be reported as undefined.
+    let is_type = |d: &Lang| matches!(d, Lang::Alias { .. });
+    let types: Vec<Lang> = others
+        .declarations
+        .iter()
+        .chain(body.iter())
+        .filter(|d| is_type(d))
+        .cloned()
+        .collect();
+    let mut value = in_dependency_order(&types);
     value.extend(others.promises.iter().map(|p| p.statement.clone()));
-    match file {
-        Lang::Lines { value: body, .. } => value.extend(body),
-        other => value.push(other),
-    }
+    value.extend(body.into_iter().filter(|s| !is_type(s) && !is_import(s)));
     Lang::Lines { value, help_data }
 }
 
@@ -122,6 +137,19 @@ fn name_of(lang: &Lang) -> String {
     }
 }
 
+/// How an import reads in a message: `mod x` or `use x` (the module, without its selector).
+fn import_text(lang: &Lang) -> String {
+    match lang {
+        Lang::ModuleImport { value, .. } => format!("mod {}", value),
+        Lang::UseModule { module_path, .. } => format!("use {}", module_path.join("::")),
+        other => other.simple_print(),
+    }
+}
+
+fn is_import(lang: &Lang) -> bool {
+    matches!(lang, Lang::ModuleImport { .. } | Lang::UseModule { .. })
+}
+
 /// Take one parsed contract file apart. A function with a body is `T063`.
 pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
     let mut contract = Contract::default();
@@ -140,6 +168,12 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
                 statement: statement.clone(),
             }),
             Lang::TestBlock { .. } => contract.tests.push(statement.clone()),
+            Lang::ModuleImport { .. } | Lang::UseModule { .. } => {
+                errors.push(TypRError::type_error(TypeError::ContractImport(
+                    import_text(statement),
+                    statement.get_help_data(),
+                )))
+            }
             Lang::Let {
                 variable,
                 expression,
@@ -155,13 +189,56 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
     (contract, errors)
 }
 
+/// Contract declarations in an order the type checker accepts: a type comes after the types
+/// it names. Contract files are read in path order (`circle.spec.ty` before `coords.spec.ty`),
+/// which says nothing about which type uses which. Stable: otherwise the original order is
+/// kept, and a cycle is left as it is (the type checker reports it).
+fn in_dependency_order(declarations: &[Lang]) -> Vec<Lang> {
+    let alias_name = |d: &Lang| match d {
+        Lang::Alias { identifier, .. } => Some(name_of(identifier)),
+        _ => None,
+    };
+    let names: Vec<Option<String>> = declarations.iter().map(alias_name).collect();
+    // The other declared types each declaration names.
+    let deps: Vec<Vec<usize>> = declarations
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let Lang::Alias { target_type, .. } = d else { return Vec::new() };
+            let words: Vec<String> = target_type
+                .pretty()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect();
+            names
+                .iter()
+                .enumerate()
+                .filter(|(j, n)| *j != i && n.as_ref().is_some_and(|n| words.contains(n)))
+                .map(|(j, _)| j)
+                .collect()
+        })
+        .collect();
+    let mut placed = vec![false; declarations.len()];
+    let mut out = Vec::with_capacity(declarations.len());
+    while out.len() < declarations.len() {
+        let next = (0..declarations.len())
+            .find(|&i| !placed[i] && deps[i].iter().all(|&j| placed[j]))
+            .or_else(|| (0..declarations.len()).find(|&i| !placed[i]))
+            .expect("an unplaced declaration remains");
+        placed[next] = true;
+        out.push(declarations[next].clone());
+    }
+    out
+}
+
 /// The program the type checker sees: contract types, `TypR/`, contract tests.
 pub fn weave(contract: &Contract, program: Lang) -> Lang {
     if contract.is_empty() {
         return program;
     }
     let help_data = program.get_help_data();
-    let mut value: Vec<Lang> = contract.declarations.clone();
+    let mut value: Vec<Lang> = in_dependency_order(&contract.declarations);
     match program {
         Lang::Lines { value: body, .. } => value.extend(body),
         other => value.push(other),
@@ -361,8 +438,59 @@ mod tests {
     }
 
     #[test]
+    fn an_import_in_a_contract_is_t067_and_nothing_else() {
+        let contract = "mod coords;\nuse coords::Coords;\ntype Meters <- int;\n";
+        assert_eq!(codes(contract, ""), vec!["T067", "T067"]);
+        let (parsed, _) = split(&parse_from_string(contract, "spec/a.spec.ty"));
+        let checked = typing_with_errors(
+            &Context::default(),
+            &standalone(&Contract::default(), parse_from_string(contract, "spec/a.spec.ty")),
+        );
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+        assert_eq!(parsed.declarations.len(), 1);
+    }
+
+    #[test]
+    fn a_contract_checked_alone_takes_only_the_types_of_the_others() {
+        let others = split(&parse_from_string(
+            "type Meters <- int;\nlet broken <- undefined_thing(1);\n",
+            "spec/a.spec.ty",
+        ))
+        .0;
+        let file = parse_from_string("type Km <- Meters;\n", "spec/b.spec.ty");
+        let checked = typing_with_errors(&Context::default(), &standalone(&others, file));
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+    }
+
+    #[test]
+    fn contract_types_are_ordered_by_dependency_not_by_file() {
+        // `circle.spec.ty` comes before `coords.spec.ty`, and uses its type.
+        let mut contract = split(&parse_from_string(
+            "type Circle <- list { position: Coords };\n",
+            "spec/circle.spec.ty",
+        ))
+        .0;
+        contract.extend(split(&parse_from_string("type Coords <- [2, int];\n", "spec/coords.spec.ty")).0);
+        let program = parse_from_string("let c <- fn(p: Circle): Circle { p };", "TypR/main.ty");
+        let checked = typing_with_errors(&Context::default(), &weave(&contract, program));
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+        let alone = standalone(&contract, parse_from_string("type Pair <- [2, Circle];\n", "spec/pair.spec.ty"));
+        let checked = typing_with_errors(&Context::default(), &alone);
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+        // Checking `coords.spec.ty` alone: the other file's `Circle` needs this file's `Coords`.
+        let circle = split(&parse_from_string(
+            "type Circle <- list { position: Coords };\n",
+            "spec/circle.spec.ty",
+        ))
+        .0;
+        let alone = standalone(&circle, parse_from_string("type Coords <- [2, int];\n", "spec/coords.spec.ty"));
+        let checked = typing_with_errors(&Context::default(), &alone);
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+    }
+
+    #[test]
     fn the_codes_are_in_the_registry() {
-        for code in ["T063", "T064", "T065", "T066"] {
+        for code in ["T063", "T064", "T065", "T066", "T067"] {
             assert!(crate::components::error_message::typr_error::is_known_code(code));
         }
     }

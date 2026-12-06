@@ -856,7 +856,9 @@ pub fn check_code_and_extract_errors(
     // this the LSP would flag every imported symbol as an "undefined variable"
     // even though the code compiles fine. Mirrors `handlers::analyze_document`.
     let environment = handlers::detect_environment(path);
-    if let Ok(expanded) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    if crate::contracts::is_contract(path) {
+        // A contract file's imports are `T067`, not modules of `TypR/` to read.
+    } else if let Ok(expanded) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::metaprogramming::metaprogrammation(ast.clone(), environment)
     })) {
         ast = expanded;
@@ -1719,6 +1721,19 @@ let x <- pi;
         );
         assert!(!all.iter().any(|m| m.contains("not defined in this scope")), "{all:?}");
         assert!(!all.iter().any(|m| m.contains("Type alias not found")), "{all:?}");
+    }
+
+    #[test]
+    fn an_import_in_a_contract_file_is_t067_only() {
+        let dir = ledger_project("import", "let distance <- fn(a: Meters, b: Meters): int { a + b };\n");
+        let file = dir.join("spec/circle.spec.ty");
+        let src = "mod position;\nuse position::Position;\ntype Circle <- list { id: char };\n";
+        std::fs::write(&file, src).unwrap();
+        let (diags, _, _) = check_code_and_extract_errors(src, file.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        let all = messages(&diags);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all.iter().all(|m| m.contains("does not import modules")), "{all:?}");
     }
 
     /// `documentSymbol` must report top-level `let`/`module`/`type` symbols,

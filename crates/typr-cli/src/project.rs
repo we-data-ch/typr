@@ -995,14 +995,18 @@ fn check_contract_file(dir: &Path, path: &PathBuf, context: Context) {
     let environment = context.get_environment();
 
     let step = Step::new("Parsing");
-    let (own, mut syntax_errors) = parse_code(path, environment);
-    let others = crate::contracts::load_except(dir, environment, Some(path));
-    syntax_errors.extend(others.syntax_errors.clone());
+    // Not expanded: a `mod` in a contract file is `T067`, not a module of `TypR/` to read.
+    let (own, syntax_errors) = crate::engine::parse_code_unexpanded(path);
     if report_syntax_errors(syntax_errors) {
         step.fail();
         std::process::exit(1);
     }
     step.done();
+    // Another contract file that does not parse is left out, not a reason to fail this one.
+    let others = crate::contracts::load_except(dir, environment, Some(path));
+    for broken in &others.unparsable {
+        eprintln!("warning: {broken} does not parse; checking without it (run `typr check {broken}`).");
+    }
     let (own_contract, body_errors) = conformance::split(&own);
 
     let step = Step::new("Type checking");

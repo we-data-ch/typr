@@ -64,18 +64,31 @@ impl Prepared {
     }
 }
 
-/// The program to check for the buffer `ast` (already expanded) of the file at `path`.
-pub fn prepare(path: &str, ast: Lang, environment: Environment) -> Prepared {
-    if environment != Environment::Project {
-        return Prepared::unchanged(ast);
-    }
-    let Some(root) = crate::metaprogramming::find_project_root(path) else {
-        return Prepared::unchanged(ast);
-    };
+/// The role of the file at `path` and its project root, or `None` outside a project.
+fn role_of(path: &str) -> Option<(FileRole, PathBuf, PathBuf)> {
+    let root = crate::metaprogramming::find_project_root(path)?;
     let file = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
     let role = match file.strip_prefix(&root) {
         Ok(relative) => conformance::file_role(&relative.to_string_lossy()),
         Err(_) => FileRole::Other,
+    };
+    Some((role, root, file))
+}
+
+/// Whether the file at `path` is a contract file of a project. Its `mod` imports must not be
+/// expanded: they would be read from `TypR/` (they are `T067` instead).
+pub fn is_contract(path: &str) -> bool {
+    matches!(role_of(path), Some((FileRole::Contract, ..)))
+}
+
+/// The program to check for the buffer `ast` of the file at `path`: expanded, unless it is a
+/// contract file (see [`is_contract`]).
+pub fn prepare(path: &str, ast: Lang, environment: Environment) -> Prepared {
+    if environment != Environment::Project {
+        return Prepared::unchanged(ast);
+    }
+    let Some((role, root, file)) = role_of(path) else {
+        return Prepared::unchanged(ast);
     };
     match role {
         FileRole::Other => Prepared::unchanged(ast),

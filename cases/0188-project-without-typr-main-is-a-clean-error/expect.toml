@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "no TypR/main.ty"
+[[rule]]
+file = "@run"
+must_contain = "spec/ holds contract files"
+[[rule]]
+file = "@run"
+must_not_contain = "panicked"

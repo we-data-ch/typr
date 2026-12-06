@@ -1,0 +1,9 @@
+title = "a project without TypR/main.ty is a clean error, not a panic"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-05"
+origin = "perso"
+checked = false
+test = false
+tags = ["cli", "contract"]

@@ -90,3 +90,49 @@ fn a_contract_file_with_a_body_fails() {
     assert!(text(&result).contains("is defined in a contract file"), "{}", text(&result));
     let _ = fs::remove_dir_all(&project);
 }
+
+#[test]
+fn a_project_without_typr_main_is_a_clean_error() {
+    let project = scaffold("no_main", CONFORMING);
+    fs::remove_file(project.join("TypR/main.ty")).unwrap();
+    let result = typr(&project, &["check"]);
+    let out = text(&result);
+    assert_eq!(result.status.code(), Some(1), "{out}");
+    assert!(!out.contains("panicked"), "{out}");
+    assert!(out.contains("no TypR/main.ty"), "{out}");
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
+fn an_import_in_a_contract_file_is_t067_not_a_module_of_typr() {
+    let project = scaffold("import", CONFORMING);
+    fs::write(
+        project.join("spec/circle.spec.ty"),
+        "mod position;\nuse position::Position;\ntype Circle <- list { id: char };\n",
+    )
+    .unwrap();
+    let result = typr(&project, &["check", "spec/circle.spec.ty"]);
+    let out = text(&result);
+    assert_eq!(result.status.code(), Some(1), "{out}");
+    assert!(!out.contains("panicked"), "{out}");
+    assert!(out.contains("imports a module in a contract file"), "{out}");
+    // The project check reports it too, instead of reading TypR/position.ty.
+    let result = typr(&project, &["check"]);
+    let out = text(&result);
+    assert_eq!(result.status.code(), Some(1), "{out}");
+    assert!(!out.contains("panicked"), "{out}");
+    assert!(out.contains("imports a module in a contract file"), "{out}");
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
+fn a_broken_contract_file_does_not_sink_the_others() {
+    let project = scaffold("broken", CONFORMING);
+    fs::write(project.join("spec/broken.spec.ty"), "type <- ;;\n").unwrap();
+    fs::write(project.join("spec/other.spec.ty"), "mod nothing;\n").unwrap();
+    let result = typr(&project, &["check", "spec/dist.spec.ty"]);
+    let out = text(&result);
+    assert_eq!(result.status.code(), Some(0), "{out}");
+    assert!(out.contains("broken.spec.ty does not parse"), "{out}");
+    let _ = fs::remove_dir_all(&project);
+}

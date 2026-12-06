@@ -632,7 +632,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
     }
 
     match from {
-        // Curated copy (TypR/ + DESCRIPTION/NAMESPACE only), same as `snapshot` — avoids
+        // Curated copy (TypR/, spec/ + DESCRIPTION/NAMESPACE only), same as `snapshot` — avoids
         // dragging .uvr/.git/large caches from a real project into the catalog.
         Some(src) => {
             if let Err(e) = copy_repro_curated(&PathBuf::from(&src), &dir.join("repro")) {
@@ -925,12 +925,16 @@ fn build_case_md_skeleton(markers: &[Marker]) -> String {
     s
 }
 
-/// Copy only the package-relevant files (TypR/ + DESCRIPTION/NAMESPACE) into a fresh repro/.
+/// Copy only the package-relevant files (TypR/, spec/ + DESCRIPTION/NAMESPACE) into a fresh repro/.
 fn copy_repro_curated(project: &Path, repro: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(repro)?;
-    let typr_src = project.join("TypR");
-    if typr_src.is_dir() {
-        copy_dir(&typr_src, &repro.join("TypR"))?;
+    // `spec/` too: a project's contract files are checked with it (rfcs/0037-project-ledger.md),
+    // so a case about conformance means nothing without them.
+    for dir in ["TypR", "spec"] {
+        let src = project.join(dir);
+        if src.is_dir() {
+            copy_dir(&src, &repro.join(dir))?;
+        }
     }
     for f in ["DESCRIPTION", "NAMESPACE", "uvr.toml"] {
         let src = project.join(f);

@@ -53,7 +53,11 @@ pub fn analyze_document(content: &str, file_path: &str) -> Option<DocumentAnalys
     let ast = parse_result.ok()?.ast;
 
     let environment = detect_environment(file_path);
-    let ast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| metaprogrammation(ast, environment))).ok()?;
+    let ast = if crate::contracts::is_contract(file_path) {
+        ast
+    } else {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| metaprogrammation(ast, environment))).ok()?
+    };
 
     let program = crate::contracts::prepare(file_path, ast.clone(), environment).program;
     let context = Context::default().set_environment(environment);

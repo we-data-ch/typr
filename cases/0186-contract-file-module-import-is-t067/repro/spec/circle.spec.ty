@@ -1,0 +1,3 @@
+mod coords;
+use coords::Coords;
+type Circle <- list { id: char };

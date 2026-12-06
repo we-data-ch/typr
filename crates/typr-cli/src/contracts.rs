@@ -18,6 +18,8 @@ pub struct Loaded {
     /// `T063`, known before type checking.
     pub errors: Vec<TypRError>,
     pub syntax_errors: Vec<SyntaxError>,
+    /// Contract files left out because they do not parse (relative paths).
+    pub unparsable: Vec<String>,
 }
 
 impl Loaded {
@@ -32,13 +34,14 @@ pub fn load(root: &Path, environment: Environment) -> Loaded {
 }
 
 /// Like [`load`], leaving out the contract file `except` (the one being checked on its own).
-pub fn load_except(root: &Path, environment: Environment, except: Option<&Path>) -> Loaded {
+pub fn load_except(root: &Path, _environment: Environment, except: Option<&Path>) -> Loaded {
     let except = except.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
     let mut loaded = Loaded {
         contract: Contract::default(),
         files: Vec::new(),
         errors: Vec::new(),
         syntax_errors: Vec::new(),
+        unparsable: Vec::new(),
     };
     for relative in crate::ledger::files_under(root, "spec") {
         if conformance::file_role(&relative) != FileRole::Contract {
@@ -51,14 +54,20 @@ pub fn load_except(root: &Path, environment: Environment, except: Option<&Path>)
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let (lang, syntax_errors) = crate::engine::parse_code(&path, environment);
-        loaded.syntax_errors.extend(syntax_errors);
-        let (part, errors) = conformance::split(&lang);
-        loaded.contract.extend(part);
-        loaded.errors.extend(errors);
+        // Not expanded: a contract file's `mod` would be resolved in `TypR/` (`T067` instead).
+        let (lang, syntax_errors) = crate::engine::parse_code_unexpanded(&path);
         loaded
             .files
             .push((path.to_string_lossy().into_owned(), crate::cache::hash_str(&content)));
+        if !syntax_errors.is_empty() {
+            // Left out of the contract: what it declares is unreliable, and the error says so.
+            loaded.syntax_errors.extend(syntax_errors);
+            loaded.unparsable.push(relative);
+            continue;
+        }
+        let (part, errors) = conformance::split(&lang);
+        loaded.contract.extend(part);
+        loaded.errors.extend(errors);
     }
     loaded
 }

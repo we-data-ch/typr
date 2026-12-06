@@ -1,0 +1,6 @@
+# exit=101 (before the fix, `typr check spec/circle.spec.ty`)
+
+## stdout/stderr
+  Parsing...
+thread 'main' panicked at crates/typr-cli/src/metaprogramming.rs:173:41:
+Can't read module file '<project>/TypR/coords.ty'

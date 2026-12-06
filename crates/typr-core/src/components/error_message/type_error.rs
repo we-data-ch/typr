@@ -201,6 +201,8 @@ pub enum TypeError {
     /// A contract file defines something instead of declaring it: the name
     /// (rfcs/0037-project-ledger.md, "Contract files and conformance").
     ContractBody(String, HelpData),
+    /// A contract file imports a module of `TypR/` (`mod x;`, `use x::y;`): `T067`.
+    ContractImport(String, HelpData),
     /// A type declared in a contract file is declared again in `TypR/`.
     ContractRedeclared(String, HelpData),
     /// `@name: T;` in a contract, with no definition of `name` in `TypR/`.
@@ -285,6 +287,7 @@ impl TypeError {
             TypeError::SelfOutsideContext(h) => Some(h.clone()),
             TypeError::UnknownTypeName(_, h) => Some(h.clone()),
             TypeError::ContractBody(_, h) => Some(h.clone()),
+            TypeError::ContractImport(_, h) => Some(h.clone()),
             TypeError::ContractRedeclared(_, h) => Some(h.clone()),
             TypeError::ContractMissing(_, _, h) => Some(h.clone()),
             TypeError::ContractMismatch(_, _, _, h) => Some(h.clone()),
@@ -384,6 +387,7 @@ impl TypeError {
             TypeError::ExactMismatch(..) => "T056",
             TypeError::UnknownTypeName(..) => "T057",
             TypeError::ContractBody(..) => "T063",
+            TypeError::ContractImport(..) => "T067",
             TypeError::ContractRedeclared(..) => "T064",
             TypeError::ContractMissing(..) => "T065",
             TypeError::ContractMismatch(..) => "T066",
@@ -517,6 +521,12 @@ impl TypeError {
             }
             TypeError::ContractBody(name, _) => {
                 format!("A contract file declares, it does not define: `{}` has a body", name)
+            }
+            TypeError::ContractImport(import, _) => {
+                format!(
+                    "A contract file does not import modules: `{}` would read a module of TypR/",
+                    import
+                )
             }
             TypeError::ContractRedeclared(name, _) => {
                 format!("Type {} is declared by the contract: remove this declaration", name)
@@ -1093,6 +1103,15 @@ impl ErrorMsg for TypeError {
                     .text(format!("`{}` is defined in a contract file.", name))
                     .pos_text("A definition")
                     .help("A contract file holds types, `@name: type;` signatures and `Test {}` blocks. Write the body in TypR/.")
+                    .build()
+            }
+            TypeError::ContractImport(import, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("`{}` imports a module in a contract file.", import))
+                    .pos_text("An import")
+                    .help("Modules are resolved in TypR/, so a contract file cannot import one. It sees the types of every other contract file without importing them; declare the types it needs in spec/.")
                     .build()
             }
             TypeError::ContractRedeclared(name, help_data) => {

@@ -1,0 +1,8 @@
+# exit=1 (before the fix, `typr check`)
+
+## stdout/stderr
+  Parsing... done
+  Type checking... failed
+Type errors found:
+  × Type error: Alias Coords not defined in this scope.
+   ╭─[./spec/circle.spec.ty:1:44]
