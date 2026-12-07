@@ -35,6 +35,7 @@ use crate::components::language::array_lang::ArrayLang;
 use crate::components::language::operators::Op;
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
+use crate::components::language::ModulePosition;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::function_type::FunctionType;
 use crate::components::r#type::kind::Kind;
@@ -488,11 +489,13 @@ fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
         name: module_name,
         body: members,
         help_data: h,
+        module_position,
         ..
     } = expr
     else {
         unreachable!("eval_module: called on a non-matching expression")
     };
+    let is_contract = *module_position == ModulePosition::Contract;
     // Cycle detection: if this module is already being type-checked
     // (modules_in_progress set), a `use Module::*;` inside its body
     // has created a circular dependency chain.
@@ -611,6 +614,19 @@ fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
                 };
                 ArgumentType::new(&v.get_name(), &exported_type)
             }),
+            // A contract module (rfcs/0000-module-contracts.md) exports its nested modules
+            // (`spec::coords`) and its signatures, which stand for promised members.
+            Lang::Module { name, .. } if is_contract => typing_context
+                .context
+                .get_type_from_variable(&Var::from_name(name))
+                .ok()
+                .map(|t| ArgumentType::new(name, &t)),
+            Lang::Signature {
+                identifier, target_type, ..
+            } if is_contract => Some(ArgumentType::new(
+                &identifier.get_name(),
+                &reduce_type(&typing_context.context, target_type),
+            )),
             _ => None,
         })
         .collect();

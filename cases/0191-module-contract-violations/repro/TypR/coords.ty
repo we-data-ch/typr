@@ -1,0 +1,3 @@
+use spec::coords::Coords;
+
+let origin <- fn(): Coords { [0, 0] };

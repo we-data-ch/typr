@@ -1,0 +1,11 @@
+module coords {
+  type Coords <- [2, int];
+  @origin: () -> Coords;
+  @shift: (Coords, Coords) -> Coords;
+};
+
+Test {
+  test_that("shift adds", {
+    coords::shift(coords::origin(), [1, 1]).expect_equal([1, 1]);
+  });
+}

@@ -1,0 +1,18 @@
+[[rule]]
+file = "R/spec.R"
+must_contain = "spec <- new.env(parent = emptyenv())"
+[[rule]]
+file = "R/spec.R"
+must_contain = "spec$coords <- coords"
+[[rule]]
+file = "R/spec.R"
+must_contain = "spec$circle <- circle"
+[[rule]]
+file = "R/coords.R"
+must_contain = "#' @include spec.R"
+[[rule]]
+file = "R/coords.R"
+must_contain = "Coords <- spec$coords$Coords"
+[[rule]]
+file = "R/circle.R"
+must_contain = "Circle <- spec$circle$Circle"

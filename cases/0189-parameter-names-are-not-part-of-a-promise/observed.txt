@@ -1,0 +1,5 @@
+# exit=1 (before the fix, `typr check`)
+
+## stdout/stderr
+  × Type error: `distance` does not match its contract.
+   ·   ╰── Promised fn(a: Meters, b: Meters) -> int, defined as fn(x: Meters, y: Meters) -> int

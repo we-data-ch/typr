@@ -1,0 +1,1 @@
+# new behaviour (rfcs/0000-module-contracts.md): no earlier output to compare.

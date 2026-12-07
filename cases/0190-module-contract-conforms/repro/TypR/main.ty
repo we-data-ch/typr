@@ -1,0 +1,5 @@
+mod coords;
+mod circle;
+
+let c <- circle::make("c1");
+print(c);

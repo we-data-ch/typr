@@ -2763,8 +2763,8 @@ impl Lang {
         // A module that writes its own roxygen2 file (External in Project)
         // gets a dedicated frame so the `@include` deps generated inside its
         // body land in *its* header rather than the enclosing file's.
-        let writes_own_file =
-            matches!(position, ModulePosition::External) && config.environment == Environment::Project;
+        let writes_own_file = matches!(position, ModulePosition::External | ModulePosition::Contract)
+            && config.environment == Environment::Project;
         if writes_own_file {
             push_include_frame();
             push_import_from_frame();
@@ -2867,6 +2867,13 @@ impl Lang {
         let mut package_exports: Vec<String> = Vec::new();
 
         for lang in body.iter() {
+            // A contract module exports its nested modules: `spec$coords`
+            // (rfcs/0000-module-contracts.md).
+            if *position == ModulePosition::Contract {
+                if let Lang::Module { name: child, .. } = lang {
+                    exports.push(format!("{}${} <- {}", name_str, child, child));
+                }
+            }
             if let Lang::Let {
                 variable: var,
                 is_public: true,
@@ -3069,8 +3076,14 @@ impl Lang {
             package_exports_str
         );
 
+        // A contract module is emitted as an external one: its own file in a project.
+        let position = match position {
+            ModulePosition::Contract => &ModulePosition::External,
+            other => other,
+        };
         match (position, config.environment) {
             (ModulePosition::Internal, _) => (content, cont.clone()),
+            (ModulePosition::Contract, _) => unreachable!("mapped to External above"),
             // In WASM mode, inline all external modules instead of writing files
             (ModulePosition::External, Environment::Wasm) => {
                 let file_path = format!("{}.R", name_str);
@@ -3120,6 +3133,11 @@ impl Lang {
 
         // Build the R accessor prefix: A::B::C → A$B$C
         let r_path = module_path.join("$");
+        // The contract module lives in its own file (`R/spec.R`): the file using it must
+        // be collated after it.
+        if module_path.first().map(String::as_str) == Some(crate::processes::conformance::CONTRACT_ROOT) {
+            register_include(&format!("{}.R", crate::processes::conformance::CONTRACT_ROOT));
+        }
 
         // Resolve the module type from context to enumerate public members for wildcards
         let mod_type_opt = (|| {

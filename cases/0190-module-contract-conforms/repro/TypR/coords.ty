@@ -1,0 +1,7 @@
+use spec::coords::Coords;
+
+@pub
+let origin <- fn(): Coords { [0, 0] };
+
+@pub
+let shift <- fn(a: Coords, b: Coords): Coords { a + b };

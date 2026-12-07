@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = "`coords::origin` is promised by the contract"
+[[rule]]
+file = "@run"
+must_contain = "The contract promises `coords::shift`"
+[[rule]]
+file = "@run"
+must_contain = "`circle::make` does not match its contract"
+[[rule]]
+file = "@run"
+must_contain = "spec/coords.spec.ty"
+[[rule]]
+file = "@run"
+must_not_contain = "panicked"

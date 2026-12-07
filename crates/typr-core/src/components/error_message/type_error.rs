@@ -203,6 +203,10 @@ pub enum TypeError {
     ContractBody(String, HelpData),
     /// A contract file imports a module of `TypR/` (`mod x;`, `use x::y;`): `T067`.
     ContractImport(String, HelpData),
+    /// A contract describes module `m` (`module m { … }`) and `TypR/` has none: `T065`.
+    ContractModuleMissing(String, HelpData),
+    /// A promised module member (`m::f`) is defined without `@pub`: `T068`.
+    ContractPrivate(String, HelpData),
     /// A type declared in a contract file is declared again in `TypR/`.
     ContractRedeclared(String, HelpData),
     /// `@name: T;` in a contract, with no definition of `name` in `TypR/`.
@@ -288,6 +292,8 @@ impl TypeError {
             TypeError::UnknownTypeName(_, h) => Some(h.clone()),
             TypeError::ContractBody(_, h) => Some(h.clone()),
             TypeError::ContractImport(_, h) => Some(h.clone()),
+            TypeError::ContractModuleMissing(_, h) => Some(h.clone()),
+            TypeError::ContractPrivate(_, h) => Some(h.clone()),
             TypeError::ContractRedeclared(_, h) => Some(h.clone()),
             TypeError::ContractMissing(_, _, h) => Some(h.clone()),
             TypeError::ContractMismatch(_, _, _, h) => Some(h.clone()),
@@ -388,8 +394,9 @@ impl TypeError {
             TypeError::UnknownTypeName(..) => "T057",
             TypeError::ContractBody(..) => "T063",
             TypeError::ContractImport(..) => "T067",
+            TypeError::ContractPrivate(..) => "T068",
             TypeError::ContractRedeclared(..) => "T064",
-            TypeError::ContractMissing(..) => "T065",
+            TypeError::ContractMissing(..) | TypeError::ContractModuleMissing(..) => "T065",
             TypeError::ContractMismatch(..) => "T066",
         }
     }
@@ -521,6 +528,12 @@ impl TypeError {
             }
             TypeError::ContractBody(name, _) => {
                 format!("A contract file declares, it does not define: `{}` has a body", name)
+            }
+            TypeError::ContractModuleMissing(module, _) => {
+                format!("The contract describes module `{}`, and TypR/ has no such module", module)
+            }
+            TypeError::ContractPrivate(name, _) => {
+                format!("`{}` is promised by the contract, and it is not public", name)
             }
             TypeError::ContractImport(import, _) => {
                 format!(
@@ -1103,6 +1116,26 @@ impl ErrorMsg for TypeError {
                     .text(format!("`{}` is defined in a contract file.", name))
                     .pos_text("A definition")
                     .help("A contract file holds types, `@name: type;` signatures and `Test {}` blocks. Write the body in TypR/.")
+                    .build()
+            }
+            TypeError::ContractModuleMissing(module, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("The contract describes module `{}`, and TypR/ has no such module.", module))
+                    .pos_text("Described here")
+                    .help(format!(
+                        "Add TypR/{module}.ty and `mod {module};` in TypR/main.ty, or an inline `module {module} {{ … }}`."
+                    ))
+                    .build()
+            }
+            TypeError::ContractPrivate(name, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("`{}` is promised by the contract, and it is not public.", name))
+                    .pos_text("Promised here")
+                    .help("Add `@pub` before its `let`: a promise is part of the module's API.")
                     .build()
             }
             TypeError::ContractImport(import, help_data) => {

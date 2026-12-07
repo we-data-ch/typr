@@ -1,0 +1,4 @@
+# new behaviour (rfcs/0000-module-contracts.md): no earlier output to compare.
+Before it, a `module coords { … }` block in a contract file was an ordinary declaration woven at
+the top level, its signatures were not promises, and `use spec::coords::Coords;` was
+"Undefined variable 'spec'".

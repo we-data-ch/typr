@@ -1,0 +1,6 @@
+use spec::circle::Circle;
+
+@pub
+let make <- fn(id: char, n: int): Circle {
+  Circle:{ objectId: id, position: [n, n] }
+};

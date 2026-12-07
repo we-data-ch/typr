@@ -38,6 +38,11 @@ use std::str::FromStr;
 pub enum ModulePosition {
     Internal,
     External,
+    /// Built by conformance from the `module m { … }` blocks of contract files
+    /// (rfcs/0000-module-contracts.md), never written by hand. It exports its nested modules
+    /// and its `@name: T;` signatures, which an ordinary module does not; it is emitted like an
+    /// external module (its own `R/<name>.R` in a project).
+    Contract,
 }
 
 /// What a [`Lang::Attribute`] declares about the definition that follows it.

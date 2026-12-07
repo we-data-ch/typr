@@ -1736,6 +1736,23 @@ let x <- pi;
         assert!(all.iter().all(|m| m.contains("does not import modules")), "{all:?}");
     }
 
+    #[test]
+    fn a_module_contract_is_seen_from_its_module_and_checked_on_the_contract() {
+        let dir = ledger_project("modules", "mod coords;\n");
+        let contract = dir.join("spec/coords.spec.ty");
+        let contract_src = "module coords {\n  type Coords <- [2, int];\n  @origin: () -> Coords;\n};\n";
+        std::fs::write(&contract, contract_src).unwrap();
+        let module = dir.join("TypR/coords.ty");
+        let module_src = "use spec::coords::Coords;\nlet origin <- fn(): Coords { [0, 0] };\n";
+        std::fs::write(&module, module_src).unwrap();
+        let (module_diags, _, _) = check_code_and_extract_errors(module_src, module.to_str().unwrap());
+        let (contract_diags, _, _) = check_code_and_extract_errors(contract_src, contract.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(module_diags.is_empty(), "{:?}", messages(&module_diags));
+        let all = messages(&contract_diags);
+        assert!(all.iter().any(|m| m.contains("`coords::origin` is promised by the contract")), "{all:?}");
+    }
+
     /// `documentSymbol` must report top-level `let`/`module`/`type` symbols,
     /// and nest a module's members under it as `children` rather than
     /// flattening them (the tree shape `documentSymbol` is expected to return,

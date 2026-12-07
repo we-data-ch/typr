@@ -1,0 +1,7 @@
+use spec::coords::Coords;
+use spec::circle::Circle;
+
+@pub
+let make <- fn(id: char): Circle {
+  Circle:{ objectId: id, position: [0, 0] }
+};

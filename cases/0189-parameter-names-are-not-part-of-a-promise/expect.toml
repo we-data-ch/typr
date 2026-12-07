@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "Code verification successful"
+[[rule]]
+file = "@run"
+must_not_contain = "does not match its contract"

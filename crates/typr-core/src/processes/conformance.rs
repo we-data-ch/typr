@@ -12,15 +12,29 @@
 //!    is `T065`, a different one `T066`. "Exactly", because function subtyping is weak
 //!    (decision 0033), so a looser relation would accept or reject for the wrong reasons.
 //!
+//! A contract file may also describe a module of `TypR/` with a `module m { … }` block
+//! (rfcs/0000-module-contracts.md): its types live in the contract module
+//! `spec::m` ([`CONTRACT_ROOT`]), which code imports explicitly (`use spec::m::T;`), and each
+//! `@f: T;` in it promises that module `m` defines a public `f` of type `T` (`T065`, `T066`,
+//! `T068`).
+//!
 //! Pure logic on `Lang`: no file access, so the CLI, the LSP and the WASM build share it.
 
+use crate::components::context::config::{Config, Environment};
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
 use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
-use crate::components::language::Lang;
+use crate::components::language::use_lang::UseSelector;
+use crate::components::language::var::Var;
+use crate::components::language::{Lang, ModulePosition};
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
+use crate::processes::type_checking::type_comparison::reduce_type;
+
+/// The module that holds the types of the contract's module blocks: `use spec::coords::Coords;`.
+/// The name is reserved in a project with module blocks.
+pub const CONTRACT_ROOT: &str = "spec";
 
 /// What a contract file promises: `@name: T;`.
 #[derive(Debug, Clone)]
@@ -32,6 +46,19 @@ pub struct Promise {
     pub statement: Lang,
 }
 
+/// A `module m { … }` block of a contract file: what module `m` of `TypR/` must provide.
+#[derive(Debug, Clone)]
+pub struct ModuleContract {
+    pub name: String,
+    /// Its type declarations, public: they become the members of `spec::m`.
+    pub types: Vec<Lang>,
+    /// The `use spec::…;` the block's file (or the block) writes, as written.
+    pub uses: Vec<Lang>,
+    /// Its `@f: T;`: module `m` defines a public `f` of type exactly `T`.
+    pub promises: Vec<Promise>,
+    pub help_data: HelpData,
+}
+
 /// A contract file, taken apart.
 #[derive(Debug, Clone, Default)]
 pub struct Contract {
@@ -40,11 +67,19 @@ pub struct Contract {
     /// `Test {}` blocks: part of the test build.
     pub tests: Vec<Lang>,
     pub promises: Vec<Promise>,
+    /// `module m { … }` blocks, one per module (blocks for the same module are merged).
+    pub modules: Vec<ModuleContract>,
+    /// Top-level `use spec::…;`, for the tests and top-level signatures.
+    pub uses: Vec<Lang>,
 }
 
 impl Contract {
     pub fn is_empty(&self) -> bool {
-        self.declarations.is_empty() && self.tests.is_empty() && self.promises.is_empty()
+        self.declarations.is_empty()
+            && self.tests.is_empty()
+            && self.promises.is_empty()
+            && self.modules.is_empty()
+            && self.uses.is_empty()
     }
 
     /// Absorb another contract file.
@@ -52,6 +87,25 @@ impl Contract {
         self.declarations.extend(other.declarations);
         self.tests.extend(other.tests);
         self.promises.extend(other.promises);
+        for module in other.modules {
+            match self.modules.iter_mut().find(|m| m.name == module.name) {
+                Some(existing) => {
+                    existing.types.extend(module.types);
+                    for u in module.uses {
+                        if !existing.uses.iter().any(|e| use_key(e) == use_key(&u)) {
+                            existing.uses.push(u);
+                        }
+                    }
+                    existing.promises.extend(module.promises);
+                }
+                None => self.modules.push(module),
+            }
+        }
+        for u in other.uses {
+            if !self.uses.iter().any(|e| use_key(e) == use_key(&u)) {
+                self.uses.push(u);
+            }
+        }
     }
 
     /// The types alone, what a file of `TypR/` sees when it is checked on its own: its tests
@@ -62,7 +116,48 @@ impl Contract {
             declarations: self.declarations.clone(),
             tests: Vec::new(),
             promises: Vec::new(),
+            modules: self
+                .modules
+                .iter()
+                .map(|m| ModuleContract {
+                    promises: Vec::new(),
+                    ..m.clone()
+                })
+                .collect(),
+            uses: Vec::new(),
         }
+    }
+}
+
+/// What a `use` imports, to compare two of them: the path and the selector.
+fn use_key(lang: &Lang) -> String {
+    match lang {
+        Lang::UseModule {
+            module_path, selector, ..
+        } => format!("{}::{:?}", module_path.join("::"), selector),
+        other => other.simple_print(),
+    }
+}
+
+/// `use spec::m…;`: an import of the contract module, allowed in a contract file.
+fn is_contract_use(lang: &Lang) -> bool {
+    matches!(lang, Lang::UseModule { module_path, .. }
+        if module_path.len() >= 2 && module_path[0] == CONTRACT_ROOT)
+}
+
+/// `use spec::m::x;` as written inside the contract module itself: `use m::x;`.
+fn sibling_use(lang: &Lang) -> Lang {
+    match lang {
+        Lang::UseModule {
+            module_path,
+            selector,
+            help_data,
+        } => Lang::UseModule {
+            module_path: module_path[1..].to_vec(),
+            selector: selector.clone(),
+            help_data: help_data.clone(),
+        },
+        other => other.clone(),
     }
 }
 
@@ -98,6 +193,7 @@ pub fn file_role(relative: &str) -> FileRole {
 /// for, when they are checked.
 pub fn standalone(others: &Contract, file: Lang) -> Lang {
     let help_data = file.get_help_data();
+    let (own, _) = split(&file);
     let body: Vec<Lang> = match file {
         Lang::Lines { value, .. } => value,
         other => vec![other],
@@ -114,9 +210,105 @@ pub fn standalone(others: &Contract, file: Lang) -> Lang {
         .cloned()
         .collect();
     let mut value = in_dependency_order(&types);
+    // The module blocks: their types in `spec::m`, then a stand-in module `m` whose promises
+    // are public signatures, so `m::f(…)` type-checks before `TypR/` defines it.
+    let mut all = others.clone();
+    all.extend(own);
+    if let Some(root) = contract_root(&all.modules) {
+        value.push(root);
+        value.extend(all.modules.iter().map(stand_in));
+    }
+    value.extend(all.uses.iter().cloned());
     value.extend(others.promises.iter().map(|p| p.statement.clone()));
-    value.extend(body.into_iter().filter(|s| !is_type(s) && !is_import(s)));
+    value.extend(
+        body.into_iter()
+            .filter(|s| !is_type(s) && !is_import(s) && !matches!(s, Lang::Module { .. })),
+    );
     Lang::Lines { value, help_data }
+}
+
+/// The contract module: `module spec { module m { use …; types }; … }`, the modules in
+/// dependency order. `None` without module blocks.
+fn contract_root(modules: &[ModuleContract]) -> Option<Lang> {
+    if modules.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = modules.iter().map(|m| m.name.as_str()).collect();
+    let deps: Vec<Vec<usize>> = modules
+        .iter()
+        .map(|m| {
+            m.uses
+                .iter()
+                .filter_map(|u| match u {
+                    Lang::UseModule { module_path, .. } => module_path.get(1),
+                    _ => None,
+                })
+                .filter_map(|target| names.iter().position(|n| n == target))
+                .collect()
+        })
+        .collect();
+    let help_data = modules[0].help_data.clone();
+    let body: Vec<Lang> = topological(modules.len(), &deps)
+        .into_iter()
+        .map(|i| {
+            let m = &modules[i];
+            let mut members: Vec<Lang> = m
+                .uses
+                .iter()
+                .filter(|u| !matches!(u, Lang::UseModule { module_path, .. } if module_path.get(1) == Some(&m.name)))
+                .map(sibling_use)
+                .collect();
+            members.extend(in_dependency_order(&m.types));
+            Lang::Module {
+                name: m.name.clone(),
+                body: members,
+                module_position: ModulePosition::Internal,
+                config: Config::default().set_environment(Environment::Project),
+                help_data: m.help_data.clone(),
+            }
+        })
+        .collect();
+    Some(Lang::Module {
+        name: CONTRACT_ROOT.to_string(),
+        body,
+        module_position: ModulePosition::Contract,
+        config: Config::default().set_environment(Environment::Project),
+        help_data,
+    })
+}
+
+/// The stand-in of module `m` while `TypR/` does not define it: its types and its promises
+/// as public signatures. Only for checking a contract alone; never emitted.
+fn stand_in(m: &ModuleContract) -> Lang {
+    let mut body: Vec<Lang> = m.uses.clone();
+    body.push(Lang::UseModule {
+        module_path: vec![CONTRACT_ROOT.to_string(), m.name.clone()],
+        selector: UseSelector::Wildcard,
+        help_data: m.help_data.clone(),
+    });
+    body.extend(m.promises.iter().map(|p| p.statement.clone()));
+    Lang::Module {
+        name: m.name.clone(),
+        body,
+        module_position: ModulePosition::Contract,
+        config: Config::default().set_environment(Environment::Project),
+        help_data: m.help_data.clone(),
+    }
+}
+
+/// Indices `0..n` with each one after its dependencies; stable, and a cycle is left as it is.
+fn topological(n: usize, deps: &[Vec<usize>]) -> Vec<usize> {
+    let mut placed = vec![false; n];
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let next = (0..n)
+            .find(|&i| !placed[i] && deps[i].iter().all(|&j| j == i || placed[j]))
+            .or_else(|| (0..n).find(|&i| !placed[i]))
+            .expect("an unplaced index remains");
+        placed[next] = true;
+        out.push(next);
+    }
+    out
 }
 
 fn statements(lang: &Lang) -> Vec<&Lang> {
@@ -150,10 +342,13 @@ fn is_import(lang: &Lang) -> bool {
     matches!(lang, Lang::ModuleImport { .. } | Lang::UseModule { .. })
 }
 
-/// Take one parsed contract file apart. A function with a body is `T063`.
+/// Take one parsed contract file apart. A function with a body is `T063`, an import of a
+/// module of `TypR/` is `T067`.
 pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
     let mut contract = Contract::default();
     let mut errors = Vec::new();
+    // The file's `use spec::…;` apply to its module blocks as well.
+    let file_uses: Vec<Lang> = statements(lang).into_iter().filter(|s| is_contract_use(s)).cloned().collect();
     for statement in statements(lang) {
         match statement {
             Lang::Signature {
@@ -168,11 +363,21 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
                 statement: statement.clone(),
             }),
             Lang::TestBlock { .. } => contract.tests.push(statement.clone()),
+            s if is_contract_use(s) => contract.uses.push(s.clone()),
             Lang::ModuleImport { .. } | Lang::UseModule { .. } => {
                 errors.push(TypRError::type_error(TypeError::ContractImport(
                     import_text(statement),
                     statement.get_help_data(),
                 )))
+            }
+            Lang::Module {
+                name, body, help_data, ..
+            } => {
+                let module = module_block(name, body, help_data, &file_uses, &mut errors);
+                contract.extend(Contract {
+                    modules: vec![module],
+                    ..Contract::default()
+                });
             }
             Lang::Let {
                 variable,
@@ -187,6 +392,74 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
         }
     }
     (contract, errors)
+}
+
+/// A `module m { … }` block: types, signatures and `use spec::…;`. Anything else is `T063`,
+/// an import of a module of `TypR/` `T067`.
+fn module_block(
+    name: &str,
+    body: &[Lang],
+    help_data: &HelpData,
+    file_uses: &[Lang],
+    errors: &mut Vec<TypRError>,
+) -> ModuleContract {
+    let mut module = ModuleContract {
+        name: name.to_string(),
+        types: Vec::new(),
+        uses: file_uses.to_vec(),
+        promises: Vec::new(),
+        help_data: help_data.clone(),
+    };
+    for item in body {
+        match item {
+            Lang::Alias { .. } => module.types.push(publish(item)),
+            Lang::Signature {
+                identifier,
+                target_type,
+                help_data,
+                ..
+            } => module.promises.push(Promise {
+                name: identifier.get_name(),
+                signature: target_type.clone(),
+                help_data: help_data.clone(),
+                statement: item.clone(),
+            }),
+            Lang::Comment { .. } | Lang::Empty(_) => {}
+            u if is_contract_use(u) => {
+                if !module.uses.iter().any(|e| use_key(e) == use_key(u)) {
+                    module.uses.push(u.clone());
+                }
+            }
+            Lang::ModuleImport { .. } | Lang::UseModule { .. } => {
+                errors.push(TypRError::type_error(TypeError::ContractImport(
+                    import_text(item),
+                    item.get_help_data(),
+                )))
+            }
+            Lang::Let { variable, help_data, .. } => errors.push(TypRError::type_error(
+                TypeError::ContractBody(format!("{}::{}", name, name_of(variable)), help_data.clone()),
+            )),
+            other => errors.push(TypRError::type_error(TypeError::ContractBody(
+                format!("{}::{}", name, other.simple_print()),
+                other.get_help_data(),
+            ))),
+        }
+    }
+    module
+}
+
+/// A type of a module block, made public: it is the API of `spec::m`.
+fn publish(alias: &Lang) -> Lang {
+    match alias {
+        Lang::Alias { .. } => {
+            let mut public = alias.clone();
+            if let Lang::Alias { is_public, .. } = &mut public {
+                *is_public = true;
+            }
+            public
+        }
+        other => other.clone(),
+    }
 }
 
 /// Contract declarations in an order the type checker accepts: a type comes after the types
@@ -219,17 +492,10 @@ fn in_dependency_order(declarations: &[Lang]) -> Vec<Lang> {
                 .collect()
         })
         .collect();
-    let mut placed = vec![false; declarations.len()];
-    let mut out = Vec::with_capacity(declarations.len());
-    while out.len() < declarations.len() {
-        let next = (0..declarations.len())
-            .find(|&i| !placed[i] && deps[i].iter().all(|&j| placed[j]))
-            .or_else(|| (0..declarations.len()).find(|&i| !placed[i]))
-            .expect("an unplaced declaration remains");
-        placed[next] = true;
-        out.push(declarations[next].clone());
-    }
-    out
+    topological(declarations.len(), &deps)
+        .into_iter()
+        .map(|i| declarations[i].clone())
+        .collect()
 }
 
 /// The program the type checker sees: contract types, `TypR/`, contract tests.
@@ -239,10 +505,25 @@ pub fn weave(contract: &Contract, program: Lang) -> Lang {
     }
     let help_data = program.get_help_data();
     let mut value: Vec<Lang> = in_dependency_order(&contract.declarations);
+    value.extend(contract_root(&contract.modules));
+    // The contract's own `use spec::…;` come after `TypR/`, for its tests: an import `TypR/`
+    // already makes at the top level is not made twice.
+    let program_uses: Vec<String> = statements(&program).into_iter().map(use_key).collect();
+    let uses: Vec<Lang> = if contract.tests.is_empty() {
+        Vec::new()
+    } else {
+        contract
+            .uses
+            .iter()
+            .filter(|u| !program_uses.contains(&use_key(u)))
+            .cloned()
+            .collect()
+    };
     match program {
         Lang::Lines { value: body, .. } => value.extend(body),
         other => value.push(other),
     }
+    value.extend(uses);
     value.extend(contract.tests.clone());
     Lang::Lines { value, help_data }
 }
@@ -293,11 +574,27 @@ pub fn redeclared(contract: &Contract, program: &Lang) -> Vec<TypRError> {
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    declared_types(&statements(program))
+    let mut errors: Vec<TypRError> = declared_types(&statements(program))
         .into_iter()
         .filter(|(name, _)| promised.contains(name))
         .map(|(name, help_data)| TypRError::type_error(TypeError::ContractRedeclared(name, help_data)))
-        .collect()
+        .collect();
+    // A module of `TypR/` that declares a type its block declares: the type is `spec::m::T`.
+    for statement in statements(program) {
+        let Lang::Module { name, body, .. } = statement else { continue };
+        let Some(block) = contract.modules.iter().find(|m| &m.name == name) else { continue };
+        let block_types: Vec<String> = declared_types(&block.types.iter().collect::<Vec<_>>())
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        errors.extend(
+            declared_types(&body.iter().collect::<Vec<_>>())
+                .into_iter()
+                .filter(|(n, _)| block_types.contains(n))
+                .map(|(n, h)| TypRError::type_error(TypeError::ContractRedeclared(format!("{name}::{n}"), h))),
+        );
+    }
+    errors
 }
 
 /// `T065` / `T066`: every promise must be defined in `TypR/`, with exactly its signature.
@@ -320,7 +617,7 @@ pub fn verify(contract: &Contract, program: &Lang, context: &Context) -> Vec<Typ
             .into_iter()
             .map(|(_, typ)| typ)
             .collect();
-        if !found.contains(&promise.signature) {
+        if !found.iter().any(|t| same_signature(&promise.signature, t)) {
             if let Some(first) = found.into_iter().next() {
                 errors.push(TypRError::type_error(TypeError::ContractMismatch(
                     promise.name.clone(),
@@ -328,6 +625,81 @@ pub fn verify(contract: &Contract, program: &Lang, context: &Context) -> Vec<Typ
                     first,
                     promise.help_data.clone(),
                 )));
+            }
+        }
+    }
+    errors.extend(verify_modules(contract, program, context));
+    errors
+}
+
+/// Whether a definition has exactly the promised type. A signature (`@f: (int) -> int;`)
+/// names no parameter (they are numbered `a`, `b`, …), so parameter names are not compared;
+/// everything else is, exactly (decision 0033).
+fn same_signature(promised: &Type, found: &Type) -> bool {
+    match (promised, found) {
+        (Type::Function(p_args, p_ret, _), Type::Function(f_args, f_ret, _)) => {
+            p_args.len() == f_args.len()
+                && p_args
+                    .iter()
+                    .zip(f_args)
+                    .all(|(p, f)| same_signature(&p.get_type(), &f.get_type()))
+                && same_signature(p_ret, f_ret)
+        }
+        _ => promised == found,
+    }
+}
+
+/// The module blocks that promise members: module `m` exists at the top level of `TypR/`, and
+/// each promise is a public member of exactly the promised type, both reduced in the module's
+/// own context.
+fn verify_modules(contract: &Contract, program: &Lang, context: &Context) -> Vec<TypRError> {
+    let mut errors = Vec::new();
+    let modules: Vec<&str> = statements(program)
+        .into_iter()
+        .filter_map(|s| match s {
+            Lang::Module { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for block in &contract.modules {
+        // A block with types only promises nothing about `TypR/`: it describes `spec::m`.
+        if block.promises.is_empty() {
+            continue;
+        }
+        if !modules.contains(&block.name.as_str()) {
+            errors.push(TypRError::type_error(TypeError::ContractModuleMissing(
+                block.name.clone(),
+                block.help_data.clone(),
+            )));
+            continue;
+        }
+        let Ok(Type::Module(public, private, _)) = context.get_type_from_variable(&Var::from_name(&block.name)) else {
+            continue;
+        };
+        let inner = context.get_module_inner_context(&block.name).unwrap_or(context);
+        for promise in &block.promises {
+            let full = format!("{}::{}", block.name, promise.name);
+            match public.iter().find(|a| a.get_argument_str() == promise.name) {
+                Some(member) => {
+                    let promised = reduce_type(inner, &promise.signature);
+                    let found = member.get_type();
+                    if !same_signature(&promised, &found) && !same_signature(&promise.signature, &found) {
+                        errors.push(TypRError::type_error(TypeError::ContractMismatch(
+                            full,
+                            promise.signature.clone(),
+                            found,
+                            promise.help_data.clone(),
+                        )));
+                    }
+                }
+                None if private.contains(&promise.name) => errors.push(TypRError::type_error(
+                    TypeError::ContractPrivate(full, promise.help_data.clone()),
+                )),
+                None => errors.push(TypRError::type_error(TypeError::ContractMissing(
+                    full,
+                    promise.signature.clone(),
+                    promise.help_data.clone(),
+                ))),
             }
         }
     }
@@ -382,6 +754,12 @@ mod tests {
     fn a_different_signature_is_t066() {
         let program = "let distance <- fn(a: Meters): int { a };";
         assert_eq!(codes(CONTRACT, program), vec!["T066"]);
+    }
+
+    #[test]
+    fn parameter_names_are_not_part_of_the_promise() {
+        let program = "let distance <- fn(x: Meters, y: Meters): int { x + y };";
+        assert_eq!(codes(CONTRACT, program), Vec::<&str>::new());
     }
 
     #[test]
@@ -488,9 +866,89 @@ mod tests {
         assert!(!checked.has_errors(), "{:?}", checked.get_errors());
     }
 
+    const COORDS: &str = "module coords {\n  type Coords <- [2, int];\n  @origin: () -> Coords;\n  @shift: (Coords, Coords) -> Coords;\n};\n";
+
+    fn coords_module(body: &str) -> String {
+        format!("module coords {{\n  use spec::coords::Coords;\n{body}\n}};\n")
+    }
+
+    const CONFORMING_COORDS: &str = "  @pub let origin <- fn(): Coords { [0, 0] };\n  @pub let shift <- fn(p: Coords, q: Coords): Coords { p + q };";
+
+    #[test]
+    fn a_module_that_conforms_to_its_block_passes() {
+        assert_eq!(codes(COORDS, &coords_module(CONFORMING_COORDS)), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_missing_module_or_member_is_t065() {
+        assert_eq!(codes(COORDS, "let x <- 1;"), vec!["T065"]);
+        let only_origin = "  @pub let origin <- fn(): Coords { [0, 0] };";
+        assert_eq!(codes(COORDS, &coords_module(only_origin)), vec!["T065"]);
+    }
+
+    #[test]
+    fn a_block_with_types_only_needs_no_module() {
+        let contract = "module object {\n  type Object <- list { objectId: char };\n};\n";
+        let program = "use spec::object::Object;\nlet o <- Object:{ objectId: \"a\" };\n";
+        assert_eq!(codes(contract, program), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_module_member_of_another_type_is_t066() {
+        let body = "  @pub let origin <- fn(): Coords { [0, 0] };\n  @pub let shift <- fn(p: Coords): Coords { p };";
+        assert_eq!(codes(COORDS, &coords_module(body)), vec!["T066"]);
+    }
+
+    #[test]
+    fn a_private_promised_member_is_t068() {
+        let body = "  @pub let origin <- fn(): Coords { [0, 0] };\n  let shift <- fn(p: Coords, q: Coords): Coords { p + q };";
+        assert_eq!(codes(COORDS, &coords_module(body)), vec!["T068"]);
+    }
+
+    #[test]
+    fn redeclaring_a_block_type_in_the_module_is_t064() {
+        let program = "module coords {\n  type Coords <- [2, int];\n  @pub let origin <- fn(): Coords { [0, 0] };\n  @pub let shift <- fn(p: Coords, q: Coords): Coords { p + q };\n};\n";
+        assert!(codes(COORDS, program).contains(&"T064"), "{:?}", codes(COORDS, program));
+    }
+
+    #[test]
+    fn block_types_are_reached_through_spec_from_any_module() {
+        let contract = format!("{COORDS}use spec::coords::Coords;\nmodule circle {{\n  type Circle <- list {{ id: char, position: Coords }};\n  @make: (char) -> Circle;\n}};\n");
+        let program = format!(
+            "{}module circle {{\n  use spec::circle::Circle;\n  @pub let make <- fn(id: char): Circle {{ Circle:{{ id: id, position: [0, 0] }} }};\n}};\n",
+            coords_module(CONFORMING_COORDS)
+        );
+        assert_eq!(codes(&contract, &program), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_block_with_a_body_or_an_import_is_rejected() {
+        let contract = "module coords {\n  mod other;\n  let f <- fn(): int { 1 };\n};\n";
+        let (_, errors) = split(&parse_from_string(contract, "spec/a.spec.ty"));
+        let mut found: Vec<&str> = errors
+            .iter()
+            .map(|e| match e {
+                TypRError::Type(t) => t.code(),
+                _ => "other",
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, vec!["T063", "T067"]);
+    }
+
+    #[test]
+    fn a_module_block_checks_alone_through_its_stand_in() {
+        let file = parse_from_string(
+            &format!("{COORDS}Test {{\n  let p <- coords::shift(coords::origin(), [1, 1]);\n}}\n"),
+            "spec/coords.spec.ty",
+        );
+        let checked = typing_with_errors(&Context::default(), &standalone(&Contract::default(), file));
+        assert!(!checked.has_errors(), "{:?}", checked.get_errors());
+    }
+
     #[test]
     fn the_codes_are_in_the_registry() {
-        for code in ["T063", "T064", "T065", "T066", "T067"] {
+        for code in ["T063", "T064", "T065", "T066", "T067", "T068"] {
             assert!(crate::components::error_message::typr_error::is_known_code(code));
         }
     }

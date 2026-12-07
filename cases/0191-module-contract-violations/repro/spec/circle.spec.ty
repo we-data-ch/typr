@@ -1,0 +1,6 @@
+use spec::coords::Coords;
+
+module circle {
+  type Circle <- list { objectId: char, position: Coords };
+  @make: (char) -> Circle;
+};

@@ -1,0 +1,9 @@
+title = "a promise is met whatever the definition names its parameters"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-06"
+origin = "perso"
+checked = false
+test = false
+tags = ["conformance", "contract"]

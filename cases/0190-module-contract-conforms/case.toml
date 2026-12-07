@@ -1,0 +1,9 @@
+title = "a module contract: block types in spec::m, emitted in R/spec.R"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-06"
+origin = "perso"
+checked = false
+test = false
+tags = ["conformance", "contract", "modules"]
