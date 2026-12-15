@@ -1,0 +1,4 @@
+# Target of rfcs/0000-extend-changes-vector-length.md: annotated and unannotated appends type-check.
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"

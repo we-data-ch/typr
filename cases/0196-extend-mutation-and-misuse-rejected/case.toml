@@ -1,0 +1,9 @@
+title = "RFC-0000 extend-changes-vector-length: v |> extend(x)!, a wrong element and a stale annotation are rejected"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-15"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system", "rfc", "stdlib"]

@@ -16,6 +16,63 @@ use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
 use crate::utils::builder;
+use crate::processes::type_checking::flatten_operator_union;
+/// Whether `ty` contains at least one tag variant.
+pub fn contains_tag(context: &Context, ty: &Type) -> bool {
+    let reduced = ty.reduce(context);
+    flatten_operator_union(&reduced)
+        .iter()
+        .any(|member| matches!(member, Type::Tag(_, _, _)))
+}
+
+/// Shared typing of `$value` / `.value` on tag receivers.
+/// Returns `None` when the receiver is not tag-shaped, so ordinary record,
+/// module, dataframe, and scalar field handling remains unchanged.
+pub fn tag_value_type(
+    context: &Context,
+    receiver: &Type,
+    name_help: HelpData,
+    errors: &mut Vec<TypRError>,
+) -> Option<Type> {
+    let reduced = receiver.reduce(context);
+    let members = flatten_operator_union(&reduced);
+    let has_tag = members.iter().any(|member| matches!(member, Type::Tag(_, _, _)));
+    if !has_tag {
+        return None;
+    }
+
+    let mut bare_names = Vec::new();
+    let mut non_tag_names = Vec::new();
+    let mut payloads = Vec::new();
+
+    for member in &members {
+        match member {
+            Type::Tag(name, payload, _) if matches!(payload.as_ref(), Type::Empty(_)) => {
+                bare_names.push(name.clone());
+            }
+            Type::Tag(_, payload, _) => payloads.push((**payload).clone()),
+            other => non_tag_names.push(other.clone()),
+        }
+    }
+
+    if !bare_names.is_empty() || !non_tag_names.is_empty() {
+        errors.push(TypRError::Type(TypeError::TagWithoutValue {
+            bare_names,
+            non_tag_names,
+            union_type: reduced,
+            help_data: name_help,
+        }));
+        return None;
+    }
+
+    payloads.sort_by(|a, b| a.pretty().cmp(&b.pretty()));
+    payloads.dedup();
+    Some(if payloads.len() == 1 {
+        payloads.remove(0)
+    } else {
+        builder::union_type(&payloads)
+    })
+}
 
 /// Looks up `name` in a record/module field set, regardless of the
 /// underlying container (`HashSet<ArgumentType>`, `Vec<ArgumentType>`, ...).

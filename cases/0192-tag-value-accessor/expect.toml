@@ -1,0 +1,32 @@
+# Target of rfcs/0000-tag-value-accessor.md (draft, kept local). OPEN until the RFC is implemented.
+
+# --- Emitted R: the payload key is `value`, read with [[ ]] -----------------
+[[rule]]
+file = "R/main.R"
+must_contain = "list('Personne', value = "
+[[rule]]
+file = "R/main.R"
+must_not_contain = "body = "
+[[rule]]
+file = "R/main.R"
+must_contain = "[[\"value\"]]"
+[[rule]]
+file = "R/main.R"
+must_not_contain = "[[\"body\"]]"
+
+# --- Runtime: every access returns the payload -----------------------------
+[[rule]]
+file = "@run"
+must_contain = "Pierre"
+[[rule]]
+file = "@run"
+must_contain = "21.5"
+[[rule]]
+file = "@run"
+must_contain = "cle-7"
+[[rule]]
+file = "@run"
+must_contain = "reached end"
+[[rule]]
+file = "@run"
+must_not_contain = "Cannot access field 'value'"

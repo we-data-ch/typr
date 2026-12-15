@@ -1,0 +1,18 @@
+{
+  "cache_format": 1,
+  "typr_version": "0.7.1",
+  "test_mode": false,
+  "checked_mode": false,
+  "source_hashes": {
+    "TypR/main.ty": 297649986992004918
+  },
+  "output_hashes": {
+    "R/generic_functions.R": 4345804319600231924,
+    "R/main.R": 17897692640617859876,
+    "R/std.R": 12350397054537355347,
+    "R/types.R": 8279174691791573468,
+    "R/typr_registry.R": 16656095692200249735,
+    "load_module.R": 12764404020043362217
+  },
+  "devtools_input_hash": null
+}

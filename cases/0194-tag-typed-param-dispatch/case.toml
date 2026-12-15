@@ -1,0 +1,9 @@
+title = "A function whose first parameter has a tag type is emitted as S3 method `f.Tag0`, which no tag value matches: type-checks, then `no applicable method` at runtime"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-15"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system"]

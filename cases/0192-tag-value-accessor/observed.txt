@@ -1,0 +1,146 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (10 ms)
+  Type checking... failed
+  × Type error: Cannot access field 'value': type .Personne("Pierre") is not a
+  │ record
+   ╭─[TypR/main.ty:3:25]
+ 2 │ let pierre <- .Personne("Pierre");
+ 3 │ let nom: char <- pierre$value;
+   ·                         ──┬──
+   ·                           ╰── .Personne("Pierre") has no field 'value'
+ 4 │ print(nom);
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: type char doesn't match type any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ # RFC-0000 (rfcs/0000-tag-value-accessor.md): `$value` / `.value` reads a tag's payload.
+   · ▲
+   · ╰── Received any
+ 2 │ let pierre <- .Personne("Pierre");
+ 3 │ let nom: char <- pierre$value;
+   ·          ▲
+   ·          ╰── Expected char
+ 4 │ print(nom);
+   ╰────
+
+  × Type error: Undefined variable 'value'
+   ╭─[TypR/main.ty:5:14]
+ 4 │ print(nom);
+ 5 │ print(pierre.value);
+   ·              ▲
+   ·              ╰── Undefined variable 'value'
+ 6 │ 
+   ╰────
+  help: - Check the orthograph
+        - if it's a function check if it's defined for the given type Empty
+
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:5:7]
+ 4 │ print(nom);
+ 5 │ print(pierre.value);
+   ·       ──────┬─────
+   ·             ╰── Unexpected expression here
+ 6 │ 
+   ╰────
+
+  × Type error: Cannot access field 'value': type .Point(list{x: 1, y: 2}) is
+  │ not a record
+   ╭─[TypR/main.ty:8:17]
+ 7 │ let p <- .Point(:{x: 1, y: 2});
+ 8 │ let x: int <- p$value$x;
+   ·                 ──┬──
+   ·                   ╰── .Point(list{x: 1, y: 2}) has no field 'value'
+ 9 │ print(x);
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: Cannot access field 'x': type any is not a record
+   ╭─[TypR/main.ty:8:23]
+ 7 │ let p <- .Point(:{x: 1, y: 2});
+ 8 │ let x: int <- p$value$x;
+   ·                       ┬
+   ·                       ╰── any has no field 'x'
+ 9 │ print(x);
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: type int doesn't match type any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ # RFC-0000 (rfcs/0000-tag-value-accessor.md): `$value` / `.value` reads a tag's payload.
+   · ▲
+   · ╰── Received any
+ 2 │ let pierre <- .Personne("Pierre");
+   ╰────
+   ╭─[TypR/main.ty:8:8]
+ 7 │ let p <- .Point(:{x: 1, y: 2});
+ 8 │ let x: int <- p$value$x;
+   ·        ▲
+   ·        ╰── Expected int
+ 9 │ print(x);
+   ╰────
+
+  × Type error: Cannot access field 'value': type (.Celsius(num)
+  │ | .Fahrenheit(num)) is not a record
+    ╭─[TypR/main.ty:12:22]
+ 11 │ let t: .Celsius(num) | .Fahrenheit(num) <- .Celsius(21.5);
+ 12 │ let degres: num <- t$value;
+    ·                      ──┬──
+    ·                        ╰── (.Celsius(num) | .Fahrenheit(num)) has no field 'value'
+ 13 │ print(degres);
+    ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: type num doesn't match type any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ # RFC-0000 (rfcs/0000-tag-value-accessor.md): `$value` / `.value` reads a tag's payload.
+   · ▲
+   · ╰── Received any
+ 2 │ let pierre <- .Personne("Pierre");
+   ╰────
+    ╭─[TypR/main.ty:12:13]
+ 11 │ let t: .Celsius(num) | .Fahrenheit(num) <- .Celsius(21.5);
+ 12 │ let degres: num <- t$value;
+    ·             ▲
+    ·             ╰── Expected num
+ 13 │ print(degres);
+    ╰────
+
+  × Type error: Cannot access field 'value': type (.Id(int) | .Nom(char)) is
+  │ not a record
+    ╭─[TypR/main.ty:16:26]
+ 15 │ let u: .Id(int) | .Nom(char) <- .Nom("cle-7");
+ 16 │ let cle: int | char <- u$value;
+    ·                          ──┬──
+    ·                            ╰── (.Id(int) | .Nom(char)) has no field 'value'
+ 17 │ print(cle);
+    ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: type (int | char) doesn't match type any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ # RFC-0000 (rfcs/0000-tag-value-accessor.md): `$value` / `.value` reads a tag's payload.
+   · ▲
+   · ╰── Received any
+ 2 │ let pierre <- .Personne("Pierre");
+   ╰────
+    ╭─[TypR/main.ty:16:10]
+ 15 │ let u: .Id(int) | .Nom(char) <- .Nom("cle-7");
+ 16 │ let cle: int | char <- u$value;
+    ·          ▲
+    ·          ╰── Expected (int | char)
+ 17 │ print(cle);
+    ╰────
+
+
+
+## R généré
+

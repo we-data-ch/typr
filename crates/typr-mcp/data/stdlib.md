@@ -86,7 +86,7 @@
   ```
   fold(c(1,2,3), 0, add)   # -> 6
   ```
-- `T1` **`extend`** `(a: [#N, T], b: T) -> [#N, T]` — new vector with b appended
+- `T1` **`extend`** `(a: [#N, T], b: T) -> [#N + 1, T]` — new vector with b appended
   ```
   extend(c(1,2), 3)   # -> c(1,2,3)
   ```

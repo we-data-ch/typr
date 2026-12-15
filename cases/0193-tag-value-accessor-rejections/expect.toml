@@ -1,0 +1,24 @@
+# Target of rfcs/0000-tag-value-accessor.md (draft, kept local). OPEN until the RFC is implemented.
+# The human-readable output does not print error codes, so the oracle checks the messages
+# that T069/T070 must carry (wording from the RFC's "Error messages" section).
+
+# T069 — union containing a bare tag
+[[rule]]
+file = "@run"
+must_contain = "not every variant of (.Some(int) | .None) carries a value"
+# T069 — bare tag alone
+[[rule]]
+file = "@run"
+must_contain = "`.None` carries no value"
+# T069 — union mixing a tag with a non-tag
+[[rule]]
+file = "@run"
+must_contain = "`char` is not a tag"
+# T070 — assignment to the payload
+[[rule]]
+file = "@run"
+must_contain = "the value of a tag is read-only"
+# None of the four falls back to the generic record message any more
+[[rule]]
+file = "@run"
+must_not_contain = "Cannot access field 'value'"

@@ -1,0 +1,57 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (3 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: Cannot access field 'value': type (.Some(int) | .None) is not
+  │ a record
+   ╭─[TypR/main.ty:3:12]
+ 2 │ let o: .Some(int) | .None <- .Some(3);
+ 3 │ let a <- o$value;           # T069: `.None` carries no value
+   ·            ──┬──
+   ·              ╰── (.Some(int) | .None) has no field 'value'
+ 4 │ 
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: Cannot access field 'value': type .None is not a record
+   ╭─[TypR/main.ty:6:12]
+ 5 │ let n <- .None;
+ 6 │ let b <- n$value;           # T069: bare tag
+   ·            ──┬──
+   ·              ╰── .None has no field 'value'
+ 7 │ 
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: Cannot access field 'value': type (.Aa(int) | char) is not a
+  │ record
+    ╭─[TypR/main.ty:9:12]
+  8 │ let m: .Aa(int) | char <- .Aa(1);
+  9 │ let c <- m$value;           # T069: `char` is not a tag
+    ·            ──┬──
+    ·              ╰── (.Aa(int) | char) has no field 'value'
+ 10 │ 
+    ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: Cannot access field 'value': type .Personne("Pierre") is not a
+  │ record
+    ╭─[TypR/main.ty:12:8]
+ 11 │ let pierre <- .Personne("Pierre");
+ 12 │ pierre$value <- "Paul";     # T070: read-only
+    ·        ──┬──
+    ·          ╰── .Personne("Pierre") has no field 'value'
+    ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+
+
+## R généré
+

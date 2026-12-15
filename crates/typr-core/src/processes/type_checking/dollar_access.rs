@@ -51,6 +51,35 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
         other => other,
     };
     match (reduced1.clone(), e2.clone(), &op) {
+        (receiver_type, Lang::Variable { name, help_data: h, .. }, _)
+            if name == "value" =>
+        {
+            if let Some(ty) = field_access::tag_value_type(context, &receiver_type, h.clone(), &mut errors) {
+                TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors)
+            } else if field_access::contains_tag(context, &receiver_type) {
+                TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+            } else {
+                // The name `value` keeps ordinary field/module/dataframe
+                // behaviour when the receiver is not tag-shaped.
+                match receiver_type.clone() {
+                    Type::Record(fields, _) => field_access::find_field_or_push_error(&fields, &name, &ty1, h, &mut errors)
+                        .map(|ty| TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors.clone()))
+                        .unwrap_or_else(|| TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors.clone())),
+                    Type::Module(fields, _, _) => field_access::find_module_field_or_push_error(&fields, &name, h, &mut errors)
+                        .map(|ty| TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors.clone()))
+                        .unwrap_or_else(|| TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors.clone())),
+                    Type::Vec(VecType::DataFrame, _, _, _) => {
+                        field_access::dataframe_column_or_push_error(&receiver_type, &ty1, &name, h, expr.get_help_data(), &mut errors)
+                            .map(|ty| TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors.clone()))
+                            .unwrap_or_else(|| TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors.clone()))
+                    }
+                    _ => {
+                        errors.push(non_record_access_error(context, expr, e2, &ty1));
+                        TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+                    }
+                }
+            }
+        }
         (Type::Record(fields, _), Lang::Variable { name, help_data: h, .. }, _) => {
             field_access::find_field_or_push_error(&fields, &name, &ty1, h, &mut errors)
                 .map(|ty| TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors.clone()))

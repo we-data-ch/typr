@@ -1,0 +1,7 @@
+# The mutation sugar and the stale length annotation now fail; a non-element argument has no signature.
+[[rule]]
+file = "@run"
+must_contain = "type [3, int] doesn't match type [4, int]"
+[[rule]]
+file = "@run"
+must_contain = "No signature of function 'extend' matches this call"

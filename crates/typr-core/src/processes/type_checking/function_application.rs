@@ -1729,13 +1729,36 @@ pub fn function_application(context: &Context, fn_var_name: &Lang, values: &[Lan
             // validation has to run explicitly on this path too — see
             // `validate_forced_dispatch`.
             let forced_dispatch_error = crate::processes::type_checking::validate_forced_dispatch(context, &var);
-            let tc = apply_from_variable(var, context, values, h);
+            let is_extend = var.get_name() == "extend" && values.len() == 2;
+            let mut tc = apply_from_variable(var, context, values, h);
+            if is_extend && tc.errors.is_empty() {
+                if let Some(t) = extend_result_type(context, &values[0], h) {
+                    tc.value = t;
+                }
+            }
             match forced_dispatch_error {
                 Some(err) => tc.with_errors(vec![err]),
                 None => tc,
             }
         }
         _ => apply_from_expression(context, fn_var_name, values, h),
+    }
+}
+
+/// `extend(v, x)` appends one element: the result has the kind and element
+/// type of `v` (native `Vec` or TypR array) and a length one greater
+/// (rfcs/0000-extend-changes-vector-length.md). The call itself has already
+/// been matched against the stdlib signature, so only the result type is
+/// rewritten here; `None` leaves the signature's type untouched.
+fn extend_result_type(context: &Context, vector: &Lang, h: &HelpData) -> Option<Type> {
+    let t = typing(context, vector).value.reduce(context);
+    match &t {
+        Type::Vec(kind, _, elem, _) if kind.is_vector() || kind.is_array() => {
+            let one = Type::Integer(crate::components::r#type::tint::Tint::Val(1), h.clone());
+            let len = super::vec_index_sum(&[t.vec_length()?, one], h);
+            Some(Type::vec(kind.clone(), len, (**elem).clone(), h.clone()))
+        }
+        _ => None,
     }
 }
 

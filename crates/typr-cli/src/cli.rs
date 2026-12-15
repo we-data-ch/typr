@@ -684,56 +684,53 @@ enum StdCommands {
     },
 }
 
-/// Commands that must not run the R dependency check: `init` does its own
-/// (and is the fix being advertised), `lsp` and `mcp` speak a protocol over
-/// stdio and are driven by an editor/agent rather than a human, and `std`
-/// only touches TypR's own `.bin` files — no R involved.
-fn skips_r_deps_check(command: &Option<Commands>) -> bool {
-    // A contracts build (`--contracts`, or a project with no DESCRIPTION)
-    // writes one R file and runs no R package at all.
-    if let Some(Commands::Build {
-        file: None,
-        test: false,
-        contracts,
-        ..
-    }) = command
-    {
-        if *contracts || !std::path::Path::new("DESCRIPTION").is_file() {
-            return true;
+/// The R packages a command calls into, which `r_deps::warn_if_missing`
+/// checks at startup. Only commands that really run `devtools`, `roxygen2` or
+/// `testthat` are listed: checking, running or building a single file never
+/// does, so a standalone `.ty` file outside any R project gets no warning.
+fn required_r_packages(command: &Option<Commands>) -> &'static [&'static str] {
+    const PACKAGE_BUILD: &[&str] = &["devtools", "roxygen2"];
+    const ALL: &[&str] = &crate::r_deps::REQUIRED_PACKAGES;
+    match command {
+        // `typr build --test file.ty` writes a testthat file for that one file.
+        Some(Commands::Build {
+            file: Some(_),
+            test: true,
+            ..
+        }) => &["testthat"],
+        // A project build runs `devtools::document` for NAMESPACE/Collate, except
+        // `--check` (compares output, writes nothing) and a contracts build
+        // (`--contracts`, or a project with no DESCRIPTION), which runs no R package.
+        Some(Commands::Build {
+            file: None,
+            check: false,
+            test,
+            contracts,
+            ..
+        }) => {
+            if *test || (!*contracts && std::path::Path::new("DESCRIPTION").is_file()) {
+                PACKAGE_BUILD
+            } else {
+                &[]
+            }
         }
+        // `devtools::test()`, and `devtools::check()` which runs the tests too.
+        Some(Commands::Test { .. }) | Some(Commands::Cran) => ALL,
+        Some(Commands::Document) | Some(Commands::Pkgdown) => PACKAGE_BUILD,
+        // `devtools::load_all` / `devtools::install_local`.
+        Some(Commands::Load)
+        | Some(Commands::Pkg {
+            pkg_command: PkgCommands::Install { .. },
+        }) => &["devtools"],
+        _ => &[],
     }
-    matches!(
-        command,
-        // `cache` maintains typr's own R-name table; `refresh` needs Rscript
-        // and says so itself when it is missing, but none of these need the
-        // package set (devtools/roxygen2/testthat) `warn_if_missing` checks for.
-        // `syntax` renders grammars out of typr's own manifest — it never
-        // touches a project, let alone R.
-        // `decision` only reads and writes Markdown files.
-        Some(Commands::Init)
-            | Some(Commands::Decision { .. })
-            | Some(Commands::Ledger { .. })
-            | Some(Commands::SetupR { .. })
-            | Some(Commands::Upgrade { .. })
-            | Some(Commands::Lsp)
-            | Some(Commands::Mcp)
-            | Some(Commands::Tutor { .. })
-            | Some(Commands::Std { .. })
-            | Some(Commands::Cache { .. })
-            | Some(Commands::Syntax { .. })
-            | Some(Commands::GenTypes { .. })
-            | Some(Commands::Types { .. })
-            | Some(Commands::Search { .. })
-    )
 }
 
 /// Main entry point for the CLI
 pub fn start() {
     let cli = Cli::parse();
 
-    if !skips_r_deps_check(&cli.command) {
-        crate::r_deps::warn_if_missing();
-    }
+    crate::r_deps::warn_if_missing(required_r_packages(&cli.command));
 
     // $ typr [path].ty
     if let Some(path) = cli.file {
@@ -1346,5 +1343,37 @@ fn try_auto_resolve_type_definition(root: &std::path::Path, package: &str) {
             locked.package, locked.repository, locked.version, locked.tier
         ),
         Err(e) => eprintln!("warning: found a type definition for `{package}` but could not resolve it ({e})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packages(args: &[&str]) -> &'static [&'static str] {
+        let cli = Cli::try_parse_from(std::iter::once("typr").chain(args.iter().copied())).unwrap();
+        required_r_packages(&cli.command)
+    }
+
+    #[test]
+    fn standalone_file_commands_need_no_r_package() {
+        assert!(packages(&["check", "app.ty"]).is_empty());
+        assert!(packages(&["check"]).is_empty());
+        assert!(packages(&["run", "app.ty"]).is_empty());
+        assert!(packages(&["build", "app.ty"]).is_empty());
+        assert!(packages(&["app.ty"]).is_empty());
+    }
+
+    #[test]
+    fn a_single_file_test_build_needs_testthat_only() {
+        assert_eq!(packages(&["build", "--test", "app.ty"]), &["testthat"]);
+    }
+
+    #[test]
+    fn package_commands_need_their_packages() {
+        assert_eq!(packages(&["test"]), &crate::r_deps::REQUIRED_PACKAGES);
+        assert_eq!(packages(&["document"]), &["devtools", "roxygen2"]);
+        assert_eq!(packages(&["build", "--test"]), &["devtools", "roxygen2"]);
+        assert_eq!(packages(&["load"]), &["devtools"]);
     }
 }

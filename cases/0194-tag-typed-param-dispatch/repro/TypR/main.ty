@@ -1,0 +1,6 @@
+# A function whose parameter is annotated with a tag type type-checks,
+# but the generated S3 method is named after a synthetic class (`Tag0`)
+# that the tag value never carries, so the call fails at runtime.
+let nom_de <- fn(p: .Personne(char)): char { match p { .Personne(n) => n } };
+print(nom_de(.Personne("Pierre")));
+print("reached end");

@@ -53,6 +53,15 @@ pub fn dot_pipe_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang) -> 
     // fall through to the catch-all `WrongExpression` error below.
     if let Lang::Variable { name, .. } | Lang::Char { value: name, .. } = e2 {
         let ty1 = e1.typing(context).value.reduce(context);
+        if name == "value" {
+            let mut errors = Vec::new();
+            if let Some(ty) = field_access::tag_value_type(context, &ty1, e2.get_help_data(), &mut errors) {
+                return TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors);
+            }
+            if field_access::contains_tag(context, &ty1) {
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+            }
+        }
         // `df.col`: a typed dataframe's column, exactly like `df$col`.
         if let Type::Vec(VecType::DataFrame, _, _, _) = ty1 {
             let mut errors = Vec::new();

@@ -1,0 +1,5 @@
+let a <- [1, 2, 3];
+let b: [4, int] <- extend(a, 4);
+let d: [5, int] <- extend(b, 5);
+let v <- c(1, 2, 3);
+let w: Vec[4, int] <- extend(v, 4);

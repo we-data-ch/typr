@@ -1,0 +1,9 @@
+title = "RFC-0000 tag-value-accessor: `$value` refused with T069 (bare tag, union with a bare tag, mixed union) and T070 (assignment)"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-15"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system", "rfc"]

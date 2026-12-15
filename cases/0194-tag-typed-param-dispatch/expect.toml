@@ -1,0 +1,20 @@
+# The method must be registered under a class the tag value actually carries
+# (`Personne` or `Tag`), never under the synthetic structural alias `Tag0`.
+[[rule]]
+file = "R/main.R"
+must_not_contain = "nom_de.Tag0"
+[[rule]]
+file = "R/main.R"
+must_not_contain = "@method nom_de Tag0"
+
+# Runtime: the call dispatches and returns the payload. The R error text is
+# locale-dependent (French here), so the oracle checks the R call instead.
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"nom_de\""
+[[rule]]
+file = "@run"
+must_contain = "Pierre"
+[[rule]]
+file = "@run"
+must_contain = "reached end"

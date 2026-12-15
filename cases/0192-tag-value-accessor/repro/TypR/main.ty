@@ -1,0 +1,22 @@
+# RFC-0000 (rfcs/0000-tag-value-accessor.md): `$value` / `.value` reads a tag's payload.
+let pierre <- .Personne("Pierre");
+let nom: char <- pierre$value;
+print(nom);
+print(pierre.value);
+
+let p <- .Point(:{x: 1, y: 2});
+let x: int <- p$value$x;
+print(x);
+
+let t: .Celsius(num) | .Fahrenheit(num) <- .Celsius(21.5);
+let degres: num <- t$value;
+print(degres);
+
+let u: .Id(int) | .Nom(char) <- .Nom("cle-7");
+let cle: int | char <- u$value;
+print(cle);
+
+let o: .Some(int) | .None <- .Some(3);
+let via_match: int <- match o { .Some(n) => n, .None => 0 };
+print(via_match);
+print("reached end");

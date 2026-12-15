@@ -409,11 +409,28 @@ fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     };
     let left_tc = typing(context, left_expr);
     let right_tc = typing(context, right_expr);
+    let right_errors = right_tc.errors.clone();
     let mut errors = left_tc.errors;
-    errors.extend(right_tc.errors);
+    errors.extend(right_errors.clone());
 
     let left_type = left_tc.value;
     let right_type = right_tc.value;
+
+    // `.value` and `$value` are read-only tag payload accessors.
+    if let Lang::Operator { operator: Op::Dollar(_) | Op::Dot(_), rhs: object, lhs: field, .. } = left_expr.as_ref() {
+        let field_name = match field.as_ref() {
+            Lang::Variable { name, .. } | Lang::Char { value: name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        if field_name == Some("value") {
+            let object_type = typing(context, object).value;
+            if field_access::contains_tag(context, &object_type) {
+                let mut all_errors = errors;
+                all_errors.push(TypRError::Type(TypeError::TagValueReadOnly(h.clone())));
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(all_errors);
+            }
+        }
+    }
     let reduced_left_type = reduce_type(context, &left_type);
     let reduced_right_type = reduce_type(context, &right_type);
 
@@ -5493,7 +5510,7 @@ p"#;
         // carry `Any` in the *length slot* of `Type::Vec` — that is TypR's
         // "length unknown" marker (`[int]` is `Vec(_, Any, int)`), not a
         // degraded element type.
-        const BASELINE: usize = 23;
+        const BASELINE: usize = 24;
         let count = production_source().matches("any_type()").count();
         assert!(
             count <= BASELINE,

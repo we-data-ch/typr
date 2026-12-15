@@ -1,9 +1,11 @@
 //! Startup check for the R packages TypR needs (`devtools`, `roxygen2`, `testthat`).
 //!
-//! Every `typr` invocation (except `lsp`, `init` and `std`) runs
-//! [`warn_if_missing`], which prints a one-line hint pointing at `typr init`
-//! when a required package is absent. Since this sits on the hot path of
-//! *every* command, it must never cost an R subprocess in the common case:
+//! The `typr` commands that call into these packages (see
+//! `cli::required_r_packages`) run [`warn_if_missing`] with the packages they
+//! use, which prints a one-line hint pointing at `typr init` when one is
+//! absent. Commands that never call them (`check`, `run`, a single-file
+//! `build`…) skip it. Since it sits on the hot path of those commands, it must
+//! never cost an R subprocess in the common case:
 //!
 //! - the check is a pure `stat` of `<lib>/<pkg>/DESCRIPTION` over a list of
 //!   candidate library directories (project `.uvr/library`, `R_LIBS_USER`
@@ -174,8 +176,8 @@ pub fn is_installed_in(lib_dirs: &[PathBuf], package: &str) -> bool {
         .any(|dir| dir.join(package).join("DESCRIPTION").is_file())
 }
 
-fn scan(lib_dirs: &[PathBuf]) -> Vec<String> {
-    REQUIRED_PACKAGES
+fn scan(lib_dirs: &[PathBuf], packages: &[&str]) -> Vec<String> {
+    packages
         .iter()
         .filter(|pkg| !is_installed_in(lib_dirs, pkg))
         .map(|pkg| pkg.to_string())
@@ -202,11 +204,16 @@ fn probe_lib_paths() -> Option<Vec<String>> {
     )
 }
 
-/// Full check: stat-only when possible, one `Rscript` probe at most.
+/// Full check of every package in [`REQUIRED_PACKAGES`].
 pub fn check() -> DepsStatus {
+    check_packages(&REQUIRED_PACKAGES)
+}
+
+/// Check `packages` only: stat-only when possible, one `Rscript` probe at most.
+pub fn check_packages(packages: &[&str]) -> DepsStatus {
     let cached = read_cache();
     let dirs = candidate_lib_dirs(cached.as_ref());
-    let missing = scan(&dirs);
+    let missing = scan(&dirs, packages);
 
     // Fast path: everything found by `stat`, no subprocess, no cache write.
     if missing.is_empty() {
@@ -234,7 +241,7 @@ pub fn check() -> DepsStatus {
             dirs.extend(lib_paths.iter().map(PathBuf::from));
             dirs.sort();
             dirs.dedup();
-            let missing = scan(&dirs);
+            let missing = scan(&dirs, packages);
             write_cache(&DepsCache {
                 format: CACHE_FORMAT_VERSION,
                 typr_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -273,13 +280,14 @@ pub fn check_is_disabled() -> bool {
     matches!(std::env::var(SKIP_ENV_VAR), Ok(value) if !value.is_empty() && value != "0")
 }
 
-/// Startup hint. Prints to **stderr** so it never pollutes generated output,
-/// and stays silent when everything is in place.
-pub fn warn_if_missing() {
-    if check_is_disabled() {
+/// Startup hint about `packages`, the ones the running command calls into.
+/// Prints to **stderr** so it never pollutes generated output, and stays
+/// silent when everything is in place.
+pub fn warn_if_missing(packages: &[&str]) {
+    if packages.is_empty() || check_is_disabled() {
         return;
     }
-    let status = check();
+    let status = check_packages(packages);
     if !status.r_available {
         eprintln!(
             "{YELLOW}warning{RESET}: R was not found on this machine (`Rscript` is not on PATH).\n         \
@@ -415,15 +423,27 @@ mod tests {
         fake_package(&lib, "devtools");
 
         assert_eq!(
-            scan(std::slice::from_ref(&lib)),
+            scan(std::slice::from_ref(&lib), &REQUIRED_PACKAGES),
             vec!["roxygen2".to_string(), "testthat".to_string()]
         );
 
         fake_package(&lib, "roxygen2");
-        assert_eq!(scan(std::slice::from_ref(&lib)), vec!["testthat".to_string()]);
+        assert_eq!(scan(std::slice::from_ref(&lib), &REQUIRED_PACKAGES), vec!["testthat".to_string()]);
 
         fake_package(&lib, "testthat");
-        assert!(scan(std::slice::from_ref(&lib)).is_empty());
+        assert!(scan(std::slice::from_ref(&lib), &REQUIRED_PACKAGES).is_empty());
+
+        fs::remove_dir_all(&lib).unwrap();
+    }
+
+    #[test]
+    fn scan_checks_only_the_requested_packages() {
+        let lib = tmp_dir("scan-subset");
+        fake_package(&lib, "testthat");
+
+        assert!(scan(std::slice::from_ref(&lib), &["testthat"]).is_empty());
+        assert!(scan(std::slice::from_ref(&lib), &[]).is_empty());
+        assert_eq!(scan(std::slice::from_ref(&lib), &["devtools"]), vec!["devtools".to_string()]);
 
         fs::remove_dir_all(&lib).unwrap();
     }

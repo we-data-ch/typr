@@ -214,6 +214,16 @@ pub enum TypeError {
     /// `@name: T;` in a contract, defined in `TypR/` with another signature:
     /// `(name, promised, found)`.
     ContractMismatch(String, Type, Type, HelpData),
+    /// `$value` / `.value` is used on a tag union that has a bare variant or
+    /// mixes tags with non-tag members.
+    TagWithoutValue {
+        bare_names: Vec<String>,
+        non_tag_names: Vec<Type>,
+        union_type: Type,
+        help_data: HelpData,
+    },
+    /// `$value` / `.value` is used as an assignment target.
+    TagValueReadOnly(HelpData),
 }
 
 /// Payload of [`TypeError::NotExportable`].
@@ -297,6 +307,8 @@ impl TypeError {
             TypeError::ContractRedeclared(_, h) => Some(h.clone()),
             TypeError::ContractMissing(_, _, h) => Some(h.clone()),
             TypeError::ContractMismatch(_, _, _, h) => Some(h.clone()),
+            TypeError::TagWithoutValue { help_data: h, .. } => Some(h.clone()),
+            TypeError::TagValueReadOnly(h) => Some(h.clone()),
             TypeError::NonTrailingDefaultParam(_, h) => Some(h.clone()),
             TypeError::PrivateImport(_, _, h) => Some(h.clone()),
             TypeError::CircularModuleDependency { help_data: h, .. } => Some(h.clone()),
@@ -398,6 +410,8 @@ impl TypeError {
             TypeError::ContractRedeclared(..) => "T064",
             TypeError::ContractMissing(..) | TypeError::ContractModuleMissing(..) => "T065",
             TypeError::ContractMismatch(..) => "T066",
+            TypeError::TagWithoutValue { .. } => "T069",
+            TypeError::TagValueReadOnly(..) => "T070",
         }
     }
 
@@ -560,6 +574,24 @@ impl TypeError {
                     promised.pretty()
                 )
             }
+            TypeError::TagWithoutValue { bare_names, non_tag_names, union_type, .. } => {
+                if bare_names.len() == 1 && non_tag_names.is_empty()
+                    && union_type.pretty() == format!(".{}", bare_names[0].trim_start_matches('.'))
+                {
+                    format!("`.{}` carries no value", bare_names[0].trim_start_matches('.'))
+                } else if !bare_names.is_empty() {
+                    format!(
+                        "not every variant of {} carries a value",
+                        union_type.pretty()
+                    )
+                } else {
+                    format!(
+                        "`$value` reads a tag, and {} is not only tags",
+                        union_type.pretty()
+                    )
+                }
+            }
+            TypeError::TagValueReadOnly(_) => "the value of a tag is read-only".to_string(),
             TypeError::SelfOutsideContext(_) => {
                 "Self is not defined here: no enclosing function parameter to anchor it".to_string()
             }
@@ -1439,6 +1471,45 @@ impl ErrorMsg for TypeError {
                     .text(format!("Cannot access field '{}': type {} is not a record", field, typ))
                     .pos_text(format!("{} has no field '{}'", typ, field))
                     .help("`$` reads a field of a record (`list { ... }`), a module or a data frame.")
+                    .build()
+            }
+            TypeError::TagWithoutValue { bare_names, non_tag_names, union_type, help_data } => {
+                let ((file_name, text), pos) = safe_file_pos(&help_data, 5);
+                if bare_names.len() == 1 && non_tag_names.is_empty()
+                    && matches!(union_type, Type::Tag(_, _, _))
+                {
+                    let name = bare_names[0].trim_start_matches('.');
+                    SingleBuilder::new(file_name, text)
+                        .pos(pos)
+                        .text(format!("`.{}` carries no value", name))
+                        .pos_text(format!("`.{}` is a bare tag", name))
+                        .help("a bare tag has nothing to read; test it with `match` instead")
+                        .build()
+                } else if !bare_names.is_empty() {
+                    let shown = bare_names.iter().map(|n| format!("`.{}` carries no value", n.trim_start_matches('.'))).collect::<Vec<_>>().join("; ");
+                    SingleBuilder::new(file_name, text)
+                        .pos(pos)
+                        .text(format!("not every variant of {} carries a value", union_type.pretty()))
+                        .pos_text(shown)
+                        .help("match o { .Some(n) => n, .None => ... }")
+                        .build()
+                } else {
+                    let shown = non_tag_names.iter().map(|t| format!("`{}` is not a tag", t.pretty())).collect::<Vec<_>>().join("; ");
+                    SingleBuilder::new(file_name, text)
+                        .pos(pos)
+                        .text(format!("`$value` reads a tag, and {} is not only tags", union_type.pretty()))
+                        .pos_text(shown)
+                        .help("match m { .Aa(n) => ..., c as char => ... }")
+                        .build()
+                }
+            }
+            TypeError::TagValueReadOnly(help_data) => {
+                let ((file_name, text), pos) = safe_file_pos(&help_data, 5);
+                SingleBuilder::new(file_name, text)
+                    .pos(pos)
+                    .text("the value of a tag is read-only")
+                    .pos_text("build a new tag instead")
+                    .help("build a new tag instead: .Personne(\"Paul\")")
                     .build()
             }
             TypeError::NotAvailableOnTarget(e) => {

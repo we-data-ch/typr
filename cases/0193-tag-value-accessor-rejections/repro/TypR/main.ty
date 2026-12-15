@@ -1,0 +1,12 @@
+# RFC-0000 (rfcs/0000-tag-value-accessor.md): what `$value` must refuse, and with which code.
+let o: .Some(int) | .None <- .Some(3);
+let a <- o$value;           # T069: `.None` carries no value
+
+let n <- .None;
+let b <- n$value;           # T069: bare tag
+
+let m: .Aa(int) | char <- .Aa(1);
+let c <- m$value;           # T069: `char` is not a tag
+
+let pierre <- .Personne("Pierre");
+pierre$value <- "Paul";     # T070: read-only

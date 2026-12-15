@@ -117,7 +117,7 @@
 #! ret: new vector with b appended
 #! example: extend(c(1,2), 3)   # -> c(1,2,3)
 #! targets: r, rust
-@extend: ([#N, T], T) -> [#N, T];
+@extend: ([#N, T], T) -> [#N + 1, T];
 #! pkg: base
 #! tier: T3
 #! param desc: test description

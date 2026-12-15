@@ -593,51 +593,51 @@ fn tag_body_validation(name: &str, inner_type: &Type) -> String {
         Type::Empty(_) => String::new(),
         Type::Integer(tint, _) => {
             use crate::components::r#type::tint::Tint;
-            let null_check = format!("\n  if (is.null(x[[\"body\"]])) stop(\"Validation failed for type {name}: missing 'body' field\")\n  if (!is.integer(x[[\"body\"]])) stop(\"Validation failed for type {name}: body must be int\")");
+            let null_check = format!("\n  if (is.null(x[[\"value\"]])) stop(\"Validation failed for type {name}: missing 'value' field\")\n  if (!is.integer(x[[\"value\"]])) stop(\"Validation failed for type {name}: value must be int\")");
             match tint {
-                Tint::Val(i) => format!("{null_check}\n  if (x[[\"body\"]] != {i}L) stop(\"Validation failed for type {name}: body must be literal {i}\")"),
+                Tint::Val(i) => format!("{null_check}\n  if (x[[\"value\"]] != {i}L) stop(\"Validation failed for type {name}: value must be literal {i}\")"),
                 Tint::Unknown => null_check,
             }
         }
         Type::Char(tchar, _) => {
             use crate::components::r#type::tchar::Tchar;
-            let null_check = format!("\n  if (is.null(x[[\"body\"]])) stop(\"Validation failed for type {name}: missing 'body' field\")\n  if (!is.character(x[[\"body\"]])) stop(\"Validation failed for type {name}: body must be char\")");
+            let null_check = format!("\n  if (is.null(x[[\"value\"]])) stop(\"Validation failed for type {name}: missing 'value' field\")\n  if (!is.character(x[[\"value\"]])) stop(\"Validation failed for type {name}: value must be char\")");
             match tchar {
-                Tchar::Val(s) => format!("{null_check}\n  if (x[[\"body\"]] != '{s}') stop(\"Validation failed for type {name}: body must be literal '{s}'\")"),
+                Tchar::Val(s) => format!("{null_check}\n  if (x[[\"value\"]] != '{s}') stop(\"Validation failed for type {name}: value must be literal '{s}'\")"),
                 Tchar::Unknown => null_check,
             }
         }
         Type::Boolean(tbool, _) => {
             use crate::components::r#type::tbool::Tbool;
-            let null_check = format!("\n  if (is.null(x[[\"body\"]])) stop(\"Validation failed for type {name}: missing 'body' field\")\n  if (!is.logical(x[[\"body\"]])) stop(\"Validation failed for type {name}: body must be bool\")");
+            let null_check = format!("\n  if (is.null(x[[\"value\"]])) stop(\"Validation failed for type {name}: missing 'value' field\")\n  if (!is.logical(x[[\"value\"]])) stop(\"Validation failed for type {name}: value must be bool\")");
             match tbool {
                 Tbool::Val(b) => {
                     let r_val = if *b { "TRUE" } else { "FALSE" };
-                    format!("{null_check}\n  if (x[[\"body\"]] != {r_val}) stop(\"Validation failed for type {name}: body must be literal {r_val}\")")
+                    format!("{null_check}\n  if (x[[\"value\"]] != {r_val}) stop(\"Validation failed for type {name}: value must be literal {r_val}\")")
                 }
                 Tbool::Unknown => null_check,
             }
         }
         Type::Number(tnum, _) => {
             use crate::components::r#type::tnumber::Tnum;
-            let null_check = format!("\n  if (is.null(x[[\"body\"]])) stop(\"Validation failed for type {name}: missing 'body' field\")\n  if (!is.numeric(x[[\"body\"]])) stop(\"Validation failed for type {name}: body must be num\")");
+            let null_check = format!("\n  if (is.null(x[[\"value\"]])) stop(\"Validation failed for type {name}: missing 'value' field\")\n  if (!is.numeric(x[[\"value\"]])) stop(\"Validation failed for type {name}: value must be num\")");
             match tnum {
-                Tnum::Val(v) => format!("{null_check}\n  if (x[[\"body\"]] != {v}) stop(\"Validation failed for type {name}: body must be literal {v}\")"),
+                Tnum::Val(v) => format!("{null_check}\n  if (x[[\"value\"]] != {v}) stop(\"Validation failed for type {name}: value must be literal {v}\")"),
                 Tnum::Unknown => null_check,
             }
         }
         Type::Alias(alias_name, _, _, _) => format!(
-            "\n  if (is.null(x[[\"body\"]])) stop(\"Validation failed for type {name}: missing 'body' field\")\n  validate_{alias_name}(x[[\"body\"]])"
+            "\n  if (is.null(x[[\"value\"]])) stop(\"Validation failed for type {name}: missing 'value' field\")\n  validate_{alias_name}(x[[\"value\"]])"
         ),
         _ => format!(
-            "\n  if (is.null(x[[\"body\"]])) stop(\"Validation failed for type {name}: missing 'body' field\")"
+            "\n  if (is.null(x[[\"value\"]])) stop(\"Validation failed for type {name}: missing 'value' field\")"
         ),
     }
 }
 
 /// Emit the full constructor/annotator/validator pipeline for a single tag
 /// variant `V` of union `U`, in the canonical representation
-/// (`structure(list("V", body = p), class = c("V", "U", "Tag", "list"))`).
+/// (`structure(list("V", value = p), class = c("V", "U", "Tag", "list"))`).
 /// Mirrors the record pipeline (see `Lang::Alias` / `Type::Record`).
 fn tag_variant_pipeline(variant_name: &str, union_name: &str, inner_type: &Type) -> String {
     let is_empty = matches!(inner_type, Type::Empty(_));
@@ -647,7 +647,7 @@ fn tag_variant_pipeline(variant_name: &str, union_name: &str, inner_type: &Type)
         format!("{variant_name} <- function() {{\n  x <- list(\"{variant_name}\")\n  as.{variant_name}(x)\n}}")
     } else {
         format!(
-            "{variant_name} <- function(x) {{\n  v <- list(\"{variant_name}\", body = x)\n  as.{variant_name}(v)\n}}"
+            "{variant_name} <- function(x) {{\n  v <- list(\"{variant_name}\", value = x)\n  as.{variant_name}(v)\n}}"
         )
     };
     // Annotator: single entry point. Sets the class idempotently, then runs
@@ -671,7 +671,7 @@ fn pattern_to_condition(pattern: &Lang, match_var: &str, _context: &Context) -> 
             let cond = format!("{}[[1]] == '{}'", match_var, name);
             match inner.as_ref() {
                 Lang::Variable { name: var_name, .. } => {
-                    let binding = format!("{} <- {}[[\"body\"]]", var_name, match_var);
+                    let binding = format!("{} <- {}[[\"value\"]]", var_name, match_var);
                     (cond, binding)
                 }
                 Lang::Empty(_) => (cond, String::new()),
@@ -1115,6 +1115,13 @@ impl Lang {
         let e2 = (**e2).clone();
         let t1 = typing(cont, &e1).value;
         let val = match (t1.clone(), e2.clone()) {
+            (_, Lang::Variable { name, .. }) if name == "value"
+                && flatten_operator_union(&t1.clone().reduce(cont))
+                    .iter()
+                    .any(|member| matches!(member, Type::Tag(_, _, _))) =>
+            {
+                format!("{}[[\"value\"]]", e1.to_r(cont).0)
+            }
             (Type::Vec(vtype, _, _, _), Lang::Variable { name, .. }) if vtype.is_array() => {
                 format!("vec_apply(get, {}, typed_vec('{}'))", e1.to_r(cont).0, name)
             }
@@ -2039,7 +2046,7 @@ impl Lang {
         let value = if is_empty {
             format!("structure(list('{}'), class = {})", s, class)
         } else {
-            format!("structure(list('{}', body = {}), class = {})", s, t_str, class)
+            format!("structure(list('{}', value = {}), class = {})", s, t_str, class)
         };
         (value, new_cont)
     }
@@ -4447,13 +4454,13 @@ mod tests {
             r_str
         );
         assert!(
-            r_str.contains("x[[\"body\"]]"),
-            "expected body field check, got: {}",
+            r_str.contains("x[[\"value\"]]"),
+            "expected value field check, got: {}",
             r_str
         );
         assert!(
             r_str.contains("is.character"),
-            "expected is.character check on body, got: {}",
+            "expected is.character check on value, got: {}",
             r_str
         );
     }
@@ -4474,7 +4481,7 @@ mod tests {
         );
         assert!(
             r_str.contains("is.integer"),
-            "expected is.integer check on body, got: {}",
+            "expected is.integer check on value, got: {}",
             r_str
         );
     }
@@ -4492,7 +4499,7 @@ mod tests {
             r_str
         );
         assert!(
-            r_str.contains("validate_Name(x[[\"body\"]])"),
+            r_str.contains("validate_Name(x[[\"value\"]])"),
             "expected nested validator call, got: {}",
             r_str
         );
@@ -4511,7 +4518,7 @@ mod tests {
         // Constructor (payload variant) builds the canonical value then delegates.
         assert!(
             r_str.contains("Circle <- function(x) {")
-                && r_str.contains("v <- list(\"Circle\", body = x)")
+                && r_str.contains("v <- list(\"Circle\", value = x)")
                 && r_str.contains("as.Circle(v)"),
             "expected Circle constructor, got: {r_str}"
         );
@@ -4527,7 +4534,7 @@ mod tests {
         assert!(
             r_str.contains("validate_Circle <- function(x) {")
                 && r_str.contains("x[[1]] != 'Circle'")
-                && r_str.contains("is.numeric(x[[\"body\"]])"),
+                && r_str.contains("is.numeric(x[[\"value\"]])"),
             "expected Circle validator, got: {r_str}"
         );
         // Empty variant has a zero-arg constructor and no body.
@@ -4540,7 +4547,7 @@ mod tests {
     #[test]
     fn test_tag_literal_canonical_representation() {
         // A `.Circle(..)` literal must produce the same runtime shape as the
-        // variant constructor: tag in position 1, payload under `body`, class
+        // variant constructor: tag in position 1, payload under `value`, class
         // enriched with the union name (validation_variant_d_union.md §2).
         let r_str = FluentParser::new()
             .push("type Shape <- .Circle(num) | .Square(num);")
@@ -4551,7 +4558,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            r_str.contains("structure(list('Circle', body =")
+            r_str.contains("structure(list('Circle', value =")
                 && r_str.contains("class = c('Circle', 'Shape', 'Tag', 'list')"),
             "expected canonical tag literal with union class, got: {r_str}"
         );
@@ -4568,7 +4575,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            r_str.contains("structure(list('Loose', body =") && r_str.contains("class = c('Loose', 'Tag', 'list')"),
+            r_str.contains("structure(list('Loose', value =") && r_str.contains("class = c('Loose', 'Tag', 'list')"),
             "expected canonical tag literal without union class, got: {r_str}"
         );
     }
