@@ -5,6 +5,7 @@ use crate::components::language::Lang;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::processes::parsing::parse2;
+use crate::processes::parsing::{base_parse, take_parse_errors};
 use crate::processes::transpiling::translatable::RTranslatable;
 use crate::processes::type_checking::typing;
 use crate::utils::builder;
@@ -273,6 +274,34 @@ impl FluentParser {
         self.parse_type_transpile_next()
     }
 
+    /// Parses, types and transpiles every statement of one REPL input.
+    ///
+    /// Returns the R program to execute (the statements remembered from earlier
+    /// inputs, then all of this input's) and the parser to use for the next one.
+    /// Each statement of this input appears exactly once in that program.
+    pub fn run_input(self, input: &str) -> Result<(String, Self), String> {
+        let parsed = base_parse(input.into());
+        // Drain the parser's collected errors so they do not leak into the next input.
+        let _ = take_parse_errors();
+        let (rest, statements) = parsed.map_err(|_| format!("Can't parse `{}`", input))?;
+        if !rest.fragment().trim().is_empty() {
+            return Err(format!("Can't parse `{}`", rest.fragment().trim()));
+        }
+
+        let mut program: Vec<String> = self.saved_r.iter().cloned().collect();
+        let mut next = self;
+        for statement in statements {
+            let (typ, lang, context) = typing(&next.context, &statement).to_tuple();
+            let (r_code, context) = lang.to_r(&context);
+            if lang.save_in_memory() {
+                next = next.save_r_code(&r_code);
+            }
+            program.push(r_code);
+            next = next.set_context(context).set_last_type(typ);
+        }
+        Ok((program.join("\n"), next))
+    }
+
     fn drop_first_r_code(self) -> Self {
         Self {
             r_code: self.r_code.iter().skip(1).cloned().collect(),
@@ -348,6 +377,47 @@ mod tests {
             .parse_type_next()
             .get_last_type();
         assert_eq!(typ, builder::integer_type(9))
+    }
+
+    fn repl() -> FluentParser {
+        FluentParser::new().set_context(Context::default())
+    }
+
+    #[test]
+    fn run_input_runs_every_statement() {
+        let (r_code, _) = repl().run_input("let x <- 1; x + 41").unwrap();
+        assert!(r_code.contains("41L"), "{r_code}");
+    }
+
+    #[test]
+    fn run_input_emits_each_statement_once() {
+        let (first, api) = repl().run_input("let a <- 7;").unwrap();
+        assert_eq!(first.matches("7L").count(), 1, "{first}");
+        let (second, _) = api.run_input("let b <- 8;").unwrap();
+        assert_eq!(second.matches("7L").count(), 1, "{second}");
+        assert_eq!(second.matches("8L").count(), 1, "{second}");
+    }
+
+    #[test]
+    fn run_input_remembers_type_constructors() {
+        let (_, api) = repl().run_input("type Personne <- list { nom: char };").unwrap();
+        let (r_code, _) = api.run_input("let p <- Personne:{nom: \"P\"};").unwrap();
+        assert!(r_code.contains("Personne <- function"), "{r_code}");
+    }
+
+    #[test]
+    fn run_input_remembers_modules_and_libraries() {
+        let (_, api) = repl()
+            .run_input("library(tools); module M { @pub let k <- 5; };")
+            .unwrap();
+        let (r_code, _) = api.run_input("1").unwrap();
+        assert!(r_code.contains("library(tools)"), "{r_code}");
+        assert!(r_code.contains("M <- new.env"), "{r_code}");
+    }
+
+    #[test]
+    fn run_input_reports_what_it_cannot_parse() {
+        assert!(repl().run_input("let x <- 1; )").is_err());
     }
 
     #[test]

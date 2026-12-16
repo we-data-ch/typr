@@ -116,6 +116,29 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
             (Type::Vec(VecType::DataFrame, _, _, _), Op::RecordUpdate(_) | Op::RecordExtend(_)) => {
                 // handled below by the dataframe-specific arm
             }
+            (Type::Generic(rigid, _), Op::RecordUpdate(_)) => {
+                if let Some(fields) = facets::record_facet(context, &Type::Generic(rigid.clone(), hd.clone())) {
+                    for at in &fields2 {
+                        let name = at.get_argument();
+                        let Some(existing) = fields.iter().find(|f| f.get_argument_str() == name) else {
+                            errors.push(TypRError::Type(TypeError::WrongExpression(at.1.get_help_data())));
+                            continue;
+                        };
+                        let value_type = typing(context, &at.get_value()).value;
+                        let expected_type = existing.get_type().clone();
+                        if !value_type.is_subtype(&expected_type, context).0 {
+                            errors.push(TypRError::Type(TypeError::Let(expected_type, value_type)));
+                        }
+                    }
+                    return TypeContext::new(ty1.clone(), expr.clone(), context.clone()).with_errors(errors);
+                }
+                errors.push(TypRError::Type(TypeError::FieldAccessOnNonRecord(
+                    fields2.first().map(|at| at.get_argument()).unwrap_or_default(),
+                    ty1.pretty(),
+                    hd.clone(),
+                )));
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+            }
             _ => {
                 errors.push(TypRError::Type(TypeError::FieldAccessOnNonRecord(
                     fields2.first().map(|at| at.get_argument()).unwrap_or_default(),
@@ -136,6 +159,11 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
                             let vec_type = Type::vec(VecType::Vector, length.to_type(h.clone()), field.get_type().clone(), vh);
                             return TypeContext::new(vec_type, expr.clone(), context.clone()).with_errors(errors);
                         }
+                    }
+                }
+                if let Some(fields) = facets::record_facet(context, &Type::Generic(rigid.clone(), hd.clone())) {
+                    if let Some(field) = fields.iter().find(|f| f.get_argument_str() == name) {
+                        return TypeContext::new(field.get_type().clone(), expr.clone(), context.clone()).with_errors(errors);
                     }
                 }
             }
@@ -184,9 +212,11 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
         // `function.rs`'s interface-parameter handling) — either way
         // `record_facet` recovers the field set so `$` still works.
         (reduced_ty, Lang::Variable { name, help_data: h, .. }, _)
-            if facets::record_facet(context, &reduced_ty).is_some() =>
+            if facets::record_facet(context, &ty1).is_some() || facets::record_facet(context, &reduced_ty).is_some() =>
         {
-            let fields = facets::record_facet(context, &reduced_ty).unwrap();
+            let fields = facets::record_facet(context, &ty1)
+                .or_else(|| facets::record_facet(context, &reduced_ty))
+                .unwrap();
             // A rigid is shown as the record it is bound to, never as `__RIGID_0`.
             let shown = match &ty1 {
                 Type::Generic(rigid, _) => context.get_interface_constraint(rigid).cloned().unwrap_or(ty1.clone()),

@@ -1816,9 +1816,6 @@ impl Lang {
                     // overload of this name gets a stub, `ff.default` would be
                     // unreachable (`ff` not found at run time, case 0157), so
                     // the function is defined under its plain name instead.
-                    Type::Any(_) if !cont.has_dispatch_stub(new_name.trim_matches('`')) => {
-                        (format!("{} <- {}", new_name, body_str), new_name.clone())
-                    }
                     Type::Any(_) => (
                         format!(
                             "{} <- {}",

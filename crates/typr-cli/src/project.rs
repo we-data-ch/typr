@@ -576,14 +576,7 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
     };
     let types_content = format!("{}{}", c_types_include, type_anotations);
     match environment {
-        Environment::Repl => {
-            let mut app = OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(output_dir.join(".repl.R"))
-                .unwrap();
-            app.write_all(types_content.as_bytes()).unwrap();
-        }
+        Environment::Repl => append_repl_chunk(&output_dir.join(".repl.R"), &types_content),
         _ => {
             let path = output_dir
                 .join(context.get_environment().to_base_path())
@@ -623,20 +616,26 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
 
     let generic_content = format!("{}{}\n{}", include_tag, generic_functions, auto_defaults);
     match environment {
-        Environment::Repl => {
-            let mut app = OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(output_dir.join(".repl.R"))
-                .unwrap();
-            app.write_all(generic_content.as_bytes()).unwrap();
-        }
+        Environment::Repl => append_repl_chunk(&output_dir.join(".repl.R"), &generic_content),
         _ => {
             let path = output_dir
                 .join(context.get_environment().to_string())
                 .join("generic_functions.R");
             cache::write_if_changed(&path, &generic_content).unwrap();
         }
+    }
+}
+
+/// Append one generated chunk to the REPL's single `.repl.R` file. The REPL
+/// writes the types, the generic stubs and the user's code one after the other
+/// into that file, so a chunk that does not end with a newline would run into
+/// the next one: `.typr_register_tags(c(...))add <- function(x, ...)` is not
+/// valid R, and every REPL input then failed.
+fn append_repl_chunk(path: &Path, chunk: &str) {
+    let mut app = OpenOptions::new().append(true).create(true).open(path).unwrap();
+    app.write_all(chunk.as_bytes()).unwrap();
+    if !chunk.is_empty() && !chunk.ends_with('\n') {
+        app.write_all(b"\n").unwrap();
     }
 }
 
@@ -678,10 +677,7 @@ pub fn write_to_r_lang(content: String, output_dir: &Path, file_name: &str, envi
     };
     let full_content = format!("{}{}", preamble, content);
     match environment {
-        Environment::Repl => {
-            let mut app = OpenOptions::new().append(true).create(true).open(app_path).unwrap();
-            app.write_all(full_content.as_bytes()).unwrap();
-        }
+        Environment::Repl => append_repl_chunk(&app_path, &full_content),
         _ => {
             // Project builds are a repeated dev-loop command (`typr build`),
             // so cache the formatted output by content hash — most files are
@@ -1641,22 +1637,46 @@ fn single_file_source_hash(project_root: &Path, path: &Path) -> Result<String, S
     Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
 }
 
-fn source_hash(project_root: &Path, files: &BTreeMap<String, u64>) -> Result<String, String> {
-    let mut paths: Vec<PathBuf> = files.keys().map(PathBuf::from).collect();
+fn source_hash(project_root: &Path, _files: &BTreeMap<String, u64>) -> Result<String, String> {
+    let project_root = if project_root == Path::new(".") {
+        std::env::current_dir().unwrap_or_else(|_| project_root.to_path_buf())
+    } else {
+        std::fs::canonicalize(project_root)
+            .unwrap_or_else(|_| std::path::absolute(project_root).unwrap_or_else(|_| project_root.to_path_buf()))
+    };
+    fn collect_ty(dir: &Path, root: &Path, paths: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_ty(&path, root, paths);
+            } else if path.extension().is_some_and(|ext| ext == "ty") {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    paths.push(relative.to_path_buf());
+                }
+            }
+        }
+    }
+
+    let typ_r = project_root.join("TypR");
+    let mut paths = Vec::new();
+    collect_ty(&typ_r, &project_root, &mut paths);
     paths.sort_by(|a, b| {
         let a_text = a.to_string_lossy().replace('\\', "/");
         let b_text = b.to_string_lossy().replace('\\', "/");
-        let a_main = a_text.ends_with("/TypR/main.ty") || a_text == "TypR/main.ty";
-        let b_main = b_text.ends_with("/TypR/main.ty") || b_text == "TypR/main.ty";
+        let a_main = a_text == "TypR/main.ty";
+        let b_main = b_text == "TypR/main.ty";
         b_main.cmp(&a_main).then_with(|| a_text.cmp(&b_text))
     });
 
     let mut byte_stream = Vec::new();
     for path in paths {
-        let bytes = fs::read(&path)
+        let absolute = project_root.join(&path);
+        let bytes = fs::read(&absolute)
             .map_err(|error| format!("cannot read source file {}: {error}", path.display()))?;
-        let relative = path.strip_prefix(project_root).unwrap_or(&path);
-        let relative = relative.to_string_lossy().replace('\\', "/");
+        let relative = path.to_string_lossy().replace('\\', "/");
         let normalized = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").as_bytes().to_vec();
         byte_stream.extend_from_slice(relative.as_bytes());
         byte_stream.push(b'\n');
@@ -3288,5 +3308,47 @@ mod run_script_error_tests {
         let error = Error::new(ErrorKind::PermissionDenied, "permission denied");
 
         assert_eq!(run_script_error(&error), "Failed to execute Rscript: permission denied");
+    }
+}
+
+#[cfg(test)]
+mod repl_file_tests {
+    use super::{append_repl_chunk, write_header};
+    use std::fs;
+    use typr_core::components::context::config::Environment;
+    use typr_core::components::context::Context;
+
+    fn fresh_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("typr-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Two chunks appended back to back stay on separate lines.
+    #[test]
+    fn chunks_are_separated_by_a_newline() {
+        let dir = fresh_dir("repl-chunks");
+        let path = dir.join(".repl.R");
+        append_repl_chunk(&path, "f(c(\"A\"))");
+        append_repl_chunk(&path, "g <- function(x, ...) UseMethod('g', x)\n");
+        append_repl_chunk(&path, "");
+        let content = fs::read_to_string(&path).unwrap();
+        assert_eq!(content, "f(c(\"A\"))\ng <- function(x, ...) UseMethod('g', x)\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The bug: `types.R`'s content ends with `.typr_register_tags(c(...))`
+    /// and no newline, so the generic stubs written next were glued to it.
+    #[test]
+    fn repl_header_ends_every_chunk_with_a_newline() {
+        let dir = fresh_dir("repl-header");
+        write_header(Context::default(), &dir, Environment::Repl, "");
+        let content = fs::read_to_string(dir.join(".repl.R")).unwrap();
+        assert!(content.ends_with('\n'), "{content}");
+        for line in content.lines().filter(|l| l.contains(".typr_register_tags(")) {
+            assert!(line.trim_end().ends_with("))"), "tag registration runs into the next chunk: {line}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

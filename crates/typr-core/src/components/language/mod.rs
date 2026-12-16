@@ -848,8 +848,14 @@ pub fn set_related_type_if_variable((val, arg): (&Lang, &Type)) -> Lang {
 
 //main
 impl Lang {
+    /// Whether the REPL replays this statement's R code with later inputs.
+    /// Declarations (`type`, `module`, `library`) are replayed like bindings:
+    /// later inputs need what their R code defines.
     pub fn save_in_memory(&self) -> bool {
-        matches!(self, Lang::Let { .. } | Lang::Assign { .. })
+        matches!(
+            self,
+            Lang::Let { .. } | Lang::Assign { .. } | Lang::Alias { .. } | Lang::Module { .. } | Lang::Library { .. }
+        )
     }
 
     pub fn to_module(self, name: &str, environment: Environment) -> Self {

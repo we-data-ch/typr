@@ -86,7 +86,7 @@ pub fn push_parse_error_once(err: SyntaxError) {
     });
 }
 
-fn take_parse_errors() -> Vec<SyntaxError> {
+pub(crate) fn take_parse_errors() -> Vec<SyntaxError> {
     PARSE_ERRORS.with(|e| e.borrow_mut().drain(..).collect())
 }
 

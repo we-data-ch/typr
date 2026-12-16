@@ -455,12 +455,10 @@ impl TypRExecutor {
         }
     }
 
-    fn get_r_code(self, cmd: &str) -> (Self, String, String) {
-        let (r_code, api) = self.api.push(cmd).run().next_r_code().unwrap();
+    fn get_r_code(self, cmd: &str) -> Result<(Self, String, String), String> {
+        let (r_code, api) = self.api.run_input(cmd)?;
         let r_type = api.get_last_type().pretty2();
-        let res = Self { api: api.clone() };
-        let saved_code = format!("{}\n{}", api.get_saved_r_code(), r_code);
-        (res, saved_code, r_type)
+        Ok((Self { api }, r_code, r_type))
     }
 
     fn run_r_code(context: Context, r_code: &str, r_type: &str) -> String {
@@ -483,7 +481,7 @@ impl TypRExecutor {
     }
 
     fn execute(self, cmd: &str) -> Result<(Self, ExecutionResult), String> {
-        let (new, r_code, r_type) = Self::get_r_code(self, cmd);
+        let (new, r_code, r_type) = Self::get_r_code(self, cmd)?;
         let res = Self::run_r_code(new.api.context.clone(), &r_code, &r_type);
         Ok((new, ExecutionResult { output: vec![res] }))
     }
