@@ -1,0 +1,19 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (4 ms)
+  Type checking... failed
+  × Type error: Cannot access field 'a': type __RIGID_0 is not a record
+   ╭─[TypR/main.ty:1:69]
+ 1 │ let positives <- fn(d: df[#N]{a: int}): df[#M]{a: int} { let x <- d$a; d };
+   ·                                                                     ┬
+   ·                                                                     ╰── __RIGID_0 has no field 'a'
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+
+
+## R généré
+

@@ -1,0 +1,8 @@
+title = "`r$:{ f = v }` type-checks but emits `r$list(...)`, which is not valid R"
+cmd = "build"
+layer = "transpile"
+status = "open"
+created = "2026-12-16"
+origin = "perso"
+checked = false
+test = false

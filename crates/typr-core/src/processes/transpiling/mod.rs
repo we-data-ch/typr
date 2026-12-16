@@ -3368,10 +3368,23 @@ impl Lang {
             _ => false,
         };
         if is_atomic_repr {
-            // Plain vector alias (`type V <- Vec[#N, T]`): the runtime
-            // value is a bare R vector (no `dim`/`typed_vec` wrapper, see
-            // the Vec constructor pipeline in `Lang::Alias`), so the
-            // elements are simply collected with `c(...)`.
+            if elements.is_empty() {
+                // An empty literal must not transpile to `c()`, which is NULL
+                // in R and breaks `class(x) <- ...` in the validating
+                // constructor. Emit a typed empty atomic vector instead
+                // (character(0), integer(0), logical(0), numeric(0)).
+                let empty = match &resolved_alias {
+                    Some(Type::Vec(_, _, elem, _)) => match elem.as_ref() {
+                        Type::Integer(_, _) => "integer(0)",
+                        Type::Char(_, _) => "character(0)",
+                        Type::Boolean(_, _) => "logical(0)",
+                        _ => "numeric(0)",
+                    },
+                    _ => "numeric(0)",
+                };
+                return (format!("{}({})", type_name, empty), cont.clone());
+            }
+            // Plain vector alias: elements collected with `c(...)`.
             let inner = elements.iter().map(|el| el.to_r(cont).0).collect::<Vec<_>>().join(", ");
             (format!("{}(c({}))", type_name, inner), cont.clone())
         } else {

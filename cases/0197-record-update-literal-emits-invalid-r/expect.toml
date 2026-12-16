@@ -1,0 +1,10 @@
+# `s$:{ verbose = false }` must become a checked update emitted as a shallow merge
+# (rfcs/0000-record-field-update.md, Q4), not `$` applied to a `list(...)` call.
+
+[[rule]]
+file = "R/main.R"
+must_not_contain = "s$list("
+
+[[rule]]
+file = "R/main.R"
+must_contain = "spread(s, list(verbose = FALSE"

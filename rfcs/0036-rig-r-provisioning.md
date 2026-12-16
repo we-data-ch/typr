@@ -1,4 +1,4 @@
-- **Status:** draft
+- **Status:** accepted
 - **RFC PR:** we-data-ch/typr#0036
 - **Tracking issue:** —
 - **Implemented in:** not yet

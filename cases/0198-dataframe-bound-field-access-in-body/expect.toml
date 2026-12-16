@@ -1,0 +1,7 @@
+[[rule]]
+file = "@run"
+must_not_contain = "is not a record"
+
+[[rule]]
+file = "@run"
+must_not_contain = "Type errors found"
