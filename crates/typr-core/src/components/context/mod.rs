@@ -47,6 +47,11 @@ fn is_anonymous_record_name(name: &str) -> bool {
 pub struct Context {
     pub typing_context: VarType,
     pub subtypes: Graph<Type>,
+    /// Bindings introduced with an explicit `let name: Type <- value`.
+    /// Reassignment keeps this declared type while an unannotated binding
+    /// continues to follow flow typing.
+    #[serde(default)]
+    pub declared_bindings: HashMap<String, Type>,
     /// Registry of user-declared `typeconstructor`s: (name, parameter signature, category).
     #[serde(default)]
     pub type_constructors: Vec<(String, Vec<Type>, ConstructorCategory)>,
@@ -204,6 +209,7 @@ impl Default for Context {
             config: config.clone(),
             typing_context: VarType::from_config(config),
             subtypes: seeded_subtype_graph(),
+            declared_bindings: HashMap::new(),
             type_constructors: Vec::new(),
             interface_constraints: HashMap::new(),
             rigid_counter: 0,
@@ -239,6 +245,15 @@ impl From<Vec<(Lang, Type)>> for Context {
 }
 
 impl Context {
+    pub fn declare_binding(mut self, name: String, ty: Type) -> Context {
+        self.declared_bindings.insert(name, ty);
+        self
+    }
+
+    pub fn get_declared_binding(&self, name: &str) -> Option<Type> {
+        self.declared_bindings.get(name).cloned()
+    }
+
     pub fn new(types: Vec<(Var, Type)>) -> Context {
         Context {
             typing_context: types.into(),
@@ -251,6 +266,7 @@ impl Context {
             config: Config::default(),
             typing_context: VarType::new(),
             subtypes: Graph::new(),
+            declared_bindings: HashMap::new(),
             type_constructors: Vec::new(),
             interface_constraints: HashMap::new(),
             rigid_counter: 0,
@@ -1546,6 +1562,8 @@ impl Add for Context {
         processed_modules.extend(other.processed_modules);
         let mut modules_in_progress = self.modules_in_progress;
         modules_in_progress.extend(other.modules_in_progress);
+        let mut declared_bindings = self.declared_bindings.clone();
+        declared_bindings.extend(other.declared_bindings);
         Context {
             typing_context: self.typing_context + other.typing_context,
             subtypes: self.subtypes + other.subtypes,
@@ -1567,6 +1585,7 @@ impl Add for Context {
             module_inner_contexts,
             processed_modules,
             modules_in_progress,
+            declared_bindings,
         }
     }
 }

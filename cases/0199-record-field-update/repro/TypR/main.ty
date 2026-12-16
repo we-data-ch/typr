@@ -1,0 +1,6 @@
+let s <- :{ verbose = true, level = 1 };
+s <- :{ ...s, level = 2 };
+let quiet <- s$:{ verbose = false };
+let traced <- s$::{ trace = true };
+let n <- :{ inner = :{ x = true } };
+n$inner$x <- false;

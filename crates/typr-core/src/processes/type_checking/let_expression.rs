@@ -237,6 +237,11 @@ pub fn let_expression(
     let mut res = typed
         .get_covariant_type(ty)
         .add_to_context(Var::try_from(name).unwrap());
+    if !ty.is_empty() {
+        if let Ok(var) = Var::try_from(name) {
+            res.context = res.context.declare_binding(var.get_name(), ty.clone());
+        }
+    }
 
     // Step 2 of the vector/array unification plan: record whether this
     // function's body is safe to call directly on an atomic vector, so the

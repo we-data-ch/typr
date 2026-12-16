@@ -1,7 +1,7 @@
 title = "In a data-frame-bound function, `d$a` in the body fails: `__RIGID_0 is not a record`"
 cmd = "check"
 layer = "type"
-status = "open"
+status = "fixed"
 created = "2026-12-16"
 origin = "perso"
 checked = false

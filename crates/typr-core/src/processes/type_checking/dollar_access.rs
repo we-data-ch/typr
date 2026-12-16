@@ -50,7 +50,98 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
         Type::Exact(inner, _) => inner.reduce(context),
         other => other,
     };
+    if matches!(op, Op::RecordUpdate(_) | Op::RecordExtend(_)) {
+        let Lang::List { value: fields2, spreads, help_data: literal_h } = e2.clone() else {
+            errors.push(TypRError::Type(TypeError::WrongExpression(hd.clone())));
+            return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+        };
+        if !spreads.is_empty() {
+            errors.push(TypRError::Type(TypeError::WrongExpression(literal_h)));
+            return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+        }
+        if fields2.is_empty() {
+            errors.push(TypRError::Type(TypeError::WrongExpression(literal_h)));
+            return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+        }
+        let mut names = HashSet::new();
+        for at in &fields2 {
+            if !names.insert(at.get_argument()) {
+                errors.push(TypRError::Type(TypeError::DuplicateField(at.get_argument(), at.1.get_help_data())));
+            }
+        }
+        match (&reduced1, &op) {
+            (Type::Any(_), _) => return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors),
+            (Type::Record(fields1, h), Op::RecordUpdate(_)) => {
+                for at in &fields2 {
+                    let name = at.get_argument();
+                    let Some(existing) = fields1.iter().find(|f| f.get_argument_str() == name) else {
+                        errors.push(TypRError::Type(TypeError::WrongExpression(at.1.get_help_data())));
+                        continue;
+                    };
+                    let value_type = typing(context, &at.get_value()).value;
+                    let expected_type = if matches!(ty1, Type::Record(..) | Type::Vec(..)) {
+                        existing.get_type().clone().generalize()
+                    } else {
+                        existing.get_type().clone()
+                    };
+                    if !value_type.is_subtype(&expected_type, context).0 {
+                        errors.push(TypRError::Type(TypeError::Let(expected_type, value_type)));
+                    }
+                }
+                let result = match ty1 {
+                    Type::Exact(inner, exact_h) => Type::Exact(inner, exact_h),
+                    Type::Alias(_, _, _, _) => ty1,
+                    _ => Type::Record(fields1.clone(), h.clone()),
+                };
+                return TypeContext::new(result, expr.clone(), context.clone()).with_errors(errors);
+            }
+            (Type::Record(fields1, h), Op::RecordExtend(_)) => {
+                let mut fields3 = fields1.iter().cloned().collect::<HashSet<_>>();
+                for at in &fields2 {
+                    let name = at.get_argument();
+                    if fields1.iter().any(|f| f.get_argument_str() == name) {
+                        errors.push(TypRError::Type(TypeError::WrongExpression(at.1.get_help_data())));
+                        continue;
+                    }
+                    let value_type = typing(context, &at.get_value()).value.generalize();
+                    fields3.insert(ArgumentType::new(&name, &value_type));
+                }
+                let result = if matches!(ty1, Type::Exact(..)) {
+                    Type::Exact(Box::new(Type::Record(fields3, h.clone())), h.clone())
+                } else {
+                    Type::Record(fields3, h.clone())
+                };
+                return TypeContext::new(result, expr.clone(), context.clone()).with_errors(errors);
+            }
+            (Type::Vec(VecType::DataFrame, _, _, _), Op::RecordUpdate(_) | Op::RecordExtend(_)) => {
+                // handled below by the dataframe-specific arm
+            }
+            _ => {
+                errors.push(TypRError::Type(TypeError::FieldAccessOnNonRecord(
+                    fields2.first().map(|at| at.get_argument()).unwrap_or_default(),
+                    ty1.pretty(),
+                    hd.clone(),
+                )));
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+            }
+        }
+    }
     match (reduced1.clone(), e2.clone(), &op) {
+        (Type::Generic(rigid, _), Lang::Variable { name, help_data: vh, .. }, _) => {
+            if let Some(bound) = context.get_interface_constraint(&rigid) {
+                let bound_reduced = bound.reduce(context);
+                if let Type::Vec(VecType::DataFrame, length, body, h) = bound_reduced {
+                    if let Type::Record(fields, _) = body.as_ref() {
+                        if let Some(field) = fields.iter().find(|f| f.get_argument_str() == name) {
+                            let vec_type = Type::vec(VecType::Vector, length.to_type(h.clone()), field.get_type().clone(), vh);
+                            return TypeContext::new(vec_type, expr.clone(), context.clone()).with_errors(errors);
+                        }
+                    }
+                }
+            }
+            errors.push(non_record_access_error(context, expr, &e2, &ty1));
+            TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+        }
         (receiver_type, Lang::Variable { name, help_data: h, .. }, _)
             if name == "value" =>
         {
@@ -203,6 +294,65 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
         },
         (Type::UnknownFunction(h), Lang::FunctionApp { .. }, _) => {
             TypeContext::new(Type::UnknownFunction(h), expr.clone(), context.clone()).with_errors(errors)
+        }
+        // DataFrame record-update/record-extend operations.
+        (
+            Type::Vec(VecType::DataFrame, length, ref body, h),
+            Lang::List { value: fields2, spreads, .. },
+            Op::RecordUpdate(_) | Op::RecordExtend(_),
+        ) => {
+            if !spreads.is_empty() || fields2.is_empty() {
+                errors.push(TypRError::Type(TypeError::WrongExpression(hd.clone())));
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+            }
+            let Type::Record(fields1, rh) = body.as_ref() else {
+                errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+            };
+            match &op {
+                Op::RecordUpdate(_) => {
+                    for at in &fields2 {
+                        let name = at.get_argument();
+                        let Some(existing) = fields1.iter().find(|f| f.get_argument_str() == name) else {
+                            errors.push(TypRError::Type(TypeError::WrongExpression(at.1.get_help_data())));
+                            continue;
+                        };
+                        let value_type = typing(context, &at.get_value()).value;
+                        let length_type = length.to_type(h.clone());
+                        let vec_type = Type::vec(VecType::Vector, length_type, existing.get_type().clone(), at.1.get_help_data());
+                        if !value_type.is_subtype(&vec_type, context).0 {
+                            errors.push(TypRError::Type(TypeError::Let(vec_type, value_type)));
+                        }
+                    }
+                    return TypeContext::new(ty1, expr.clone(), context.clone()).with_errors(errors);
+                }
+                Op::RecordExtend(_) => {
+                    let mut fields3 = fields1.iter().cloned().collect::<HashSet<_>>();
+                    for at in &fields2 {
+                        let name = at.get_argument();
+                        if fields1.iter().any(|f| f.get_argument_str() == name) {
+                            errors.push(TypRError::Type(TypeError::WrongExpression(at.1.get_help_data())));
+                            continue;
+                        }
+                        let value_type = typing(context, &at.get_value()).value;
+                        let element_type = match value_type {
+                            Type::Vec(VecType::Vector | VecType::S3, _, inner, _) => inner.as_ref().clone(),
+                            _ => {
+                                errors.push(TypRError::Type(TypeError::WrongExpression(at.1.get_help_data())));
+                                continue;
+                            }
+                        };
+                        fields3.insert(ArgumentType::new(&name, &element_type.generalize()));
+                    }
+                    return TypeContext::new(
+                        Type::vec(VecType::DataFrame, length.to_type(h.clone()), Type::Record(fields3, rh.clone()), h.clone()),
+                        expr.clone(),
+                        context.clone(),
+                    )
+                    .with_errors(errors);
+                }
+                _ => unreachable!(),
+            }
         }
         // DataFrame $ access: df$col / df$"col" -> [N, col_type] (VecType::Vector)
         (

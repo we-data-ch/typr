@@ -43,6 +43,8 @@ pub enum Op {
     GreaterOrEqual(HelpData),
     Modulo(HelpData),
     Dollar(HelpData),
+    RecordUpdate(HelpData),
+    RecordExtend(HelpData),
     Custom(String, HelpData),
     Empty(HelpData),
     AsExcl(HelpData),
@@ -130,7 +132,7 @@ impl Op {
         // `+ -`, `* / %%`, then the postfix-like operators.
         match self {
             Op::AsExcl(_) => 6,
-            Op::Dot(_) | Op::Pipe(_) | Op::Dollar(_) | Op::In(_) => 6,
+            Op::Dot(_) | Op::Pipe(_) | Op::Dollar(_) | Op::RecordUpdate(_) | Op::RecordExtend(_) | Op::In(_) => 6,
             Op::Mul(_) | Op::Div(_) | Op::Modulo(_) => 5,
             Op::Add(_) | Op::Minus(_) => 4,
             Op::Eq(_)
@@ -188,6 +190,8 @@ impl Op {
             Op::Empty(h) => h.clone(),
             Op::Custom(_, h) => h.clone(),
             Op::Dollar(h) => h.clone(),
+            Op::RecordUpdate(h) => h.clone(),
+            Op::RecordExtend(h) => h.clone(),
             Op::Modulo(h) => h.clone(),
             Op::LesserOrEqual(h) => h.clone(),
             Op::GreaterOrEqual(h) => h.clone(),
@@ -246,6 +250,8 @@ fn get_op(ls: LocatedSpan<&str, String>) -> Op {
         "%" => Op::Modulo(ls.into()),
         "|>" => Op::Pipe(ls.into()),
         "::" => Op::Dollar(ls.into()),
+        "$:{" => Op::RecordUpdate(ls.into()),
+        "$::{" => Op::RecordExtend(ls.into()),
         "." => Op::Dot(ls.into()),
         "$" => Op::Dollar(ls.into()),
         "==" => Op::Eq(ls.into()),
@@ -276,7 +282,8 @@ fn pipe_op(s: Span) -> IResult<Span, Span> {
     // note on `op()` below. `..` is only alive as the dedicated *nominal
     // spread* field prefix (`Point:{ ..source }`), parsed by
     // `spread_field` in `parsing/elements.rs`, never through this combinator.
-    alt((tag("|>"), tag("::"), tag("."), tag("$"))).parse(s)
+    alt((tag("|>"), tag("::"), tag("."), tag("$")))
+    .parse(s)
 }
 
 pub fn op(s: Span) -> IResult<Span, Op> {
@@ -360,6 +367,8 @@ pub fn get_string(op: &Op) -> String {
         Op::GreaterOrEqual(_) => ">=".to_string(),
         Op::Modulo(_) => "%%".to_string(),
         Op::Dollar(_) => "$".to_string(),
+        Op::RecordUpdate(_) => "$:{".to_string(),
+        Op::RecordExtend(_) => "$::{".to_string(),
         Op::Eq(_) => "==".to_string(),
         Op::NotEq(_) => "!=".to_string(),
         Op::Custom(s, _) => s.clone(),

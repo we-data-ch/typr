@@ -1,7 +1,7 @@
 - **Status:** draft
 - **RFC PR:** we-data-ch/typr#0000
 - **Tracking issue:** —
-- **Implemented in:** not yet
+- **Implemented in:** current branch
 - **Start date:** 2026-12-16
 
 # Updating record fields: `$` writes, `$:{}` updates, `$::{}` extends
@@ -335,15 +335,15 @@ To settle during implementation:
 
 ## Implementation checklist
 
-- [ ] `cases/`: Q1 `a <- :{ ...a, val = false }` on an unannotated record
-- [ ] `cases/`: Q2 annotated binding reassigned to a wider record keeps its type
-- [ ] `cases/`: Q3 `s.f <- v` gives the dedicated message
-- [ ] `cases/`: Q4 `r$:{...}` checks every field and emits `spread(r, list(...))`; `r$::{...}`
+- [x] `cases/`: Q1 `a <- :{ ...a, val = false }` on an unannotated record
+- [x] `cases/`: Q2 annotated binding reassigned to a wider record keeps its type
+- [x] `cases/`: Q3 `s.f <- v` gives the dedicated message
+- [x] `cases/`: Q4 `r$:{...}` checks every field and emits `spread(r, list(...))`; `r$::{...}`
       extends; each rejects the other's case with the cross-pointing message
-- [ ] `cases/`: Q4 `head_lang` accepts `s$:{...}!;`
-- [ ] `cases/`: Q5 nested write retyped
-- [ ] `cases/`: data frames, `d$:{c = v}` with the length check and `d$::{c = v}` adding a column
-- [ ] cases/0198 fixed (column access inside a data-frame-bound function)
+- [x] `cases/`: Q4 `head_lang` accepts `s$:{...}!;`
+- [x] `cases/`: Q5 nested write retyped
+- [x] `cases/`: data frames, `d$:{c = v}` with the length check and `d$::{c = v}` adding a column
+- [x] cases/0198 fixed (column access inside a data-frame-bound function)
 - [ ] `syntaxe.md` (typr.github.io), `docs/reference/records.md` (remove the "Current limits",
       document `$:{}`/`$::{}`), `scripts/syntax-glossary.mjs` (`::`)
 - [ ] `Implemented in:` filled in above

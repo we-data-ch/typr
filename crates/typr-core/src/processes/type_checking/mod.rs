@@ -417,7 +417,7 @@ fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     let right_type = right_tc.value;
 
     // `.value` and `$value` are read-only tag payload accessors.
-    if let Lang::Operator { operator: Op::Dollar(_) | Op::Dot(_), rhs: object, lhs: field, .. } = left_expr.as_ref() {
+    if let Lang::Operator { operator: Op::Dollar(_), rhs: object, lhs: field, .. } = left_expr.as_ref() {
         let field_name = match field.as_ref() {
             Lang::Variable { name, .. } | Lang::Char { value: name, .. } => Some(name.as_str()),
             _ => None,
@@ -444,8 +444,24 @@ fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     // cases/0017-char-if-widening uses for `if` branches — leaving
     // non-literal types (aliases, records, functions, unions...)
     // untouched, so occurrence narrowing onto those still works.
-    let widened_left_type = reduced_left_type.clone().generalize();
-    let widened_right_type = right_type.clone().generalize();
+    let widened_left_type = if let Lang::Variable { name, .. } = left_expr.as_ref() {
+        if let Some(declared) = context.get_declared_binding(name) {
+            declared
+        } else if matches!(left_type, Type::Alias(..) | Type::Exact(..)) {
+            reduced_left_type.clone().generalize()
+        } else {
+            generalize_anonymous_record_literal(reduced_left_type.clone()).generalize()
+        }
+    } else {
+        generalize_anonymous_record_literal(reduced_left_type.clone()).generalize()
+    };
+    let widened_right_type = if let Lang::Variable { name, .. } = left_expr.as_ref() {
+        context
+            .get_declared_binding(name)
+            .unwrap_or_else(|| right_type.clone().generalize())
+    } else {
+        right_type.clone().generalize()
+    };
 
     if reduced_right_type.is_subtype(&widened_left_type, context).0 {
         let Some(var) = Var::from_language((**left_expr).clone()).map(|v| v.set_type(widened_right_type.clone()))
@@ -912,39 +928,78 @@ impl WithLang2 for Type {
 /// (cases/0065). Without it, `let x <- list(a = 1); x$a <- 5;` left `x` typed
 /// `list{a: 1}` (cases/0130). A named alias (`Point`) keeps its declared type:
 /// its fields are already declared, and the write was checked against them.
-fn field_write_retype(context: &Context, target: &Lang, value_type: &Type) -> Option<(Var, Type)> {
-    // Same operand order as `dollar_access`: `rhs` is the object, `lhs` the field.
-    let Lang::Operator {
-        operator: Op::Dollar(_) | Op::Dot(_),
-        rhs: object,
-        lhs: field,
-        ..
-    } = target
-    else {
-        return None;
-    };
-    let var = Var::from_language((**object).clone())?;
-    let Lang::Variable { name: field, .. } = &**field else {
-        return None;
-    };
-    let Type::Record(fields, h) = context.get_type_from_variable(&Var::from_name(&var.get_name())).ok()? else {
-        return None;
-    };
-    if !fields.iter().any(|f| f.get_argument_str() == *field) {
-        return None;
+fn generalize_anonymous_record_literal(ty: Type) -> Type {
+    match ty {
+        Type::Record(fields, h) => {
+            let fields = fields
+                .into_iter()
+                .map(|f| f.clone().set_type(generalize_anonymous_record_literal(f.get_type())))
+                .collect();
+            Type::Record(fields, h)
+        }
+        Type::Tuple(types, h) => {
+            let types = types
+                .into_iter()
+                .map(generalize_anonymous_record_literal)
+                .collect();
+            Type::Tuple(types, h)
+        }
+        Type::Vec(kind, length, inner, h) => {
+            Type::Vec(kind, length, Box::new(generalize_anonymous_record_literal(*inner)), h)
+        }
+        other => other.generalize(),
     }
-    let fields = fields
-        .iter()
-        .map(|f| {
-            if f.get_argument_str() == *field {
-                f.clone().set_type(value_type.clone())
-            } else {
-                f.clone()
+}
+
+fn field_write_retype(context: &Context, target: &Lang, value_type: &Type) -> Option<(Var, Type)> {
+    fn retype_record_field(context: &Context, ty: &Type, chain: &[String], value_type: &Type) -> Option<Type> {
+        let reduced = ty.reduce(context);
+        match (reduced, chain.split_first()) {
+            (Type::Record(fields, h), Some((field, rest))) => {
+                let mut changed = false;
+                let fields = fields
+                    .into_iter()
+                    .map(|arg| {
+                        if arg.get_argument_str() != *field {
+                            arg
+                        } else if rest.is_empty() {
+                            changed = true;
+                            arg.set_type(generalize_anonymous_record_literal(value_type.clone()))
+                        } else {
+                            changed = true;
+                            match retype_record_field(context, &arg.get_type(), rest, value_type) {
+                                Some(new_type) => arg.set_type(new_type),
+                                None => arg,
+                            }
+                        }
+                    })
+                    .collect();
+                changed.then(|| Type::Record(fields, h))
             }
-        })
-        .collect();
-    let record = Type::Record(fields, h);
-    Some((var.set_type(record.clone()), record))
+            (Type::Exact(inner, h), Some((_, _))) => {
+                retype_record_field(context, &inner, chain, value_type)
+                    .map(|inner| Type::Exact(Box::new(inner), h))
+            }
+            _ => None,
+        }
+    }
+
+    let Lang::Operator { rhs: object, lhs: field, .. } = target else {
+        return None;
+    };
+    let mut chain = Vec::new();
+    let mut current = target;
+    while let Lang::Operator { operator: Op::Dollar(_), rhs, lhs, .. } = current {
+        let Lang::Variable { name, .. } = lhs.as_ref() else { return None };
+        chain.push(name.clone());
+        current = rhs;
+    }
+    chain.reverse();
+    let root = Var::from_language(current.clone())?;
+    let Lang::Variable { name: _, .. } = field.as_ref() else { return None };
+    let current_type = context.get_type_from_variable(&root).ok()?;
+    let record = retype_record_field(context, &current_type, &chain, value_type)?;
+    Some((root.set_type(record.clone()), record))
 }
 
 fn typing_container(
@@ -1327,6 +1382,12 @@ fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
         } => dot_pipe_access(context, expr, e1, e2),
         Lang::Operator {
             operator: Op::Dollar(hd),
+            rhs: e1,
+            lhs: e2,
+            ..
+        } => dollar_access(context, expr, e1, e2, hd),
+        Lang::Operator {
+            operator: Op::RecordUpdate(hd) | Op::RecordExtend(hd),
             rhs: e1,
             lhs: e2,
             ..

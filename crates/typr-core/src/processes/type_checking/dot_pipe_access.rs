@@ -118,30 +118,6 @@ pub fn dot_pipe_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang) -> 
                 TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
             }
         },
-        // Record `.` merge with a `List`: adds/overrides fields by union,
-        // unlike `$`'s update-in-place semantics (see `dollar_access.rs`).
-        (Type::Record(fields1, h), Lang::List { .. }) => {
-            let tc1 = e1.typing(context);
-            errors.extend(tc1.errors);
-            let fields3 = match tc1.value {
-                Type::Record(fields2, _) => fields1.union(&fields2).cloned().collect(),
-                _ => {
-                    errors.push(TypRError::Type(TypeError::WrongExpression(e1.get_help_data())));
-                    fields1
-                }
-            };
-            TypeContext::new(Type::Record(fields3, h.clone()), expr.clone(), context.clone()).with_errors(errors)
-        }
-        (Type::Generic(_, _), Lang::List { .. }) => {
-            let tc1 = e1.typing(context);
-            errors.extend(tc1.errors);
-            TypeContext::new(
-                builder::intersection_type(&[ty2.clone(), tc1.value]),
-                expr.clone(),
-                context.clone(),
-            )
-            .with_errors(errors)
-        }
         (_, _) => {
             errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
             TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)

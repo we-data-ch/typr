@@ -974,6 +974,25 @@ fn import_from_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
 }
 
 fn assign(s: Span) -> IResult<Span, Vec<Lang>> {
+    if let Ok((rest, (root, field))) = (
+        variable,
+        preceded(terminated(tag("."), multispace0), variable),
+    )
+        .parse(s.clone())
+    {
+        let dot_rest = rest.fragment();
+        if dot_rest.trim_start().starts_with("<-") || dot_rest.trim_start().starts_with("=") {
+            let field_name = match &field.0 {
+                Lang::Variable { name, .. } => name.clone(),
+                _ => "field".to_string(),
+            };
+            push_parse_error(SyntaxError::DotFieldAssignment {
+                field: field_name,
+                help_data: root.0.get_help_data(),
+            });
+            return Err(nom::Err::Error(nom::error::Error::new(s, nom::error::ErrorKind::Tag)));
+        }
+    }
     let (rest, mut v) = assign_impl(s)?;
     let end = rest.location_offset();
     v.iter_mut().for_each(|lang| lang.set_help_data_end(end));
@@ -1402,7 +1421,7 @@ fn head_lang(lang: &Lang) -> Option<Lang> {
     match lang {
         Lang::Variable { .. } => Some(lang.clone()),
         Lang::Operator {
-            operator: Op::Pipe(_) | Op::Dot(_),
+            operator: Op::Pipe(_) | Op::Dot(_) | Op::RecordUpdate(_) | Op::RecordExtend(_),
             rhs,
             ..
         } => head_lang(rhs),

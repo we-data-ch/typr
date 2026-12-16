@@ -72,6 +72,10 @@ pub enum SyntaxError {
     AdjacentTypes(HelpData),
     /// `x..f()` / `r..a`: a hidden name right after the UFCS/field `.` operator.
     HiddenNameAfterDot(HelpData),
+    DotFieldAssignment {
+        field: String,
+        help_data: HelpData,
+    },
     /// `@pub let .x` / `@export let __x`: a hidden name is private by name.
     PublicHiddenName {
         name: String,
@@ -107,6 +111,7 @@ impl SyntaxError {
             SyntaxError::ExactOnNonRecord(h) => Some(h.clone()),
             SyntaxError::AdjacentTypes(h) => Some(h.clone()),
             SyntaxError::HiddenNameAfterDot(h) => Some(h.clone()),
+            SyntaxError::DotFieldAssignment { help_data, .. } => Some(help_data.clone()),
             SyntaxError::UnknownTarget { help_data, .. } => Some(help_data.clone()),
             SyntaxError::ExternRName { help_data, .. } => Some(help_data.clone()),
             SyntaxError::PublicHiddenName { help_data, .. } => Some(help_data.clone()),
@@ -140,6 +145,7 @@ impl SyntaxError {
             SyntaxError::TupleDestructureArityMismatch { .. } => "S017",
             SyntaxError::DetachedBoundSuffix(..) => "S018",
             SyntaxError::HiddenNameAfterDot(..) => "S019",
+            SyntaxError::DotFieldAssignment { .. } => "S026",
             SyntaxError::PublicHiddenName { .. } => "S020",
             SyntaxError::UnknownTarget { .. } => "S021",
             SyntaxError::ExternRName { .. } => "S022",
@@ -225,6 +231,9 @@ impl SyntaxError {
             }
             SyntaxError::HiddenNameAfterDot(_) => {
                 "A hidden name can't follow the `.` operator (`x..f` reads as the `..` spread): write `x.__f()` or `x |> .f()`".to_string()
+            }
+            SyntaxError::DotFieldAssignment { field, .. } => {
+                format!("`.` cannot be assigned to; write the field with `$` (field `{field}`)")
             }
             SyntaxError::PublicHiddenName { name, annotation, .. } => {
                 format!("`{name}` is a hidden name (leading `.`/`__`), private by definition — it can't be `{annotation}`")
@@ -491,6 +500,16 @@ impl ErrorMsg for SyntaxError {
                     .text("A hidden name can't follow the `.` operator")
                     .pos_text("`..` here reads as the spread token")
                     .help("Spell the hidden name with `__` after a dot (`x.__f()`, `r.__a`), or use the pipe: `x |> .f()`")
+                    .build()
+            }
+            SyntaxError::DotFieldAssignment { field, help_data } => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Syntax error")
+                    .pos((help_data.get_offset(), field.len()))
+                    .text("`.` cannot be assigned to; write the field with `$`")
+                    .pos_text(format!("use `...${field} <- ...;`"))
+                    .help(format!("Write the assignment with `$`: `s${field} <- false;`"))
                     .build()
             }
             SyntaxError::ExternRName {

@@ -812,6 +812,10 @@ impl RTranslatable<(String, Context)> for Lang {
                 operator: Op::Dollar(_),
                 ..
             } => self.to_r_dollar(cont),
+            Lang::Operator {
+                operator: Op::RecordUpdate(_) | Op::RecordExtend(_),
+                ..
+            } => self.to_r_record_update(cont),
             Lang::Operator { .. } => self.to_r_operator(cont),
             Lang::Scope { .. } => self.to_r_scope(cont),
             Lang::Function { .. } => self.to_r_function(cont),
@@ -1098,6 +1102,29 @@ impl Lang {
                 .to_r(&e1)
                 .into(),
         }
+    }
+
+    #[inline(never)]
+    fn to_r_record_update(&self, cont: &Context) -> (String, Context) {
+        let Lang::Operator { rhs: receiver, lhs: literal, .. } = self else {
+            unreachable!("to_r_record_update: called on a non-matching expression")
+        };
+        let Lang::List { value: fields, .. } = literal.as_ref() else {
+            unreachable!("to_r_record_update: rhs must be a record literal")
+        };
+        let mut items = Vec::new();
+        for at in fields {
+            items.push(format!(
+                "{} = {}",
+                r_name_symbol(&at.get_argument()),
+                at.get_value().to_r(cont).0
+            ));
+        }
+        let receiver_r = receiver.to_r(cont).0;
+        (
+            format!("spread({}, list({}))", receiver_r, items.join(", ")),
+            cont.clone(),
+        )
     }
 
     #[inline(never)]

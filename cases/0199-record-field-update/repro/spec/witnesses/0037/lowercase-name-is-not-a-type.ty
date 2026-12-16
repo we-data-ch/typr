@@ -1,0 +1,3 @@
+#@witness 0037
+#@expect rejects T057
+type Fab <- fab;

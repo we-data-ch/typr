@@ -1,0 +1,10 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing...error: no TypR/main.ty: a TypR project starts from it.
+The code goes in TypR/; spec/ holds contract files (types, `@name: type;` signatures and `Test {}` blocks), checked against TypR/ but never compiled.
+
+
+## R généré
+

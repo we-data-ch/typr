@@ -987,7 +987,7 @@ fn array_constructor_call_impl(s: Span) -> IResult<Span, Lang> {
 }
 
 fn record_identifier(s: Span) -> IResult<Span, Span> {
-    alt((tag("record"), tag("object"), tag("list"), tag(":"))).parse(s)
+    alt((tag("record"), tag("object"), tag("list"), tag("::"), tag(":"))).parse(s)
 }
 
 /// One element inside a record literal `{ ... }`: either a regular `name =
@@ -1984,6 +1984,18 @@ fn starts_with_hidden_name(s: &Span) -> bool {
 fn element_operator_token(s: Span) -> IResult<Span, LangToken> {
     match op.parse(s) {
         Ok((s, op)) => {
+            let op = if matches!(op, Op::Dollar(_)) {
+                let rest = s.fragment();
+                if rest.starts_with("::{") {
+                    Op::RecordExtend(HelpData::default())
+                } else if rest.starts_with(":{" ) {
+                    Op::RecordUpdate(HelpData::default())
+                } else {
+                    op
+                }
+            } else {
+                op
+            };
             if matches!(op, Op::Dot(_)) && starts_with_hidden_name(&s) {
                 push_parse_error_once(SyntaxError::HiddenNameAfterDot(s.clone().into()));
             }
@@ -2877,6 +2889,12 @@ mod tests {
             Err(e) => println!("record FAILED: {:?}", e),
         }
         assert!(res.is_ok(), "record should succeed");
+    }
+
+    #[test]
+    fn test_record_extension_inline() {
+        let res = record("::{ trace = true }".into());
+        assert!(res.is_ok(), "record extension literal should parse");
     }
 
     #[test]

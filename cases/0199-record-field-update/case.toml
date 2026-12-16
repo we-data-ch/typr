@@ -1,0 +1,8 @@
+title = "Record field update and extension expressions"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-16"
+origin = "perso"
+checked = false
+test = false

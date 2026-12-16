@@ -1,0 +1,28 @@
+let predicates <- fn(a: Any, b: Any, s: char): bool {
+  identical(a, b) && anyNA(a) && nzchar(s) && nzchar(a) && isTRUE(a)
+};
+
+let conditions <- fn(msg: char, cls: Any): Empty {
+  warning(msg, `call.` = false);
+  stop(structure(list(message = msg, call = NULL), class = cls))
+};
+
+let interop <- fn(path: Any, args: Any): Any {
+  let bin <- sys_which("typr");
+  let old <- setwd(path);
+  let out <- suppressWarnings(system2(bin, args, true, true, ""));
+  setwd(old);
+  paste0(paste(out, collapse = "\n"), "")
+};
+
+let index_meta <- fn(pkg: char, x: Any): Any {
+  let ok <- requireNamespace(pkg, quietly = true);
+  let nss <- loadedNamespaces();
+  let env <- `parent.frame`();
+  let last <- tail(x[["output"]], 1);
+  if (ok && isNamespace(env)) { `do.call`(c, list(nss, last)) } else { `data.frame`(a = nss) }
+};
+
+let aliases <- fn(v: Any, p: Any): bool {
+  `is.null`(v) || `is.infinite`(v) || `is.environment`(v) || `dir.exists`(p)
+};
