@@ -12,7 +12,7 @@ Scene <- function(kind, .spread = NULL) {
 as.Scene <- function(x) {
   if (!inherits(x, "Scene")) class(x) <- c("Scene", "list")
   x <- validate_Scene(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Scene <- function(x) {

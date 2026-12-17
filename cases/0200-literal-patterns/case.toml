@@ -1,0 +1,8 @@
+title = "Literal patterns in `match`; `true`/`false` were read as binding names"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-16"
+origin = "perso"
+checked = false
+test = false

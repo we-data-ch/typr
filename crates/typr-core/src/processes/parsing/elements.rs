@@ -1400,7 +1400,13 @@ fn type_pattern_impl(s: Span) -> IResult<Span, Lang> {
     }
 }
 
-/// Parse a match pattern: `.Some(a)`, `.None`, `x as int`, `:{nom: n}`, `:{a, b}`, `_`, or a variable
+/// Parse a literal pattern: `42`, `-0.5`, `"a"`, `true` (rfcs/0000-literal-patterns.md). Tried
+/// before the variable pattern, so `true` and `false` are never binding names in a pattern.
+fn literal_pattern(s: Span) -> IResult<Span, Lang> {
+    alt((boolean, number, integer, chars)).parse(s)
+}
+
+/// Parse a match pattern: `1`, `"a"`, `true`, `.Some(a)`, `.None`, `x as int`, `:{nom: n}`, `:{a, b}`, `_`, or a variable
 fn match_pattern(s: Span) -> IResult<Span, Lang> {
     let (rest, mut lang) = match_pattern_impl(s)?;
     lang.set_help_data_end(rest.location_offset());
@@ -1412,6 +1418,7 @@ fn match_pattern_impl(s: Span) -> IResult<Span, Lang> {
         alt((
             tag_pattern_with_var,
             tag_pattern_no_var,
+            literal_pattern,
             record,
             keyword_positional_record_exp,
             tuple_exp,

@@ -18,7 +18,7 @@ as.Qq <- function(x) {
     class(x) <- c("Qq", "list")
   }
   x <- validate_Qq(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Qq <- function(x) {

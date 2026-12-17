@@ -330,11 +330,27 @@ const JS_HEADER: &str = "";
 
 fn to_pattern_match_statement(exp: Lang, branches: &[(Lang, Box<Lang>)], context: &Context) -> String {
     let match_var = "match_val__";
-    let res = branches
+    let is_literal = |p: &Lang| {
+        matches!(
+            p,
+            Lang::Integer { .. } | Lang::Number { .. } | Lang::Char { .. } | Lang::Bool { .. }
+        )
+    };
+    let has_literal = branches.iter().any(|(p, _)| is_literal(p));
+    let has_catch_all = branches.iter().any(|(p, _)| matches!(p, Lang::Variable { .. }));
+    // A tag is a list whose first element is its name, so `"Name" == tag` holds both ways: a
+    // match mixing literals and tags also tests the shape.
+    let mixed = has_literal && branches.iter().any(|(p, _)| matches!(p, Lang::Tag { .. }));
+    let mut res = branches
         .iter()
         .enumerate()
         .map(|(id, (pattern, body))| {
-            let (cond, bindings) = pattern_to_condition(pattern, match_var, context);
+            let (mut cond, bindings) = pattern_to_condition(pattern, match_var, context);
+            if mixed && is_literal(pattern) {
+                cond = format!("!is.list({match_var}) && {cond}");
+            } else if mixed && matches!(pattern, Lang::Tag { .. }) {
+                cond = format!("is.list({match_var}) && {cond}");
+            }
             let body_str = body.to_r(context).0;
             let body_with_bindings = if bindings.is_empty() {
                 body_str
@@ -356,6 +372,10 @@ fn to_pattern_match_statement(exp: Lang, branches: &[(Lang, Box<Lang>)], context
         })
         .collect::<Vec<_>>()
         .join(" ");
+    // A match proven exhaustive can still receive `NA` or a value from untyped R code.
+    if has_literal && !has_catch_all {
+        res.push_str(" else {\nstop(\"match: no branch for this value\")\n}");
+    }
     format!("{{\n{} <- {}\n{}\n}}", match_var, exp.to_r(context).0, res)
 }
 
@@ -665,7 +685,13 @@ fn tag_variant_pipeline(variant_name: &str, union_name: &str, inner_type: &Type)
 }
 
 fn pattern_to_condition(pattern: &Lang, match_var: &str, _context: &Context) -> (String, String) {
+    // `isTRUE` makes `NA` fail every literal test, so it reaches the catch-all.
+    let literal_test = |value: String| (format!("isTRUE({match_var} == {value})"), String::new());
     match pattern {
+        Lang::Integer { value, .. } => literal_test(format!("{value}L")),
+        Lang::Number { value, .. } => literal_test(format!("{value:?}")),
+        Lang::Char { value, .. } => literal_test(escape_r_string(value)),
+        Lang::Bool { value, .. } => literal_test(if *value { "TRUE" } else { "FALSE" }.to_string()),
         // Tag with a binding variable: .Some(a)
         Lang::Tag { name, value: inner, .. } => {
             let cond = format!("{}[[1]] == '{}'", match_var, name);
@@ -1816,6 +1842,9 @@ impl Lang {
                     // overload of this name gets a stub, `ff.default` would be
                     // unreachable (`ff` not found at run time, case 0157), so
                     // the function is defined under its plain name instead.
+                    Type::Any(_) if !cont.has_dispatch_stub(new_name.trim_matches('`')) => {
+                        (format!("{} <- {}", new_name, body_str), new_name.clone())
+                    }
                     Type::Any(_) => (
                         format!(
                             "{} <- {}",
@@ -3589,7 +3618,12 @@ mod tests {
         // generated name must be `` `describe.default` ``, never
         // `` `describe`.default `` (which R would parse as `describe`
         // followed by an invalid bare `.default` member access).
-        let r = transpile_program(&["let describe <- fn(x: Any): char { \"any\" };"]);
+        // The suffix only exists behind a `UseMethod` stub, which the typed
+        // overload provides.
+        let r = transpile_program(&[
+            "let describe <- fn(x: int): char { \"int\" };",
+            "let describe <- fn(x: Any): char { \"any\" };",
+        ]);
         assert!(
             r.contains("`describe.default` <-"),
             "expected backticks around the whole `name.default`, got: {r}"
@@ -3598,6 +3632,15 @@ mod tests {
             !r.contains("`describe`.default"),
             "backticks must not wrap only the base name, got: {r}"
         );
+    }
+
+    #[test]
+    fn test_lone_any_first_param_function_keeps_its_plain_name() {
+        // No stub is emitted for it, so `describe.default` would leave
+        // `describe` undefined at run time (case 0157).
+        let r = transpile_program(&["let describe <- fn(x: Any): char { \"any\" };"]);
+        assert!(r.contains("`describe` <-"), "expected the plain name, got: {r}");
+        assert!(!r.contains("describe.default"), "got: {r}");
     }
 
     #[test]

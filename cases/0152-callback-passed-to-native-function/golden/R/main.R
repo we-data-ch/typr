@@ -7,10 +7,10 @@ Coords <- function(x) {
 }
 as.Coords <- function(x) {
   if (!inherits(x, "Coords")) {
-    class(x) <- c("Coords", "Array16", "Array0", class(x))
+    class(x) <- c("Coords", "Array17", "Array0", class(x))
   }
   x <- validate_Coords(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Coords <- function(x) {

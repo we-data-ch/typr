@@ -17,7 +17,7 @@ Circle <- function(fill, position, radius, stroke, .spread = NULL) {
 as.Circle <- function(x) {
   if (!inherits(x, "Circle")) class(x) <- c("Circle", "Position", "list")
   x <- validate_Circle(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Circle <- function(x) {

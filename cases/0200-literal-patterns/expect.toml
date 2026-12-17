@@ -1,0 +1,23 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type errors found"
+
+[[rule]]
+file = "@run"
+must_not_contain = "Syntax error"
+
+[[rule]]
+file = "R/main.R"
+must_contain = "isTRUE(match_val__ == TRUE)"
+
+[[rule]]
+file = "R/main.R"
+must_contain = 'isTRUE(match_val__ == "north")'
+
+[[rule]]
+file = "R/main.R"
+must_contain = 'stop("match: no branch for this value")'
+
+[[rule]]
+file = "R/main.R"
+must_not_contain = "true <- match_val__"

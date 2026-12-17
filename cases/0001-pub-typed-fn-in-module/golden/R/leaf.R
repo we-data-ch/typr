@@ -5,7 +5,7 @@ leaf <- new.env(parent = emptyenv())
 local({
 `g` <- (function() {
 1L |> as.Integer()
-} |> as.Integer()) |> as.Function54()
+} |> as.Integer()) |> as.Function57()
 
 leaf$g <- g
 })

@@ -76,7 +76,7 @@ impl StubPlan {
             format!(
                 "# `{name}` is S3-generic in `{pkg}`, but its default method is only registered\n\
                  # there: the stub above cannot reach it, and `{pkg}::{name}` would come back here.\n\
-                 {tag}{} <- function(...) getS3method(\"{}\", \"default\", envir = asNamespace(\"{pkg}\"))(...)",
+                 {tag}{} <- function(...) utils::getS3method(\"{}\", \"default\", envir = asNamespace(\"{pkg}\"))(...)",
                 r_name(&format!("{name}.default")),
                 name.replace('\\', "\\\\").replace('"', "\\\""),
             )
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(p.registered_defaults, vec![("tail".to_string(), "utils".to_string())]);
         let r = p.render_auto_defaults(false);
         assert!(
-            r.contains(r#"tail.default <- function(...) getS3method("tail", "default", envir = asNamespace("utils"))(...)"#),
+            r.contains(r#"tail.default <- function(...) utils::getS3method("tail", "default", envir = asNamespace("utils"))(...)"#),
             "{r}"
         );
         assert!(!r.contains("utils::tail("), "{r}");

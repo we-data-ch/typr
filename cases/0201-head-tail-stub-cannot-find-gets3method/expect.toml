@@ -1,0 +1,11 @@
+[[rule]]
+file = "@run"
+must_not_contain = "getS3method"
+
+[[rule]]
+file = "@run"
+must_contain = "[1] 1 2"
+
+[[rule]]
+file = "@run"
+must_contain = "[1] 3"

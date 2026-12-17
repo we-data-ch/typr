@@ -1,0 +1,5 @@
+type Direction <- "north" | "south";
+
+let flag <- fn(x: bool): int { match x { true => 1, false => 0 } };
+let heading <- fn(d: Direction): int { match d { "north" => 1, "south" => -1 } };
+let describe <- fn(n: int): char { match n { 0 => "none", 1 => "one", _ => "many" } };

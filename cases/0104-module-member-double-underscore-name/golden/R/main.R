@@ -15,7 +15,7 @@ as.Pt <- function(x) {
     class(x) <- c("Pt", "list")
   }
   x <- validate_Pt(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Pt <- function(x) {

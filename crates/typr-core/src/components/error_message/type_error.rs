@@ -10,6 +10,35 @@ use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use miette::Result;
 
+/// What a non-exhaustive `match` leaves uncovered.
+#[derive(Debug, Clone)]
+pub enum MissingBranches {
+    /// Tag names of a union, for a match without literal patterns.
+    Variants(Vec<String>),
+    /// For a match with literal patterns: the values and tags left out, and the members too
+    /// wide to be listed (`int`, `num`, `char`, `Any`).
+    Values { missing: Vec<String>, open: Vec<String> },
+}
+
+impl MissingBranches {
+    fn message(&self) -> String {
+        match self {
+            MissingBranches::Variants(names) => format!(
+                "Non-exhaustive match: missing variant{} {}",
+                if names.len() > 1 { "s" } else { "" },
+                names.join(", ")
+            ),
+            MissingBranches::Values { missing, open } if open.is_empty() => {
+                format!("Non-exhaustive match: missing {}", missing.join(", "))
+            }
+            MissingBranches::Values { open, .. } => {
+                let open: Vec<String> = open.iter().map(|t| format!("`{t}`")).collect();
+                format!("Non-exhaustive match: a match on {} needs a catch-all branch", open.join(", "))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypeError {
     Let(Type, Type),
@@ -93,13 +122,17 @@ pub enum TypeError {
     /// A `match` over a tag-union scrutinee doesn't cover every variant, and
     /// has no catch-all (`_ => ...` / `name => ...`) branch either —
     /// `(missing_tag_names, position)`.
-    NonExhaustiveMatch(Vec<String>, HelpData),
+    NonExhaustiveMatch(MissingBranches, HelpData),
     /// A `match` pattern's shape can never match its scrutinee's type at all
     /// (e.g. a tag pattern `.Foo(..)` naming a variant the scrutinee's union
     /// doesn't have, or a tag/tuple/record pattern against a scrutinee that
     /// isn't tag/tuple/record-shaped) — `(pattern_description, scrutinee_type,
     /// position)`.
     PatternTypeMismatch(String, Type, HelpData),
+    /// A literal appears in two branches of one `match` — `(literal, position)`.
+    DuplicateMatchBranch(String, HelpData),
+    /// A literal pattern against a vector scrutinee — `(scrutinee_type, position)`.
+    NonScalarLiteralPattern(Type, HelpData),
     /// A `match` pattern shape isn't supported by the checker (e.g. a nested
     /// pattern inside a tag/tuple/record pattern) — `(pattern_description,
     /// position)`. Raised instead of silently dropping the bindings the
@@ -316,6 +349,8 @@ impl TypeError {
             TypeError::IncompatibleInterfaceMethod(_, _, _, h) => Some(h.clone()),
             TypeError::NonExhaustiveMatch(_, h) => Some(h.clone()),
             TypeError::PatternTypeMismatch(_, _, h) => Some(h.clone()),
+            TypeError::DuplicateMatchBranch(_, h) => Some(h.clone()),
+            TypeError::NonScalarLiteralPattern(_, h) => Some(h.clone()),
             TypeError::UnsupportedPattern(_, h) => Some(h.clone()),
             TypeError::AliasArityMismatch(_, _, _, h) => Some(h.clone()),
             TypeError::LoopControlOutsideLoop(_, h) => Some(h.clone()),
@@ -381,6 +416,8 @@ impl TypeError {
             TypeError::IncompatibleInterfaceMethod(..) => "T032",
             TypeError::NonExhaustiveMatch(..) => "T033",
             TypeError::PatternTypeMismatch(..) => "T034",
+            TypeError::DuplicateMatchBranch(..) => "T071",
+            TypeError::NonScalarLiteralPattern(..) => "T072",
             TypeError::UnsupportedPattern(..) => "T035",
             TypeError::AliasArityMismatch(..) => "T036",
             TypeError::LoopControlOutsideLoop(..) => "T037",
@@ -631,15 +668,13 @@ impl TypeError {
                     found.pretty()
                 )
             }
-            TypeError::NonExhaustiveMatch(missing, _) => {
-                format!(
-                    "Non-exhaustive match: missing variant{} {}",
-                    if missing.len() > 1 { "s" } else { "" },
-                    missing.join(", ")
-                )
-            }
+            TypeError::NonExhaustiveMatch(missing, _) => missing.message(),
             TypeError::PatternTypeMismatch(pattern, typ, _) => {
                 format!("Pattern {} can never match value of type {}", pattern, typ.pretty())
+            }
+            TypeError::DuplicateMatchBranch(literal, _) => format!("Branch {} is repeated", literal),
+            TypeError::NonScalarLiteralPattern(typ, _) => {
+                format!("A literal pattern needs a scalar, found {}", typ.pretty())
             }
             TypeError::UnsupportedPattern(pattern, _) => {
                 format!("Unsupported match pattern: {}", pattern)
@@ -1295,15 +1330,31 @@ impl ErrorMsg for TypeError {
             }
             TypeError::NonExhaustiveMatch(missing, help_data) => {
                 let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                let (title, label, help) = match &missing {
+                    MissingBranches::Variants(names) => (
+                        "This match doesn't cover every variant".to_string(),
+                        format!(
+                            "Missing variant{}: {}",
+                            if names.len() > 1 { "s" } else { "" },
+                            names.join(", ")
+                        ),
+                        "Add an arm for each missing variant, or a catch-all `_ => ...` branch.",
+                    ),
+                    MissingBranches::Values { open, .. } => (
+                        missing.message(),
+                        "This match is not exhaustive".to_string(),
+                        if open.is_empty() {
+                            "Add a branch for each missing value, or a catch-all `_ => ...` branch."
+                        } else {
+                            "Add a catch-all `_ => ...` branch."
+                        },
+                    ),
+                };
                 SingleBuilder::new(file_name, text)
                     .pos((help_data.get_offset(), 0))
-                    .text("This match doesn't cover every variant".to_string())
-                    .pos_text(format!(
-                        "Missing variant{}: {}",
-                        if missing.len() > 1 { "s" } else { "" },
-                        missing.join(", ")
-                    ))
-                    .help("Add an arm for each missing variant, or a catch-all `_ => ...` branch.")
+                    .text(title)
+                    .pos_text(label)
+                    .help(help)
                     .build()
             }
             TypeError::PatternTypeMismatch(pattern, typ, help_data) => {
@@ -1316,6 +1367,22 @@ impl ErrorMsg for TypeError {
                         typ.pretty()
                     ))
                     .pos_text("This pattern's shape is incompatible with the scrutinee's type")
+                    .build()
+            }
+            TypeError::DuplicateMatchBranch(literal, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("Branch {} is repeated", literal))
+                    .pos_text("This branch can never run")
+                    .build()
+            }
+            TypeError::NonScalarLiteralPattern(typ, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("A literal pattern needs a scalar, found {}", typ.pretty()))
+                    .pos_text("\"Equals\" has no single answer for a vector")
                     .build()
             }
             TypeError::UnsupportedPattern(pattern, help_data) => {

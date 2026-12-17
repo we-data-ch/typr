@@ -18,7 +18,7 @@ as.Tab <- function(x) {
     class(x) <- c("Tab", "data.frame", "list")
   }
   x <- validate_Tab(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Tab <- function(x) {

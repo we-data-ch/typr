@@ -1,0 +1,3 @@
+let v <- c(1, 2, 3);
+print(head(v, 2));
+print(tail(v, 1));

@@ -1,13 +1,18 @@
-//! `Lang::Match`: pattern matching over tags, type patterns, tuples, and
+//! `Lang::Match`: pattern matching over literals, tags, type patterns, tuples, and
 //! record literals. Each branch pattern determines what bindings (if any) it
 //! adds to that branch's typing context before the branch body is typed.
 use crate::components::context::Context;
-use crate::components::error_message::type_error::TypeError;
+use crate::components::error_message::type_error::{MissingBranches, TypeError};
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::argument_value::ArgumentValue;
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
+use crate::components::r#type::tbool::Tbool;
+use crate::components::r#type::tchar::Tchar;
+use crate::components::r#type::tint::Tint;
+use crate::components::r#type::tnumber::Tnum;
 use crate::components::r#type::type_operator::TypeOperator;
+use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::type_context::TypeContext;
@@ -44,6 +49,165 @@ fn collect_tag_variants(typ: &Type, out: &mut Vec<(String, bool)>) {
         }
         _ => {}
     }
+}
+
+/// Flattens a union tree into its members.
+fn union_members<'a>(typ: &'a Type, out: &mut Vec<&'a Type>) {
+    match typ {
+        Type::Operator(TypeOperator::Union, t1, t2, _) => {
+            union_members(t1, out);
+            union_members(t2, out);
+        }
+        other => out.push(other),
+    }
+}
+
+/// The literal type naming the value of a literal pattern, `None` for any other pattern.
+fn literal_type(pattern: &Lang) -> Option<Type> {
+    let h = pattern.get_help_data();
+    match pattern {
+        Lang::Integer { value, .. } => Some(Type::Integer(Tint::Val(*value), h)),
+        Lang::Number { value, .. } => Some(Type::Number(Tnum::Val(*value), h)),
+        Lang::Char { value, .. } => Some(Type::Char(Tchar::Val(value.clone()), h)),
+        Lang::Bool { value, .. } => Some(Type::Boolean(Tbool::Val(*value), h)),
+        _ => None,
+    }
+}
+
+/// How a literal is written in a diagnostic.
+fn literal_name(literal: &Type) -> String {
+    match literal {
+        Type::Integer(Tint::Val(v), _) => v.to_string(),
+        Type::Number(Tnum::Val(v), _) => format!("{v:?}"),
+        Type::Char(Tchar::Val(v), _) => format!("{v:?}"),
+        Type::Boolean(Tbool::Val(v), _) => v.to_string(),
+        other => other.pretty(),
+    }
+}
+
+fn same_literal(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Integer(Tint::Val(x), _), Type::Integer(Tint::Val(y), _)) => x == y,
+        (Type::Number(Tnum::Val(x), _), Type::Number(Tnum::Val(y), _)) => x == y,
+        (Type::Char(Tchar::Val(x), _), Type::Char(Tchar::Val(y), _)) => x == y,
+        (Type::Boolean(Tbool::Val(x), _), Type::Boolean(Tbool::Val(y), _)) => x == y,
+        _ => false,
+    }
+}
+
+/// Whether two types (literal or not) share a primitive base: `base(1)` is `int`.
+fn same_base(a: &Type, b: &Type) -> bool {
+    matches!(
+        (a, b),
+        (Type::Integer(..), Type::Integer(..))
+            | (Type::Number(..), Type::Number(..))
+            | (Type::Char(..), Type::Char(..))
+            | (Type::Boolean(..), Type::Boolean(..))
+    )
+}
+
+fn is_literal_type(typ: &Type) -> bool {
+    matches!(
+        typ,
+        Type::Integer(Tint::Val(_), _)
+            | Type::Number(Tnum::Val(_), _)
+            | Type::Char(Tchar::Val(_), _)
+            | Type::Boolean(Tbool::Val(_), _)
+    )
+}
+
+/// Compatibility, scalar and duplicate rules for the literal patterns of one `match`.
+fn check_literal_patterns(
+    context: &Context,
+    branches: &[(Lang, Box<Lang>)],
+    match_type: &Type,
+    errors: &mut Vec<TypRError>,
+) {
+    let mut members = Vec::new();
+    union_members(match_type, &mut members);
+    let members: Vec<Type> = members.into_iter().map(|m| reduce_type(context, m)).collect();
+    // A lone literal type (`let x <- 1;` infers `1`) is widened to its base.
+    let widen = members.len() == 1;
+    let mut seen: Vec<Type> = Vec::new();
+
+    for (pattern, _) in branches {
+        let Some(literal) = literal_type(pattern) else {
+            continue;
+        };
+        if members.iter().any(|m| matches!(m, Type::Vec(..))) {
+            errors.push(TypRError::Type(TypeError::NonScalarLiteralPattern(
+                match_type.clone(),
+                pattern.get_help_data(),
+            )));
+            return;
+        }
+        let compatible = members.iter().any(|m| match m {
+            Type::Any(_) => true,
+            m if is_literal_type(m) && !widen => same_literal(m, &literal),
+            m => same_base(m, &literal),
+        });
+        if !compatible {
+            errors.push(TypRError::Type(TypeError::PatternTypeMismatch(
+                literal_name(&literal),
+                match_type.clone(),
+                pattern.get_help_data(),
+            )));
+        }
+        if seen.iter().any(|s| same_literal(s, &literal)) {
+            errors.push(TypRError::Type(TypeError::DuplicateMatchBranch(
+                literal_name(&literal),
+                pattern.get_help_data(),
+            )));
+        }
+        seen.push(literal);
+    }
+}
+
+/// What a `match` with literal patterns and no catch-all leaves uncovered: the missing values or
+/// tags, and the members too wide to be listed (`int`, `num`, `char`, `Any`).
+fn uncovered_members(
+    context: &Context,
+    branches: &[(Lang, Box<Lang>)],
+    match_type: &Type,
+) -> (Vec<String>, Vec<String>) {
+    let mut members = Vec::new();
+    union_members(match_type, &mut members);
+    let literals: Vec<Type> = branches.iter().filter_map(|(p, _)| literal_type(p)).collect();
+    let covered = |value: &Type| literals.iter().any(|l| same_literal(l, value));
+    let mut missing = Vec::new();
+    let mut open = Vec::new();
+
+    for member in members {
+        let member = reduce_type(context, member);
+        let by_shape = branches.iter().any(|(pattern, _)| match (pattern, &member) {
+            (Lang::TypePattern { matched_type, .. }, m) => same_base(matched_type, m),
+            (Lang::Tag { name, .. }, Type::Tag(tag, _, _)) => name == tag,
+            (Lang::List { .. }, Type::Record(..)) => true,
+            (Lang::Tuple { .. }, Type::Tuple(..)) => true,
+            _ => false,
+        });
+        if by_shape {
+            continue;
+        }
+        match &member {
+            m if is_literal_type(m) => {
+                if !covered(m) {
+                    missing.push(literal_name(m));
+                }
+            }
+            Type::Boolean(_, h) => {
+                for value in [true, false] {
+                    let value = Type::Boolean(Tbool::Val(value), h.clone());
+                    if !covered(&value) {
+                        missing.push(literal_name(&value));
+                    }
+                }
+            }
+            Type::Tag(name, _, _) => missing.push(format!(".{name}")),
+            other => open.push(other.pretty()),
+        }
+    }
+    (missing, open)
 }
 
 /// Builds the branch-local context for one `match` arm: binds whatever
@@ -226,7 +390,17 @@ pub fn match_expression(
     let has_catch_all = branches
         .iter()
         .any(|(pattern, _)| matches!(pattern, Lang::Variable { .. }));
-    if !has_catch_all {
+    check_literal_patterns(context, branches, &match_type, &mut errors);
+    let has_literal = branches.iter().any(|(pattern, _)| literal_type(pattern).is_some());
+    if !has_catch_all && has_literal {
+        let (missing, open) = uncovered_members(context, branches, &match_type);
+        if !missing.is_empty() || !open.is_empty() {
+            errors.push(TypRError::Type(TypeError::NonExhaustiveMatch(
+                MissingBranches::Values { missing, open },
+                expr.get_help_data(),
+            )));
+        }
+    } else if !has_catch_all {
         let mut variants = Vec::new();
         collect_tag_variants(&match_type, &mut variants);
         if variants.len() > 1 {
@@ -244,7 +418,7 @@ pub fn match_expression(
                 .collect();
             if !missing.is_empty() {
                 errors.push(TypRError::Type(TypeError::NonExhaustiveMatch(
-                    missing,
+                    MissingBranches::Variants(missing),
                     expr.get_help_data(),
                 )));
             }
@@ -385,5 +559,57 @@ mod tests {
     fn edge_option_tag_binding_still_works_generically() {
         let tc = typecheck(&["fn(o: Option<int>, f: (int) -> int): int { match o { .Some(x) => f(x), .None => 0 } }"]);
         assert!(!tc.has_errors(), "Expected no type errors, got: {:?}", tc.get_errors());
+    }
+
+    fn codes(stmts: &[&str]) -> Vec<&'static str> {
+        typecheck(stmts)
+            .get_errors()
+            .iter()
+            .filter_map(|e| match e {
+                crate::components::error_message::typr_error::TypRError::Type(t) => Some(t.code()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// rfcs/0000-literal-patterns.md: values a type lists are enough, `int` needs a catch-all.
+    #[test]
+    fn literal_patterns_exhaustiveness() {
+        for ok in [
+            "fn(x: bool): int { match x { true => 1, FALSE => 0 } }",
+            "fn(x: \"a\" | \"b\"): int { match x { \"a\" => 1, 'b' => 2 } }",
+            "fn(x: int): int { match x { -1 => 1, 0 => 2, _ => 3 } }",
+            "fn(x: num): int { match x { -0.5 => 1, other => 2 } }",
+            "fn(x: int | char): int { match x { 1 => 1, x as int => 2, s as char => 3 } }",
+            "fn(x: Any): int { match x { 1 => 1, \"a\" => 2, true => 3, _ => 0 } }",
+        ] {
+            assert_eq!(codes(&[ok]), Vec::<&str>::new(), "{ok}");
+        }
+        for ko in [
+            "fn(x: int): int { match x { 1 => 1 } }",
+            "fn(x: bool): int { match x { true => 1 } }",
+            "fn(x: \"a\" | \"b\"): int { match x { \"a\" => 1 } }",
+        ] {
+            assert_eq!(codes(&[ko]), vec!["T033"], "{ko}");
+        }
+    }
+
+    /// A lone literal type (`let x <- 1;`) is widened for compatibility.
+    #[test]
+    fn literal_pattern_against_a_lone_literal_type() {
+        let stmts = ["let x <- 1;", "match x { 2 => 1, _ => 0 }"];
+        assert_eq!(codes(&stmts), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn literal_pattern_errors() {
+        for (code, program) in [
+            ("T034", "fn(x: int): int { match x { \"a\" => 1, _ => 0 } }"),
+            ("T034", "fn(x: num): int { match x { 1 => 1, _ => 0 } }"),
+            ("T071", "fn(x: int): int { match x { 1 => 1, 1 => 2, _ => 0 } }"),
+            ("T072", "fn(x: [3, int]): int { match x { 1 => 1, _ => 0 } }"),
+        ] {
+            assert_eq!(codes(&[program]), vec![code], "{program}");
+        }
     }
 }

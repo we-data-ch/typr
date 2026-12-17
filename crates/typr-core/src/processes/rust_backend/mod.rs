@@ -1596,7 +1596,11 @@ impl Emitter {
         let at = at.as_ref();
         let sty = self.ty_of(scrutinee);
         let mut s = self.expr(scrutinee, &IrType::Unknown);
-        if sty == IrType::Char {
+        // A literal union (`"north" | "south"`) is a `String` too, whatever `sty` says.
+        let on_strings = arms
+            .iter()
+            .any(|a| matches!(&a.pattern, Pattern::Lit(l) if matches!(l.kind, ExprKind::Str(_))));
+        if sty == IrType::Char || on_strings {
             s = format!("{s}.as_str()");
         }
         let mut out = format!("match {s} {{\n");
@@ -1647,6 +1651,12 @@ impl Emitter {
             let body = self.branch(&arm.body, want);
             self.scopes.pop();
             let _ = writeln!(out, "    {pat} => {{\n{}\n    }}", indent(&indent(&body)));
+        }
+        // rustc cannot tell that the literals cover a literal union (`"a" | "b"` is a `String`).
+        let has_literal = arms.iter().any(|a| matches!(a.pattern, Pattern::Lit(_)));
+        let has_catch_all = arms.iter().any(|a| matches!(a.pattern, Pattern::Bind(_)));
+        if has_literal && !has_catch_all && sty != IrType::Bool {
+            out.push_str("    _ => panic!(\"match: no branch for this value\"),\n");
         }
         out.push('}');
         out

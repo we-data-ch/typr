@@ -20,7 +20,7 @@ Snapshot <- function(objects, time, .spread = NULL) {
 as.Snapshot <- function(x) {
   if (!inherits(x, "Snapshot")) class(x) <- c("Snapshot", "list")
   x <- validate_Snapshot(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Snapshot <- function(x) {
@@ -51,7 +51,7 @@ StoryBoard <- function(objects, snapshots, .spread = NULL) {
 as.StoryBoard <- function(x) {
   if (!inherits(x, "StoryBoard")) class(x) <- c("StoryBoard", "list")
   x <- validate_StoryBoard(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_StoryBoard <- function(x) {

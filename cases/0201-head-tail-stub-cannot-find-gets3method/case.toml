@@ -1,0 +1,6 @@
+title = "`head`/`tail` defaults call `getS3method` unqualified and fail under `typr run`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-17"
+origin = "perso"

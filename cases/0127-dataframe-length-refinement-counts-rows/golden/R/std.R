@@ -273,10 +273,12 @@ factor <- function(a, ...) UseMethod("factor")
 annotate_factor <- function(a, ...) UseMethod("annotate_factor")
 nlevels <- function(a, ...) UseMethod("nlevels")
 
-# User validator hook for record types: `as.T` calls validate() after the
-# internal validate_T. Default is identity; users extend it with validate.T.
-validate <- function(x, ...) UseMethod("validate")
-validate.default <- function(x) x
+# User validator hook for record types: `as.T` calls typr_validate() after the
+# internal validate_T. Default is identity; users extend it with typr_validate.T.
+# Not called `validate`: that name belongs to user code (and to packages such as
+# typrtools that export a `validate()` of their own).
+typr_validate <- function(x, ...) UseMethod("typr_validate")
+typr_validate.default <- function(x, ...) x
 
 # --- Méthodes par défaut et types de base ---
 
@@ -751,22 +753,22 @@ print.typed_vec <- function(x, ...) {
 }
 
 # --- Option ---
-# .Some(v)/.None transpile to structure(list('Some', body = v), class =
+# .Some(v)/.None transpile to structure(list('Some', value = v), class =
 # c('Some', 'Option', 'Tag', 'list')) / structure(list('None'), class =
 # c('None', 'Option', 'Tag', 'list')) — see the union variant constructor
 # pipeline. Both variants share the 'Option' class, so a single method
 # dispatching on it (rather than separate .Some/.None methods) covers both.
 
 unwrap.Option <- function(value, ...) {
-  if (inherits(value, "Some")) value$body else stop("The value is not unwrappable.")
+  if (inherits(value, "Some")) value$value else stop("The value is not unwrappable.")
 }
 
 expect.Option <- function(value, msg, ...) {
-  if (inherits(value, "Some")) value$body else stop(msg)
+  if (inherits(value, "Some")) value$value else stop(msg)
 }
 
 unwrap_or.Option <- function(value, alternative, ...) {
-  if (inherits(value, "Some")) value$body else alternative
+  if (inherits(value, "Some")) value$value else alternative
 }
 
 is_some.Option <- function(value, ...) inherits(value, "Some")
@@ -1012,7 +1014,7 @@ to_native.list <- function(x, ...) {
   result
 }
 
-to_native.Some  <- function(x, ...) to_native(x$body)
+to_native.Some  <- function(x, ...) to_native(x$value)
 to_native.None  <- function(x, ...) NULL
 to_native.State <- function(x, ...) to_native(get.State(x))
 
@@ -1087,11 +1089,11 @@ from_nullable.default <- function(x, ...) {
   if (is.null(x))
     structure(list("None"), class = c("None", "Option", "Tag", "list"))
   else
-    structure(list("Some", body = x), class = c("Some", "Option", "Tag", "list"))
+    structure(list("Some", value = x), class = c("Some", "Option", "Tag", "list"))
 }
 
 to_nullable <- function(x, ...) UseMethod("to_nullable")
-to_nullable.Option <- function(x, ...) if (inherits(x, "Some")) x$body else NULL
+to_nullable.Option <- function(x, ...) if (inherits(x, "Some")) x$value else NULL
 to_nullable.default <- function(x, ...) x
 
 # Foreign: identity function that serves as the runtime root for opaque Foreign<T> aliases.

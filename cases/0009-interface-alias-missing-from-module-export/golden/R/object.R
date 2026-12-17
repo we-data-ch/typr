@@ -16,7 +16,7 @@ Id <- function(id, .spread = NULL) {
 as.Id <- function(x) {
   if (!inherits(x, "Id")) class(x) <- c("Id", "list")
   x <- validate_Id(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Id <- function(x) {
@@ -41,7 +41,7 @@ Object <- function(id, .spread = NULL) {
 as.Object <- function(x) {
   if (!inherits(x, "Object")) class(x) <- c("Object", "list")
   x <- validate_Object(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Object <- function(x) {

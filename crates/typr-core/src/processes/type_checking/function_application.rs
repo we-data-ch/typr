@@ -1168,6 +1168,24 @@ fn literal_index(t: &Type) -> Option<i64> {
     }
 }
 
+/// Whether the declared return type of a call says nothing about its length, so
+/// that [`known_effect_call`] may refine it. The standard library declares
+/// these primitives with such types (`length -> int`, `head -> [#M, T]`).
+/// An `int` returned by a user's own `length` is left as declared.
+fn has_unknown_length(var: &Var, context: &Context, result: &Type) -> bool {
+    match result {
+        Type::Any(_) => true,
+        Type::Integer(crate::components::r#type::tint::Tint::Unknown, _) => {
+            var.get_name() == "length" && !context.typing_context.name_exists_outside_of_std("length")
+        }
+        Type::Vec(..) => {
+            matches!(var.get_name().as_str(), "head" | "tail")
+                && result.vec_length().is_some_and(|n| literal_index(&n).is_none())
+        }
+        _ => false,
+    }
+}
+
 /// Declared effects of a few base-R primitives on a vector's length
 /// (refined_types_plan.md, phase 7). These functions live in `base.ty`, which
 /// is doc-only, so the compiler sees them as untyped (`Any`); the effect is
@@ -1223,7 +1241,7 @@ pub fn apply_from_variable(var: Var, context: &Context, parameters: &[Lang], h: 
     }
     let mut result = apply_from_variable_inner(var.clone(), context, parameters, h);
     DEPTH.with(|d| d.set(d.get() - 1));
-    if matches!(result.value, Type::Any(_)) {
+    if has_unknown_length(&var, context, &result.value) {
         if let Some(len) = known_effect_call(&var, context, parameters) {
             result.value = len;
         }

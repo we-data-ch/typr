@@ -33,7 +33,7 @@ Scene <- function(animations, background, fps, height, objects, time, width, .sp
 as.Scene <- function(x) {
   if (!inherits(x, "Scene")) class(x) <- c("Scene", "Snapshot", "list")
   x <- validate_Scene(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Scene <- function(x) {

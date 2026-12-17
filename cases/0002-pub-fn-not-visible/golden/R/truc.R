@@ -14,7 +14,7 @@ Object <- function(a, b, .spread = NULL) {
 as.Object <- function(x) {
   if (!inherits(x, "Object")) class(x) <- c("Object", "list")
   x <- validate_Object(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Object <- function(x) {

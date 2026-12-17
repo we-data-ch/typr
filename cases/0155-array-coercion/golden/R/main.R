@@ -16,7 +16,7 @@ as.Batch <- function(x) {
     class(x) <- c("Batch", "list")
   }
   x <- validate_Batch(x)
-  x <- validate(x)
+  x <- typr_validate(x)
   x
 }
 validate_Batch <- function(x) {
