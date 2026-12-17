@@ -267,7 +267,10 @@ unused <- function() typr_fail(\"a\", \"b\")
 ";
 
     fn base(name: &str) -> bool {
-        matches!(name, "max" | "anyNA" | "stop" | "structure" | "c" | "list" | "as.integer")
+        matches!(
+            name,
+            "max" | "anyNA" | "stop" | "structure" | "c" | "list" | "as.integer"
+        )
     }
 
     #[test]

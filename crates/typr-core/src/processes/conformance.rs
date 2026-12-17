@@ -348,7 +348,11 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
     let mut contract = Contract::default();
     let mut errors = Vec::new();
     // The file's `use spec::…;` apply to its module blocks as well.
-    let file_uses: Vec<Lang> = statements(lang).into_iter().filter(|s| is_contract_use(s)).cloned().collect();
+    let file_uses: Vec<Lang> = statements(lang)
+        .into_iter()
+        .filter(|s| is_contract_use(s))
+        .cloned()
+        .collect();
     for statement in statements(lang) {
         match statement {
             Lang::Signature {
@@ -364,12 +368,9 @@ pub fn split(lang: &Lang) -> (Contract, Vec<TypRError>) {
             }),
             Lang::TestBlock { .. } => contract.tests.push(statement.clone()),
             s if is_contract_use(s) => contract.uses.push(s.clone()),
-            Lang::ModuleImport { .. } | Lang::UseModule { .. } => {
-                errors.push(TypRError::type_error(TypeError::ContractImport(
-                    import_text(statement),
-                    statement.get_help_data(),
-                )))
-            }
+            Lang::ModuleImport { .. } | Lang::UseModule { .. } => errors.push(TypRError::type_error(
+                TypeError::ContractImport(import_text(statement), statement.get_help_data()),
+            )),
             Lang::Module {
                 name, body, help_data, ..
             } => {
@@ -430,15 +431,15 @@ fn module_block(
                     module.uses.push(u.clone());
                 }
             }
-            Lang::ModuleImport { .. } | Lang::UseModule { .. } => {
-                errors.push(TypRError::type_error(TypeError::ContractImport(
-                    import_text(item),
-                    item.get_help_data(),
-                )))
-            }
-            Lang::Let { variable, help_data, .. } => errors.push(TypRError::type_error(
-                TypeError::ContractBody(format!("{}::{}", name, name_of(variable)), help_data.clone()),
+            Lang::ModuleImport { .. } | Lang::UseModule { .. } => errors.push(TypRError::type_error(
+                TypeError::ContractImport(import_text(item), item.get_help_data()),
             )),
+            Lang::Let {
+                variable, help_data, ..
+            } => errors.push(TypRError::type_error(TypeError::ContractBody(
+                format!("{}::{}", name, name_of(variable)),
+                help_data.clone(),
+            ))),
             other => errors.push(TypRError::type_error(TypeError::ContractBody(
                 format!("{}::{}", name, other.simple_print()),
                 other.get_help_data(),
@@ -477,7 +478,9 @@ fn in_dependency_order(declarations: &[Lang]) -> Vec<Lang> {
         .iter()
         .enumerate()
         .map(|(i, d)| {
-            let Lang::Alias { target_type, .. } = d else { return Vec::new() };
+            let Lang::Alias { target_type, .. } = d else {
+                return Vec::new();
+            };
             let words: Vec<String> = target_type
                 .pretty()
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -581,8 +584,12 @@ pub fn redeclared(contract: &Contract, program: &Lang) -> Vec<TypRError> {
         .collect();
     // A module of `TypR/` that declares a type its block declares: the type is `spec::m::T`.
     for statement in statements(program) {
-        let Lang::Module { name, body, .. } = statement else { continue };
-        let Some(block) = contract.modules.iter().find(|m| &m.name == name) else { continue };
+        let Lang::Module { name, body, .. } = statement else {
+            continue;
+        };
+        let Some(block) = contract.modules.iter().find(|m| &m.name == name) else {
+            continue;
+        };
         let block_types: Vec<String> = declared_types(&block.types.iter().collect::<Vec<_>>())
             .into_iter()
             .map(|(n, _)| n)
@@ -852,7 +859,10 @@ mod tests {
         let program = parse_from_string("let c <- fn(p: Circle): Circle { p };", "TypR/main.ty");
         let checked = typing_with_errors(&Context::default(), &weave(&contract, program));
         assert!(!checked.has_errors(), "{:?}", checked.get_errors());
-        let alone = standalone(&contract, parse_from_string("type Pair <- [2, Circle];\n", "spec/pair.spec.ty"));
+        let alone = standalone(
+            &contract,
+            parse_from_string("type Pair <- [2, Circle];\n", "spec/pair.spec.ty"),
+        );
         let checked = typing_with_errors(&Context::default(), &alone);
         assert!(!checked.has_errors(), "{:?}", checked.get_errors());
         // Checking `coords.spec.ty` alone: the other file's `Circle` needs this file's `Coords`.
@@ -861,7 +871,10 @@ mod tests {
             "spec/circle.spec.ty",
         ))
         .0;
-        let alone = standalone(&circle, parse_from_string("type Coords <- [2, int];\n", "spec/coords.spec.ty"));
+        let alone = standalone(
+            &circle,
+            parse_from_string("type Coords <- [2, int];\n", "spec/coords.spec.ty"),
+        );
         let checked = typing_with_errors(&Context::default(), &alone);
         assert!(!checked.has_errors(), "{:?}", checked.get_errors());
     }
@@ -901,7 +914,8 @@ mod tests {
 
     #[test]
     fn a_private_promised_member_is_t068() {
-        let body = "  @pub let origin <- fn(): Coords { [0, 0] };\n  let shift <- fn(p: Coords, q: Coords): Coords { p + q };";
+        let body =
+            "  @pub let origin <- fn(): Coords { [0, 0] };\n  let shift <- fn(p: Coords, q: Coords): Coords { p + q };";
         assert_eq!(codes(COORDS, &coords_module(body)), vec!["T068"]);
     }
 

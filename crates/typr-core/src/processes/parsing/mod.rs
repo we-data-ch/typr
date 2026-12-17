@@ -974,11 +974,8 @@ fn import_from_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
 }
 
 fn assign(s: Span) -> IResult<Span, Vec<Lang>> {
-    if let Ok((rest, (root, field))) = (
-        variable,
-        preceded(terminated(tag("."), multispace0), variable),
-    )
-        .parse(s.clone())
+    if let Ok((rest, (root, field))) =
+        (variable, preceded(terminated(tag("."), multispace0), variable)).parse(s.clone())
     {
         let dot_rest = rest.fragment();
         if dot_rest.trim_start().starts_with("<-") || dot_rest.trim_start().starts_with("=") {

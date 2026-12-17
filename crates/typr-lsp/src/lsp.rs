@@ -1750,7 +1750,11 @@ let x <- pi;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(module_diags.is_empty(), "{:?}", messages(&module_diags));
         let all = messages(&contract_diags);
-        assert!(all.iter().any(|m| m.contains("`coords::origin` is promised by the contract")), "{all:?}");
+        assert!(
+            all.iter()
+                .any(|m| m.contains("`coords::origin` is promised by the contract")),
+            "{all:?}"
+        );
     }
 
     /// `documentSymbol` must report top-level `let`/`module`/`type` symbols,

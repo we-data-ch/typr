@@ -1231,11 +1231,7 @@ fn else_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 fn else_exp_impl(s: Span) -> IResult<Span, Lang> {
-    let res = (
-        terminated(tag("else"), multispace0),
-        branch_block,
-    )
-        .parse(s);
+    let res = (terminated(tag("else"), multispace0), branch_block).parse(s);
     match res {
         Ok((s, (_else, exp))) => Ok((s, exp)),
         Err(r) => Err(r),
@@ -1995,7 +1991,7 @@ fn element_operator_token(s: Span) -> IResult<Span, LangToken> {
                 let rest = s.fragment();
                 if rest.starts_with("::{") {
                     Op::RecordExtend(HelpData::default())
-                } else if rest.starts_with(":{" ) {
+                } else if rest.starts_with(":{") {
                     Op::RecordUpdate(HelpData::default())
                 } else {
                     op

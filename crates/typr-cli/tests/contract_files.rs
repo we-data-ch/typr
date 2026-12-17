@@ -48,7 +48,11 @@ const CONFORMING: &str = "let distance <- fn(a: Meters, b: Meters): int { a + b 
 #[test]
 fn a_typr_file_checked_alone_sees_the_contract_types() {
     let project = scaffold("typr_file", CONFORMING);
-    fs::write(project.join("TypR/geo.ty"), "let keep <- fn(a: Meters): Meters { a };\n").unwrap();
+    fs::write(
+        project.join("TypR/geo.ty"),
+        "let keep <- fn(a: Meters): Meters { a };\n",
+    )
+    .unwrap();
     for file in ["TypR/main.ty", "TypR/geo.ty"] {
         let result = typr(&project, &["check", file]);
         assert_eq!(result.status.code(), Some(0), "{file}: {}", text(&result));
@@ -61,7 +65,11 @@ fn a_typr_file_redeclaring_a_contract_type_fails() {
     let project = scaffold("redeclared", &format!("type Meters <- int;\n{CONFORMING}"));
     let result = typr(&project, &["check", "TypR/main.ty"]);
     assert_eq!(result.status.code(), Some(1), "{}", text(&result));
-    assert!(text(&result).contains("already declared by a contract file"), "{}", text(&result));
+    assert!(
+        text(&result).contains("already declared by a contract file"),
+        "{}",
+        text(&result)
+    );
     let _ = fs::remove_dir_all(&project);
 }
 
@@ -84,10 +92,18 @@ fn a_contract_file_is_checked_before_the_code_exists() {
 #[test]
 fn a_contract_file_with_a_body_fails() {
     let project = scaffold("body", CONFORMING);
-    fs::write(project.join("spec/bad.spec.ty"), "let helper <- fn(a: int): int { a };\n").unwrap();
+    fs::write(
+        project.join("spec/bad.spec.ty"),
+        "let helper <- fn(a: int): int { a };\n",
+    )
+    .unwrap();
     let result = typr(&project, &["check", "spec/bad.spec.ty"]);
     assert_eq!(result.status.code(), Some(1), "{}", text(&result));
-    assert!(text(&result).contains("is defined in a contract file"), "{}", text(&result));
+    assert!(
+        text(&result).contains("is defined in a contract file"),
+        "{}",
+        text(&result)
+    );
     let _ = fs::remove_dir_all(&project);
 }
 

@@ -282,8 +282,7 @@ fn pipe_op(s: Span) -> IResult<Span, Span> {
     // note on `op()` below. `..` is only alive as the dedicated *nominal
     // spread* field prefix (`Point:{ ..source }`), parsed by
     // `spread_field` in `parsing/elements.rs`, never through this combinator.
-    alt((tag("|>"), tag("::"), tag("."), tag("$")))
-    .parse(s)
+    alt((tag("|>"), tag("::"), tag("."), tag("$"))).parse(s)
 }
 
 pub fn op(s: Span) -> IResult<Span, Op> {

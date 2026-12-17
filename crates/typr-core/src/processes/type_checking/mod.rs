@@ -417,7 +417,13 @@ fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     let right_type = right_tc.value;
 
     // `.value` and `$value` are read-only tag payload accessors.
-    if let Lang::Operator { operator: Op::Dollar(_), rhs: object, lhs: field, .. } = left_expr.as_ref() {
+    if let Lang::Operator {
+        operator: Op::Dollar(_),
+        rhs: object,
+        lhs: field,
+        ..
+    } = left_expr.as_ref()
+    {
         let field_name = match field.as_ref() {
             Lang::Variable { name, .. } | Lang::Char { value: name, .. } => Some(name.as_str()),
             _ => None,
@@ -655,7 +661,9 @@ fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
                 .ok()
                 .map(|t| ArgumentType::new(name, &t)),
             Lang::Signature {
-                identifier, target_type, ..
+                identifier,
+                target_type,
+                ..
             } if is_contract => Some(ArgumentType::new(
                 &identifier.get_name(),
                 &reduce_type(&typing_context.context, target_type),
@@ -938,10 +946,7 @@ fn generalize_anonymous_record_literal(ty: Type) -> Type {
             Type::Record(fields, h)
         }
         Type::Tuple(types, h) => {
-            let types = types
-                .into_iter()
-                .map(generalize_anonymous_record_literal)
-                .collect();
+            let types = types.into_iter().map(generalize_anonymous_record_literal).collect();
             Type::Tuple(types, h)
         }
         Type::Vec(kind, length, inner, h) => {
@@ -977,26 +982,40 @@ fn field_write_retype(context: &Context, target: &Lang, value_type: &Type) -> Op
                 changed.then(|| Type::Record(fields, h))
             }
             (Type::Exact(inner, h), Some((_, _))) => {
-                retype_record_field(context, &inner, chain, value_type)
-                    .map(|inner| Type::Exact(Box::new(inner), h))
+                retype_record_field(context, &inner, chain, value_type).map(|inner| Type::Exact(Box::new(inner), h))
             }
             _ => None,
         }
     }
 
-    let Lang::Operator { rhs: object, lhs: field, .. } = target else {
+    let Lang::Operator {
+        rhs: object,
+        lhs: field,
+        ..
+    } = target
+    else {
         return None;
     };
     let mut chain = Vec::new();
     let mut current = target;
-    while let Lang::Operator { operator: Op::Dollar(_), rhs, lhs, .. } = current {
-        let Lang::Variable { name, .. } = lhs.as_ref() else { return None };
+    while let Lang::Operator {
+        operator: Op::Dollar(_),
+        rhs,
+        lhs,
+        ..
+    } = current
+    {
+        let Lang::Variable { name, .. } = lhs.as_ref() else {
+            return None;
+        };
         chain.push(name.clone());
         current = rhs;
     }
     chain.reverse();
     let root = Var::from_language(current.clone())?;
-    let Lang::Variable { name: _, .. } = field.as_ref() else { return None };
+    let Lang::Variable { name: _, .. } = field.as_ref() else {
+        return None;
+    };
     let current_type = context.get_type_from_variable(&root).ok()?;
     let record = retype_record_field(context, &current_type, &chain, value_type)?;
     Some((root.set_type(record.clone()), record))

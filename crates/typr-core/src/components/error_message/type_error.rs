@@ -33,7 +33,10 @@ impl MissingBranches {
             }
             MissingBranches::Values { open, .. } => {
                 let open: Vec<String> = open.iter().map(|t| format!("`{t}`")).collect();
-                format!("Non-exhaustive match: a match on {} needs a catch-all branch", open.join(", "))
+                format!(
+                    "Non-exhaustive match: a match on {} needs a catch-all branch",
+                    open.join(", ")
+                )
             }
         }
     }
@@ -581,7 +584,10 @@ impl TypeError {
                 format!("A contract file declares, it does not define: `{}` has a body", name)
             }
             TypeError::ContractModuleMissing(module, _) => {
-                format!("The contract describes module `{}`, and TypR/ has no such module", module)
+                format!(
+                    "The contract describes module `{}`, and TypR/ has no such module",
+                    module
+                )
             }
             TypeError::ContractPrivate(name, _) => {
                 format!("`{}` is promised by the contract, and it is not public", name)
@@ -611,21 +617,21 @@ impl TypeError {
                     promised.pretty()
                 )
             }
-            TypeError::TagWithoutValue { bare_names, non_tag_names, union_type, .. } => {
-                if bare_names.len() == 1 && non_tag_names.is_empty()
+            TypeError::TagWithoutValue {
+                bare_names,
+                non_tag_names,
+                union_type,
+                ..
+            } => {
+                if bare_names.len() == 1
+                    && non_tag_names.is_empty()
                     && union_type.pretty() == format!(".{}", bare_names[0].trim_start_matches('.'))
                 {
                     format!("`.{}` carries no value", bare_names[0].trim_start_matches('.'))
                 } else if !bare_names.is_empty() {
-                    format!(
-                        "not every variant of {} carries a value",
-                        union_type.pretty()
-                    )
+                    format!("not every variant of {} carries a value", union_type.pretty())
                 } else {
-                    format!(
-                        "`$value` reads a tag, and {} is not only tags",
-                        union_type.pretty()
-                    )
+                    format!("`$value` reads a tag, and {} is not only tags", union_type.pretty())
                 }
             }
             TypeError::TagValueReadOnly(_) => "the value of a tag is read-only".to_string(),
@@ -1540,11 +1546,14 @@ impl ErrorMsg for TypeError {
                     .help("`$` reads a field of a record (`list { ... }`), a module or a data frame.")
                     .build()
             }
-            TypeError::TagWithoutValue { bare_names, non_tag_names, union_type, help_data } => {
+            TypeError::TagWithoutValue {
+                bare_names,
+                non_tag_names,
+                union_type,
+                help_data,
+            } => {
                 let ((file_name, text), pos) = safe_file_pos(&help_data, 5);
-                if bare_names.len() == 1 && non_tag_names.is_empty()
-                    && matches!(union_type, Type::Tag(_, _, _))
-                {
+                if bare_names.len() == 1 && non_tag_names.is_empty() && matches!(union_type, Type::Tag(_, _, _)) {
                     let name = bare_names[0].trim_start_matches('.');
                     SingleBuilder::new(file_name, text)
                         .pos(pos)
@@ -1553,7 +1562,11 @@ impl ErrorMsg for TypeError {
                         .help("a bare tag has nothing to read; test it with `match` instead")
                         .build()
                 } else if !bare_names.is_empty() {
-                    let shown = bare_names.iter().map(|n| format!("`.{}` carries no value", n.trim_start_matches('.'))).collect::<Vec<_>>().join("; ");
+                    let shown = bare_names
+                        .iter()
+                        .map(|n| format!("`.{}` carries no value", n.trim_start_matches('.')))
+                        .collect::<Vec<_>>()
+                        .join("; ");
                     SingleBuilder::new(file_name, text)
                         .pos(pos)
                         .text(format!("not every variant of {} carries a value", union_type.pretty()))
@@ -1561,10 +1574,17 @@ impl ErrorMsg for TypeError {
                         .help("match o { .Some(n) => n, .None => ... }")
                         .build()
                 } else {
-                    let shown = non_tag_names.iter().map(|t| format!("`{}` is not a tag", t.pretty())).collect::<Vec<_>>().join("; ");
+                    let shown = non_tag_names
+                        .iter()
+                        .map(|t| format!("`{}` is not a tag", t.pretty()))
+                        .collect::<Vec<_>>()
+                        .join("; ");
                     SingleBuilder::new(file_name, text)
                         .pos(pos)
-                        .text(format!("`$value` reads a tag, and {} is not only tags", union_type.pretty()))
+                        .text(format!(
+                            "`$value` reads a tag, and {} is not only tags",
+                            union_type.pretty()
+                        ))
                         .pos_text(shown)
                         .help("match m { .Aa(n) => ..., c as char => ... }")
                         .build()

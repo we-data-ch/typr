@@ -428,7 +428,10 @@ mod tests {
         );
 
         fake_package(&lib, "roxygen2");
-        assert_eq!(scan(std::slice::from_ref(&lib), &REQUIRED_PACKAGES), vec!["testthat".to_string()]);
+        assert_eq!(
+            scan(std::slice::from_ref(&lib), &REQUIRED_PACKAGES),
+            vec!["testthat".to_string()]
+        );
 
         fake_package(&lib, "testthat");
         assert!(scan(std::slice::from_ref(&lib), &REQUIRED_PACKAGES).is_empty());
@@ -443,7 +446,10 @@ mod tests {
 
         assert!(scan(std::slice::from_ref(&lib), &["testthat"]).is_empty());
         assert!(scan(std::slice::from_ref(&lib), &[]).is_empty());
-        assert_eq!(scan(std::slice::from_ref(&lib), &["devtools"]), vec!["devtools".to_string()]);
+        assert_eq!(
+            scan(std::slice::from_ref(&lib), &["devtools"]),
+            vec!["devtools".to_string()]
+        );
 
         fs::remove_dir_all(&lib).unwrap();
     }

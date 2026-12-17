@@ -229,8 +229,7 @@ fn export_with_annotations(context: &Context, program: &Lang) -> (Schema, Vec<(S
         let meta = grouped(&annotations);
         let coercer = meta.contains_key("coerce").then(|| format!("coerce_{}", found.name));
         lines.push((found.key(), annotations));
-        let mut declaration =
-            exporter.declaration(&scope, found.target, found.generics.clone(), meta);
+        let mut declaration = exporter.declaration(&scope, found.target, found.generics.clone(), meta);
         declaration.exported = found.is_public;
         declaration.generated = Generated {
             constructor: found.is_public.then(|| found.name.clone()),
@@ -639,7 +638,13 @@ impl Exporter {
         members.retain(|m| !matches!(m, Type::NA(_) | Type::Null(_)));
 
         let mut node = match members.as_slice() {
-            [] if na => return Node { null, optional: true, ..leaf("na") },
+            [] if na => {
+                return Node {
+                    null,
+                    optional: true,
+                    ..leaf("na")
+                }
+            }
             [] => return leaf("null"),
             [only] => self.node(scope, only, expanding),
             _ => {

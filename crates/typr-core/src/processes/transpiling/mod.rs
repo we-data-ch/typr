@@ -1132,7 +1132,12 @@ impl Lang {
 
     #[inline(never)]
     fn to_r_record_update(&self, cont: &Context) -> (String, Context) {
-        let Lang::Operator { rhs: receiver, lhs: literal, .. } = self else {
+        let Lang::Operator {
+            rhs: receiver,
+            lhs: literal,
+            ..
+        } = self
+        else {
             unreachable!("to_r_record_update: called on a non-matching expression")
         };
         let Lang::List { value: fields, .. } = literal.as_ref() else {
@@ -1168,10 +1173,11 @@ impl Lang {
         let e2 = (**e2).clone();
         let t1 = typing(cont, &e1).value;
         let val = match (t1.clone(), e2.clone()) {
-            (_, Lang::Variable { name, .. }) if name == "value"
-                && flatten_operator_union(&t1.clone().reduce(cont))
-                    .iter()
-                    .any(|member| matches!(member, Type::Tag(_, _, _))) =>
+            (_, Lang::Variable { name, .. })
+                if name == "value"
+                    && flatten_operator_union(&t1.clone().reduce(cont))
+                        .iter()
+                        .any(|member| matches!(member, Type::Tag(_, _, _))) =>
             {
                 format!("{}[[\"value\"]]", e1.to_r(cont).0)
             }

@@ -15,8 +15,8 @@ use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
-use crate::utils::builder;
 use crate::processes::type_checking::flatten_operator_union;
+use crate::utils::builder;
 /// Whether `ty` contains at least one tag variant.
 pub fn contains_tag(context: &Context, ty: &Type) -> bool {
     let reduced = ty.reduce(context);
