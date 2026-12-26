@@ -1,0 +1,6 @@
+# A user function whose first parameter is a `State<int>` type-checks, but its
+# S3 method is named after a synthetic class (`State0`) that no value carries.
+let inc <- fn(c: State<int>): int { set(c, get(c) + 1); get(c) };
+let s <- state(41000);
+print(inc(s));
+print("reached end");

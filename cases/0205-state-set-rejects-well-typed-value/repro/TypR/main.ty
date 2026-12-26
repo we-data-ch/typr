@@ -1,0 +1,15 @@
+# Every write below is well typed, but the new value's R class vector differs
+# from the one of the initial value.
+let either: State<int | char> <- state(0);
+set(either, "from union");
+print(get(either));
+
+let word: State<char> <- state("a");
+set(word, paste0("from ", "base R"));
+print(get(word));
+
+let size: State<int> <- state(0);
+set(size, length([1, 2, 3]));
+update(size, fn(n: int): int { n + 41000 });
+print(get(size));
+print("reached end");

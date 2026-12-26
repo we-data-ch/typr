@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_not_contain = "State type mismatch"
+[[rule]]
+file = "@run"
+must_contain = "from union"
+[[rule]]
+file = "@run"
+must_contain = "from base R"
+[[rule]]
+file = "@run"
+must_contain = "41003"
+[[rule]]
+file = "@run"
+must_contain = "reached end"

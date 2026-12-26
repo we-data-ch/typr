@@ -1,7 +1,7 @@
 title = "`generic_functions.R` émet (et le NAMESPACE exporte) les stubs de toute la std : `print`, `expect_false`… masquent base/testthat"
 cmd = "build"
 layer = "transpile"
-status = "open"
+status = "fixed"
 created = "2026-12-03"
 origin = "typrtools2"
 checked = false

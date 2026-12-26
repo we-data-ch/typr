@@ -1,0 +1,13 @@
+# exit=101
+
+## stdout/stderr
+
+  Parsing... done (5 ms)
+  Type checking...
+thread 'main' (173838) panicked at crates/typr-core/src/components/type/mod.rs:1414:18:
+The type element Alias("Shape", [], false, HelpData { offset: 193, end: 193, file_name: "TypR/main.ty" }) is not yet implemented
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+## R généré
+

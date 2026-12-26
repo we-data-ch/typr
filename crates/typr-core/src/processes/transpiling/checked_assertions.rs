@@ -98,7 +98,9 @@ fn checked_descriptor(context: &Context, typ: &Type) -> Option<String> {
                 };
                 return Some(descriptor.to_string());
             }
-            let head = context.get_class(typ);
+            // Unquoted: the dispatch class, the one an opaque value carries
+            // (`State`, not the auto-numbered `State0`).
+            let head = format!("'{}'", context.get_class_unquoted(typ));
             // `get_class`'s fallback for anything it can't resolve to a
             // registered alias is a literal `'default'`/`'Any'` — that's a
             // dispatch suffix, not a class any real value carries, so

@@ -1,0 +1,7 @@
+# An annotation whose alias takes another alias as type argument crashed the
+# compiler (`Shape` inside `State<..>` / `Option<..>`).
+type Shape <- .Circle(num) | .Square(num);
+let cell: State<Shape> <- state(.Circle(1.0));
+set(cell, .Square(2.0));
+let maybe: Option<Shape> <- .Some(.Circle(1.0));
+let nested: State<Option<int>> <- state(.None);

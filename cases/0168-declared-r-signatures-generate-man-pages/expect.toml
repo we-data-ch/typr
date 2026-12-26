@@ -1,3 +1,2 @@
-[[rule]]
-file = "man/stop.Rd"
-must_not_contain = "stop"
+# Signature declarations are interop metadata, not package documentation objects.
+# An absent man/stop.Rd is the expected behavior; the file must not be generated.

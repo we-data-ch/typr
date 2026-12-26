@@ -1393,27 +1393,7 @@ impl From<Vec<Type>> for HelpData {
 
 impl From<Type> for HelpData {
     fn from(val: Type) -> Self {
-        match val {
-            Type::Empty(h) => h,
-            Type::Generic(_, h) => h,
-            Type::IndexGen(_, h) => h,
-            Type::Operator(_, _, _, h) => h,
-            Type::Tag(_, _, h) => h,
-            Type::Function(_, _, h) => h,
-            Type::Char(_, h) => h,
-            Type::Integer(_, h) => h,
-            Type::Record(_, h) => h,
-            Type::Boolean(_, h) => h,
-            Type::Vec(_, _, _, h) => h,
-            Type::Number(_, h) => h,
-            Type::Any(h) => h,
-            Type::UnknownFunction(h) => h,
-            Type::Null(h) => h,
-            Type::NA(h) => h,
-            Type::KindedGen(_, _, h) => h,
-            e => panic!("The type element {:?} is not yet implemented", e),
-        }
-        .clone()
+        val.get_help_data()
     }
 }
 

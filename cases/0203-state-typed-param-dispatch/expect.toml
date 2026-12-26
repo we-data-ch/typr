@@ -1,0 +1,17 @@
+# The method must be registered under a class the state value actually carries
+# (`State`), never under the synthetic structural alias `State0`.
+[[rule]]
+file = "R/main.R"
+must_not_contain = "inc.State0"
+
+# Runtime: the call dispatches and returns the new value. The R error text is
+# locale-dependent, so the oracle checks the R call instead.
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"inc\""
+[[rule]]
+file = "@run"
+must_contain = "41001"
+[[rule]]
+file = "@run"
+must_contain = "reached end"

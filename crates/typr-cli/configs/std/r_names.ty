@@ -67,9 +67,6 @@
 #! tier: T1
 #! param x: value to test
 #! ret: TRUE if x is NULL
-#! example: is_null(NULL)   # -> TRUE
-#! example: is_null(42)   # -> FALSE
-@extern(r = "is.null") is_null: (x: Any) -> bool;
 
 #! pkg: base
 #! tier: T1

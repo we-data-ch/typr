@@ -1,8 +1,9 @@
 title = "#N is not enforced across two arguments: [#N, num] accepts lengths 3 and 2"
 cmd = "build"
 layer = "type"
-status = "open"
+status = "fixed"
 created = "2026-10-01"
 origin = "perso"
 checked = false
+test = false
 tags = ["refinement"]

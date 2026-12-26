@@ -1,8 +1,9 @@
 title = "@extern utils::read__csv is emitted verbatim instead of utils::read.csv"
 cmd = "build"
 layer = "transpile"
-status = "open"
+status = "fixed"
 created = "2026-10-01"
 origin = "perso"
 checked = false
+test = false
 tags = ["transpiler"]

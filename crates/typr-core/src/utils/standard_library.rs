@@ -8,9 +8,11 @@ use crate::components::r#type::Type;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-const BLACKLIST: [&str; 55] = [
+const BLACKLIST: [&str; 57] = [
     "test_that",
     "expect_true",
+    "expect_false",
+    "print",
     "`+`",
     "`*`",
     "`-`",
@@ -69,6 +71,7 @@ const BLACKLIST: [&str; 55] = [
 /// Check if a function name is not in the blacklist of reserved/special functions
 pub fn not_in_blacklist(name: &str) -> bool {
     let hs = BLACKLIST.iter().cloned().collect::<HashSet<&str>>();
+    let name = name.trim_matches('`');
     !hs.contains(name)
         && !name.contains("$")
         && !name.contains("~")

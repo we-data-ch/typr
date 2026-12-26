@@ -1,0 +1,9 @@
+title = "`let x: State<Shape>` / `Option<Shape>` panics the compiler: an alias given as type argument has no `HelpData` conversion"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-25"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system"]

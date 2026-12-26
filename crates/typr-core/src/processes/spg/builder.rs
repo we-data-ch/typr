@@ -176,54 +176,14 @@ fn collect_nodes(lang: &Lang, spg: &mut Spg, module_path: &[String], doc_map: &H
         // standard library's .ty sources. Always publicly visible — that's
         // the entire point of declaring one.
         Lang::Signature {
-            identifier,
             target_type,
             help_data,
             ..
         } => {
-            let name = identifier.name.clone();
-            if name.is_empty() {
-                return;
-            }
-            match target_type {
-                Type::Function(params, ret, _) => {
-                    let id = Node::make_id(&NodeKind::Function, module_path, &name);
-                    spg.add_node(Node {
-                        id,
-                        kind: NodeKind::Function,
-                        name,
-                        module_path: module_path.to_vec(),
-                        visibility: Visibility::Public,
-                        doc: doc_map.get(&help_data.get_offset()).cloned(),
-                        source: source_from_help(help_data),
-                        payload: NodePayload::Function {
-                            params: params
-                                .iter()
-                                .map(|p| (safe_arg_name(p), p.get_type().to_string()))
-                                .collect(),
-                            returns: ret.to_string(),
-                        },
-                        meta: None,
-                    });
-                }
-                Type::Empty(_) => {}
-                other => {
-                    let id = Node::make_id(&NodeKind::Variable, module_path, &name);
-                    spg.add_node(Node {
-                        id,
-                        kind: NodeKind::Variable,
-                        name,
-                        module_path: module_path.to_vec(),
-                        visibility: Visibility::Public,
-                        doc: doc_map.get(&help_data.get_offset()).cloned(),
-                        source: source_from_help(help_data),
-                        payload: NodePayload::Variable {
-                            type_str: other.to_string(),
-                        },
-                        meta: None,
-                    });
-                }
-            }
+            // Interop declarations describe existing R functions. They do not
+            // create package documentation objects or man/<name>.Rd pages.
+            let _ = (target_type, help_data);
+            return;
         }
 
         Lang::Alias {

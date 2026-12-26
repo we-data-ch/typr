@@ -407,6 +407,16 @@ fn collect_named_generics(concrete: &Type, param: &Type, subs: &mut std::collect
                 }
             }
         }
+        // `State<int>` against `State<T>` binds `T` to `int`.
+        Type::Alias(name_p, params_p, _, _) => {
+            if let Type::Alias(name_c, params_c, _, _) = concrete {
+                if name_c == name_p && params_c.len() == params_p.len() {
+                    for (c, p) in params_c.iter().zip(params_p.iter()) {
+                        collect_named_generics(c, p, subs);
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -440,9 +450,19 @@ fn verify_named_generics(
             Some(expected) => concrete.is_subtype_raw(expected, context),
             None => true,
         },
-        Type::IndexGen(_, _) => true,
+        Type::IndexGen(name, _) => match subs.get(name) {
+            Some(expected) => concrete.is_subtype_raw(expected, context),
+            None => true,
+        },
         Type::Vec(_, _, elem_param, _) => {
             if let Type::Vec(_, _, elem_concrete, _) = concrete {
+                if let (Some(size_concrete), Some(size_param)) =
+                    (concrete.vec_length(), param.vec_length())
+                {
+                    if !verify_named_generics(&size_concrete, &size_param, subs, context) {
+                        return false;
+                    }
+                }
                 verify_named_generics(elem_concrete, elem_param, subs, context)
             } else {
                 false
@@ -470,6 +490,18 @@ fn verify_named_generics(
             } else {
                 false
             }
+        }
+        Type::Alias(name_p, params_p, _, _)
+            if matches!(concrete, Type::Alias(name_c, params_c, _, _)
+                if name_c == name_p && params_c.len() == params_p.len()) =>
+        {
+            let Type::Alias(_, params_c, _, _) = concrete else {
+                unreachable!("guarded by the match arm")
+            };
+            params_c
+                .iter()
+                .zip(params_p.iter())
+                .all(|(c, p)| verify_named_generics(c, p, subs, context))
         }
         // Reduce first: an interface-bound slot (e.g. `Eq` in `[#N, Eq]`)
         // arrives here as the raw, unreduced alias, and `is_subtype_raw`'s
@@ -622,7 +654,13 @@ fn try_named_generic_match(all_signatures: &[FunctionType], types: &[Type], cont
             continue;
         }
         let mut subs = std::collections::HashMap::new();
-        for (arg, param) in types.iter().zip(param_types.iter()) {
+        // The first binding of a generic wins, so read the aliases first: the `T`
+        // of `State<T>` is declared by the cell, a bare `value: T` must fit it.
+        let (aliases, others): (Vec<_>, Vec<_>) = types
+            .iter()
+            .zip(param_types.iter())
+            .partition(|(_, param)| matches!(param, Type::Alias(..)));
+        for (arg, param) in aliases.into_iter().chain(others) {
             collect_named_generics(arg, param, &mut subs);
         }
         if subs.is_empty() {

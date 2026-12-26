@@ -831,6 +831,9 @@ impl Context {
     }
 
     pub fn get_class(&self, t: &Type) -> String {
+        if let Type::Tag(name, _, _) = t {
+            return "'".to_string() + name + "'";
+        }
         // `Lovable@A` dispatches and casts as its bound; the id is type-checker only.
         if let Type::Bounded(_, bound, _) = t {
             return self.get_class(bound);
@@ -847,6 +850,9 @@ impl Context {
             }
         }
         let reduced = t.reduce(self);
+        if let Type::Tag(name, _, _) = &reduced {
+            return "'".to_string() + name + "'";
+        }
         if matches!(reduced, Type::Any(_)) {
             if let Type::Alias(name, _, _, _) = t {
                 return "'".to_string() + name + "'";
@@ -856,6 +862,9 @@ impl Context {
     }
 
     pub fn get_class_unquoted(&self, t: &Type) -> String {
+        if let Type::Tag(name, _, _) = t {
+            return name.clone();
+        }
         // `Lovable@A` dispatches and casts as its bound; the id is type-checker only.
         if let Type::Bounded(_, bound, _) = t {
             return self.get_class_unquoted(bound);
@@ -869,8 +878,19 @@ impl Context {
             }
         }
         let reduced = t.reduce(self);
+        if let Type::Tag(name, _, _) = &reduced {
+            return name.clone();
+        }
         if matches!(reduced, Type::Any(_)) {
             if let Type::Alias(name, _, _, _) = t {
+                return name.clone();
+            }
+        }
+        // An opaque alias does not reduce: its values carry the alias name
+        // (`state()` builds a `State`), never the auto-numbered alias (`State0`)
+        // the lookup by type below would find. `Foreign` values carry neither.
+        if let Type::Alias(name, _, _, _) = &reduced {
+            if !self.resolves_to_foreign_alias(name) {
                 return name.clone();
             }
         }

@@ -1,0 +1,4 @@
+# `set` is declared `(s: State<T>, value: T) -> Empty`: with `s: State<int>`,
+# a `char` value must be a type error.
+let s: State<int> <- state(0);
+set(s, "a");

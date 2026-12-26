@@ -347,7 +347,7 @@ impl Var {
                         .iter()
                         .any(|(v, _)| !matches!(v.get_type(), Type::Empty(_)));
                     if is_method {
-                        ".".to_string() + &cont.get_class(&ty).replace("'", "")
+                        ".".to_string() + &cont.get_class_unquoted(&ty)
                     } else {
                         "".to_string()
                     }

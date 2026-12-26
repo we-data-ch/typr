@@ -1,2 +1,9 @@
-
+title = ""
+cmd = "build"
+layer = ""
+status = "fixed"
+created = ""
+origin = ""
+checked = false
+test = false
 tags = ["types"]

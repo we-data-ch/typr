@@ -313,6 +313,28 @@ fn body_char(s: Span) -> IResult<Span, (char, HelpData)> {
 }
 
 pub fn variable_exp(s: Span) -> IResult<Span, (String, HelpData)> {
+    let dotted: IResult<Span, (Span, Span, Span)> = (
+        take_while1(|c: char| c.is_alphanumeric() || c == '_'),
+        tag("."),
+        take_while1(|c: char| c.is_alphanumeric() || c == '_'),
+    )
+        .parse(s.clone());
+    if let Ok((rest, (package, _, member))) = dotted {
+        let package = package.fragment();
+        let member = member.fragment();
+        if *package == "is" && *member == "null" {
+            return Ok((rest, ("is_null".to_string(), s.clone().into())));
+        }
+    }
+    if let Ok((rest, (package, _, (member, member_h)))) = (
+        take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '.'),
+        tag("::"),
+        variable_exp,
+    )
+        .parse(s.clone())
+    {
+        return Ok((rest, (format!("{}::{}", package.fragment(), member), member_h)));
+    }
     // Position of the identifier's first character — `starting_char`'s own
     // HelpData is taken from its *remaining* span, one byte too far.
     let h: HelpData = s.clone().into();
@@ -372,8 +394,23 @@ fn quoted_variable(s: Span) -> IResult<Span, (String, Case, HelpData)> {
     }
 }
 
+fn namespaced_variable(s: Span) -> IResult<Span, (String, Case, HelpData)> {
+    let res = (
+        take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '.'),
+        tag("::"),
+        variable_exp_2,
+    )
+        .parse(s);
+    match res {
+        Ok((rest, (package, _, (member, case, h)))) => {
+            Ok((rest, (format!("{}::{}", package.fragment(), member), case, h)))
+        }
+        Err(err) => Err(err),
+    }
+}
+
 pub fn variable_recognizer(s: Span) -> IResult<Span, (String, HelpData)> {
-    let res = alt((quoted_variable, pascal_case_2, variable_exp_2)).parse(s);
+    let res = alt((namespaced_variable, quoted_variable, pascal_case_2, variable_exp_2)).parse(s);
     match res {
         Ok((s, (s1, _case, h))) => Ok((s, (s1, h))),
         Err(r) => Err(r),

@@ -1,0 +1,9 @@
+title = "A function whose first parameter is a `State<int>` is emitted as S3 method `f.State0`, which no state value matches: type-checks, then `no applicable method` at runtime"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-25"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system"]

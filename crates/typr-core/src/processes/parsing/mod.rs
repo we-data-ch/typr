@@ -1544,8 +1544,12 @@ fn signature_extern_impl(s: Span) -> IResult<Span, Vec<Lang>> {
         .parse(s);
     match res {
         Ok((s, (at, _, pkg_prefix, (name, h), _col, typ, _))) => {
-            let r_name = pkg_prefix.map(|(pkg, _)| format!("{}::{}", pkg, name));
-            let var2 = Var::from_name(&name).set_help_data(h).set_type(typ.clone());
+            let r_name = pkg_prefix.as_ref().map(|(pkg, _)| format!("{}::{}", pkg, name));
+            let typr_name = match &pkg_prefix {
+                Some((pkg, _)) => format!("{}::{}", pkg, name),
+                None => name.clone(),
+            };
+            let var2 = Var::from_name(&typr_name).set_help_data(h).set_type(typ.clone());
             Ok((
                 s,
                 vec![Lang::Signature {

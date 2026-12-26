@@ -805,10 +805,11 @@ nlevels.default <- function(x, ...) length(levels(x))
 
 # --- State ---
 # Real shared mutable state, backed by an R environment (reference type).
-# `version` auto-increments on every set()/update(). The constructor
-# captures class(value) as a per-instance runtime fingerprint; set/update
-# validate new values against it (defense-in-depth; the TypR static type
-# checker is the real guarantee against misuse in well-typed code).
+# `version` auto-increments on every set()/update(). The value's type is
+# checked by the type checker only: comparing class(value) between writes
+# rejected well-typed programs, since values of one TypR type may carry
+# different R classes (`State<int | char>`, tag unions, a bare "character"
+# next to a tagged one).
 #
 # `state` is defined as `state.default` (not a plain function): the project
 # build's generated R/generic_functions.R emits `state <- function(x, ...)
@@ -819,19 +820,12 @@ state.default <- function(value, ...) {
   e <- new.env(parent = emptyenv())
   e$value <- value
   e$version <- 0L
-  e$.tag <- class(value)
   structure(e, class = "State")
 }
 
 get.State <- function(s, ...) s$value
 
 set.State <- function(s, value, ...) {
-  if (!identical(class(value), s$.tag)) {
-    stop(paste0(
-      "State type mismatch: expected ", paste(s$.tag, collapse = "/"),
-      ", got ", paste(class(value), collapse = "/")
-    ))
-  }
   s$value <- value
   s$version <- s$version + 1L
   invisible(NULL)

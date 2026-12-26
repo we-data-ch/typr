@@ -488,6 +488,18 @@ fn native_argument(
         _ => (None, prepared),
     };
     let (code, c2) = inner.to_r(cont);
+    let code = refinement_checks::wrap_obligation(cont, code, &original.get_help_data());
+    let code = if let Some(declared) = declared {
+        let want = declared.refinements_of();
+        let have = typing(cont, prepared).value.refinements_of();
+        if !want.is_trivial() && !have.implies(&want) {
+            refinement_checks::wrap_set(code, &want, &refinement_checks::format_loc(&original.get_help_data()))
+        } else {
+            code
+        }
+    } else {
+        code
+    };
     let code = if lower { format!("to_native({})", code) } else { code };
     let erased = declared.map(|t| is_polymorphic_param(t, cont)).unwrap_or(false);
     let code = if erased { format!("erase({})", code) } else { code };
@@ -1405,6 +1417,12 @@ impl Lang {
             Var::from_language(*exp.clone())
                 .map(|var| {
                     let name = var.get_name();
+                    if let Some((package, member)) = name.split_once("::") {
+                        let r_member = member.replace("__", ".");
+                        let (args, current_cont): (String, Context) =
+                            Translatable::from(cont1.clone()).join(&new_vals, ", ").into();
+                        return (format!("{}::{}({})", package, r_member, args), current_cont);
+                    }
                     let new_name = if &name[0..1] == "%" {
                         format!("`{}`", name.replace("__", "."))
                     } else {
@@ -1766,7 +1784,7 @@ impl Lang {
             variable: expr,
             r#type: ttype,
             expression: body,
-            is_public: _,
+            is_public,
             is_testable: _,
             is_export,
             help_data,
@@ -1923,7 +1941,7 @@ impl Lang {
             r_code + "\n"
         };
         // RFC-TR-032: @export prepends `#' @export` for R package API
-        let code = if *is_export {
+        let code = if *is_export || *is_public {
             format!("#' @export\n{}", code)
         } else {
             code
@@ -3512,13 +3530,29 @@ impl Lang {
         } else {
             expression.to_r(cont).0
         };
+        if matches!(literal_type.as_ref(), Some(typ) if matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _))) {
+            return (format!("as.{}({})", type_name, expr_r), cont.clone());
+        }
+        if let Some(typ) = cont.aliases().find(|(var, _)| var.get_name() == *type_name).map(|(_, typ)| typ.clone()) {
+            if matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _)) {
+                return (format!("as.{}({})", type_name, expr_r), cont.clone());
+            }
+        }
         match literal_type {
             // Inline structural type (`as! [Any, int]` and friends):
             // call the auto-generated `as.ArrayN`-style cast (see
             // `Context::get_type_anotations`) registered for it at
             // typing time, instead of a named `validate_<name>`.
             Some(t) => (format!("{} |> {}", expr_r, cont.get_type_anotation(t)), cont.clone()),
-            None => (format!("validate_{}({})", type_name, expr_r), cont.clone()),
+            None => {
+                let dataframe_alias = cont.aliases().find(|(var, _)| var.get_name() == *type_name)
+                    .and_then(|(_, typ)| matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _)).then_some(true));
+                if dataframe_alias == Some(true) {
+                    (format!("{} |> as.{}()", expr_r, type_name), cont.clone())
+                } else {
+                    (format!("validate_{}({})", type_name, expr_r), cont.clone())
+                }
+            },
         }
     }
 }

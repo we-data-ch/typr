@@ -28,7 +28,7 @@ pub fn signature_expression(
             .unwrap_or(var.clone());
         let mut new_context = context
             .clone()
-            .replace_or_push_var_type(new_var, typ.to_owned(), context);
+            .push_var_type(new_var, typ.to_owned(), context);
         // Recorded for every signature, `@extern` included: the name has no
         // TypR body either way, and the build needs to tell such names apart
         // from ordinary definitions (see `Context::signature_fns`).
@@ -43,7 +43,7 @@ pub fn signature_expression(
         // is alias
         let mut new_context = context
             .clone()
-            .replace_or_push_var_type(var.to_owned(), typ.to_owned(), context);
+            .push_var_type(var.to_owned(), typ.to_owned(), context);
         if let Some(extern_r_name) = r_extern.clone() {
             new_context.extern_fns.push((var.get_name(), extern_r_name));
         }

@@ -1,0 +1,9 @@
+title = '`set(s, "a")` on a `State<int>` type-checks: the `T` of `State<T>` does not constrain a later bare `T` argument'
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-25"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system"]

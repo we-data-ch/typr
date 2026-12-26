@@ -109,6 +109,7 @@ pub fn format(ty: &Type) -> String {
             _ => "char".to_string(),
         },
         Type::Null(_) => "null".to_string(),
+        Type::NA(_) => "NA".to_string(),
         Type::Empty(_) => "Empty".to_string(),
         Type::Any(_) => "any".to_string(),
         Type::IndexGen(i, _) => format!("#{}", i),

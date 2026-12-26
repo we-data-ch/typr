@@ -1,0 +1,7 @@
+# `s` is a `State<int>`: writing a `char` into it must be rejected statically.
+[[rule]]
+file = "@run"
+must_not_contain = "successful"
+[[rule]]
+file = "@run"
+must_contain = "Type error"

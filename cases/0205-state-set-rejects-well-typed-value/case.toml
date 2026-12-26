@@ -1,0 +1,9 @@
+title = "`set` on a `State<T>` rejects well-typed values at run time: it compares R class vectors instead of types"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-25"
+origin = "perso"
+checked = false
+test = false
+tags = ["stdlib"]
