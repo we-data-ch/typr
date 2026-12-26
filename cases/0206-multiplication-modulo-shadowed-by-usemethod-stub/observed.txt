@@ -1,0 +1,13 @@
+  Parsing... done (5 ms)
+  Type checking... done (16 ms)
+  Transpiling... done (265 ms)
+warning[r-name-lint]: `%%` is a known S4 generic (package `base`). The `UseMethod` stub emitted for it shadows S4 dispatch for `%%` in any package attached later in the same R session. No `%%.default` fallback exists either, so any S3-style call to `%%` on a non-matching object will also fail at runtime.
+warning[r-name-lint]: `*` is a known S4 generic (package `base`). The `UseMethod` stub emitted for it shadows S4 dispatch for `*` in any package attached later in the same R session. No `*.default` fallback exists either, so any S3-style call to `*` on a non-matching object will also fail at runtime.
+  Writing R files... done (61 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans UseMethod("*", x) : 
+  pas de méthode pour '*' applicable pour un objet de classe "c('integer', 'Integer', 'Any')"
+Appels : load_module -> sys.source -> eval -> eval -> print -> *
+Exécution arrêtée
+

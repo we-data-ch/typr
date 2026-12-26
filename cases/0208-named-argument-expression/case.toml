@@ -1,0 +1,8 @@
+title = "a named argument takes a whole expression"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+tags = ["parser"]

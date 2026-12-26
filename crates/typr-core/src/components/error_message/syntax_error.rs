@@ -76,6 +76,11 @@ pub enum SyntaxError {
         field: String,
         help_data: HelpData,
     },
+    /// `f(years: 5)`: a named argument of a call takes `=`, not `:`.
+    NamedArgumentColon {
+        name: String,
+        help_data: HelpData,
+    },
     /// `@pub let .x` / `@export let __x`: a hidden name is private by name.
     PublicHiddenName {
         name: String,
@@ -112,6 +117,7 @@ impl SyntaxError {
             SyntaxError::AdjacentTypes(h) => Some(h.clone()),
             SyntaxError::HiddenNameAfterDot(h) => Some(h.clone()),
             SyntaxError::DotFieldAssignment { help_data, .. } => Some(help_data.clone()),
+            SyntaxError::NamedArgumentColon { help_data, .. } => Some(help_data.clone()),
             SyntaxError::UnknownTarget { help_data, .. } => Some(help_data.clone()),
             SyntaxError::ExternRName { help_data, .. } => Some(help_data.clone()),
             SyntaxError::PublicHiddenName { help_data, .. } => Some(help_data.clone()),
@@ -152,6 +158,7 @@ impl SyntaxError {
             SyntaxError::StructuralBoundSuffix(..) => "S023",
             SyntaxError::ExactOnNonRecord(..) => "S024",
             SyntaxError::AdjacentTypes(..) => "S025",
+            SyntaxError::NamedArgumentColon { .. } => "S027",
             SyntaxError::WithNode(_, inner) => inner.code(),
         }
     }
@@ -234,6 +241,9 @@ impl SyntaxError {
             }
             SyntaxError::DotFieldAssignment { field, .. } => {
                 format!("`.` cannot be assigned to; write the field with `$` (field `{field}`)")
+            }
+            SyntaxError::NamedArgumentColon { name, .. } => {
+                format!("A named argument is written with `=`, not `:`: write `{name} = ...`")
             }
             SyntaxError::PublicHiddenName { name, annotation, .. } => {
                 format!("`{name}` is a hidden name (leading `.`/`__`), private by definition — it can't be `{annotation}`")
@@ -500,6 +510,16 @@ impl ErrorMsg for SyntaxError {
                     .text("A hidden name can't follow the `.` operator")
                     .pos_text("`..` here reads as the spread token")
                     .help("Spell the hidden name with `__` after a dot (`x.__f()`, `r.__a`), or use the pipe: `x |> .f()`")
+                    .build()
+            }
+            SyntaxError::NamedArgumentColon { name, help_data } => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Syntax error")
+                    .pos((help_data.get_offset(), 1))
+                    .text("A named argument is written with `=`, not `:`")
+                    .pos_text("Expected `=`")
+                    .help(format!("Write `{name} = ...`"))
                     .build()
             }
             SyntaxError::DotFieldAssignment { field, help_data } => {

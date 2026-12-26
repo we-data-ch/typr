@@ -31,6 +31,7 @@ use crate::processes::parsing::elements::tag_exp;
 use crate::processes::parsing::elements::tuple_exp;
 use crate::processes::parsing::elements::variable;
 use crate::processes::parsing::elements::variable2;
+use crate::processes::parsing::elements::path_segment;
 use crate::processes::parsing::elements::variable_exp;
 use crate::processes::parsing::elements::variable_recognizer;
 use crate::processes::parsing::elements::vector;
@@ -1245,10 +1246,10 @@ fn use_item_exp(s: Span) -> IResult<Span, crate::components::language::use_lang:
     use crate::components::language::use_lang::UseItem;
     // Parse: Ident (as Ident)?
     let res = (
-        terminated(variable_recognizer, multispace0),
+        terminated(path_segment, multispace0),
         opt(preceded(
             pair(tag("as"), multispace0),
-            terminated(variable_recognizer, multispace0),
+            terminated(path_segment, multispace0),
         )),
     )
         .parse(s);
@@ -1298,7 +1299,7 @@ fn use_module_directive_impl(s: Span) -> IResult<Span, Vec<Lang>> {
     // Parse: use FirstSeg :: ...
     let res = (
         terminated(tag("use"), multispace0),
-        terminated(variable_recognizer, multispace0),
+        terminated(path_segment, multispace0),
         pair(tag("::"), multispace0),
     )
         .parse(s);
@@ -1316,7 +1317,7 @@ fn use_module_directive_impl(s: Span) -> IResult<Span, Vec<Lang>> {
                 current_s = s2;
                 break;
             }
-            Err(_) => match terminated(variable_recognizer, multispace0).parse(current_s.clone()) {
+            Err(_) => match terminated(path_segment, multispace0).parse(current_s.clone()) {
                 Ok((s2, (seg, _))) => {
                     let colon_res: IResult<Span, (Span, Span)> = pair(tag("::"), multispace0).parse(s2.clone());
                     match colon_res {

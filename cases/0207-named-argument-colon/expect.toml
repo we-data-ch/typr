@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "A named argument is written with `=`, not `:`"
+[[rule]]
+file = "@run"
+must_contain = "Write `annees = ...`"
+[[rule]]
+file = "@run"
+must_not_contain = "Unknown element"
+[[rule]]
+file = "@run"
+must_not_contain = "successful"

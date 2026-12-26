@@ -116,6 +116,7 @@ fn report_syntax_errors(errors: Vec<SyntaxError>) -> bool {
                 | SyntaxError::StructuralBoundSuffix(..)
                 | SyntaxError::ExactOnNonRecord(..)
                 | SyntaxError::AdjacentTypes(..)
+                | SyntaxError::NamedArgumentColon { .. }
         )
     });
     if !warnings.is_empty() {

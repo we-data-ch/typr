@@ -1,0 +1,9 @@
+title = "`*` and `%%` are shadowed by a `UseMethod` stub and fail at run time"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+test = false
+tags = ["stdlib"]

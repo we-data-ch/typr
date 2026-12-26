@@ -1,0 +1,11 @@
+# `use a::b` must import `b`, not look up one name called `a::b`.
+module Geo {
+    @pub let circle_ratio <- 3.25;
+    @pub let sides <- 4;
+};
+
+use Geo::circle_ratio;
+use Geo::{sides as corners};
+
+print(circle_ratio);
+print(corners);

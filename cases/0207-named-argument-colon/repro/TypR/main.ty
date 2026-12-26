@@ -1,0 +1,6 @@
+type Personne <- list { nom: char, age: int };
+let annees_suivantes <- fn(p: Personne, annees: int): Personne { p$age <- p$age + annees; p };
+let update <- fn(p: Personne, f: (Personne) -> Personne): Personne { f(p) };
+let jean <- Personne:{ nom = "Jean", age = 30 };
+jean.update(\annees_suivantes(annees: 5));
+annees_suivantes(jean, annees: 5);

@@ -1,0 +1,5 @@
+# `*` and `%%` must reach base R, not a `UseMethod` stub without methods.
+print(6 * 7000);
+print(1.5 * 3.0);
+print(47 %% 24);
+print("reached end");

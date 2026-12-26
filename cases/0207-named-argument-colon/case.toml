@@ -1,0 +1,8 @@
+title = "a named argument written with `:` names the fix"
+cmd = "check"
+layer = "parse"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+tags = ["parser"]

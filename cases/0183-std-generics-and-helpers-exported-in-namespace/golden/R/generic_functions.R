@@ -1,13 +1,5 @@
 #' @include std.R
 #' @export
-`%%` <- function(x, ...) UseMethod('%%', x)
-#' @export
-`%%` <- function(x, ...) UseMethod('%%', x)
-#' @export
-`*` <- function(x, ...) UseMethod('*', x)
-#' @export
-`*` <- function(x, ...) UseMethod('*', x)
-#' @export
 add <- function(x, ...) UseMethod('add', x)
 #' @export
 add <- function(x, ...) UseMethod('add', x)

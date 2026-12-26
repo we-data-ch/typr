@@ -8,16 +8,14 @@ use crate::components::r#type::Type;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-const BLACKLIST: [&str; 57] = [
+const BLACKLIST: [&str; 55] = [
     "test_that",
     "expect_true",
     "expect_false",
     "print",
-    "`+`",
-    "`*`",
-    "`-`",
-    "`/`",
-    "`%%`",
+    "*",
+    "-",
+    "%%",
     "while",
     "repeat",
     "for",
@@ -68,7 +66,8 @@ const BLACKLIST: [&str; 57] = [
     "tags",
 ];
 
-/// Check if a function name is not in the blacklist of reserved/special functions
+/// Check if a function name is not in the blacklist of reserved/special functions.
+/// Backticks are stripped first, so `BLACKLIST` entries are written without them.
 pub fn not_in_blacklist(name: &str) -> bool {
     let hs = BLACKLIST.iter().cloned().collect::<HashSet<&str>>();
     let name = name.trim_matches('`');

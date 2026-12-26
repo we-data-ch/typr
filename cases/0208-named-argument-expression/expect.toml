@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "35"
+[[rule]]
+file = "@run"
+must_contain = "36"
+[[rule]]
+file = "@run"
+must_contain = "38"
+[[rule]]
+file = "@run"
+must_not_contain = "Syntax error"

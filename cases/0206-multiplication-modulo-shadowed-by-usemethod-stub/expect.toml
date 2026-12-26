@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_not_contain = "r-name-lint"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('*'"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('%%'"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('-'"
+[[rule]]
+file = "@run"
+must_contain = "42000"
+[[rule]]
+file = "@run"
+must_contain = "4.5"
+[[rule]]
+file = "@run"
+must_contain = "23"
+[[rule]]
+file = "@run"
+must_contain = "reached end"

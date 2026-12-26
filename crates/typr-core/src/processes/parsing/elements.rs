@@ -335,6 +335,11 @@ pub fn variable_exp(s: Span) -> IResult<Span, (String, HelpData)> {
     {
         return Ok((rest, (format!("{}::{}", package.fragment(), member), member_h)));
     }
+    bare_variable_exp(s)
+}
+
+/// An identifier without any `::` qualifier.
+fn bare_variable_exp(s: Span) -> IResult<Span, (String, HelpData)> {
     // Position of the identifier's first character — `starting_char`'s own
     // HelpData is taken from its *remaining* span, one byte too far.
     let h: HelpData = s.clone().into();
@@ -407,6 +412,17 @@ fn namespaced_variable(s: Span) -> IResult<Span, (String, Case, HelpData)> {
         }
         Err(err) => Err(err),
     }
+}
+
+/// One segment of a `use` path. `::` separates the segments there, so it must
+/// not be read as part of a name (unlike `pkg::name` in an expression).
+pub fn path_segment(s: Span) -> IResult<Span, (String, HelpData)> {
+    alt((
+        map(quoted_variable, |(name, _, h)| (name, h)),
+        pascal_case,
+        bare_variable_exp,
+    ))
+    .parse(s)
 }
 
 pub fn variable_recognizer(s: Span) -> IResult<Span, (String, HelpData)> {
@@ -683,7 +699,7 @@ fn key_value(s: Span) -> IResult<Span, Lang> {
 }
 
 fn key_value_impl(s: Span) -> IResult<Span, Lang> {
-    let res = (recognize(variable), terminated(tag("="), multispace0), single_element).parse(s);
+    let res = (recognize(variable), terminated(tag("="), multispace0), parse_elements).parse(s);
     match res {
         Ok((s, (v, _eq, el))) => Ok((
             s,
@@ -710,6 +726,58 @@ fn values_impl(s: Span) -> IResult<Span, Vec<Lang>> {
         terminated(opt(tag(",")), multispace0),
     ))
     .parse(s)
+}
+
+/// `name: value` where a call wants `name = value`. Recovered as the
+/// `Lang::KeyValue` that was meant, with the error for the caller to report
+/// once the whole call has parsed (`alt` may still backtrack out of it).
+fn colon_argument(s: Span) -> IResult<Span, (Lang, Option<SyntaxError>)> {
+    let (rest, (key, colon, value)) =
+        (recognize(variable), terminated(tag(":"), multispace0), parse_elements).parse(s)?;
+    let error = SyntaxError::NamedArgumentColon {
+        name: key.trim().to_string(),
+        help_data: colon.into(),
+    };
+    let mut lang = Lang::KeyValue {
+        key: (*key).into(),
+        value: Box::new(value),
+        help_data: key.into(),
+    };
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, (lang, Some(error))))
+}
+
+/// One argument of a call. The ordinary grammar goes first, so `a:b` (range)
+/// and `Point:{ ... }` keep their meaning; `colon_argument` only applies when
+/// that grammar stops on a bare name with a `:` left over. `:{` and `:(` open a
+/// record or tuple literal and are left alone.
+fn call_argument(s: Span) -> IResult<Span, (Lang, Option<SyntaxError>)> {
+    let (rest, lang) = alt((key_value, parse_elements)).parse(s.clone())?;
+    let stray_colon = matches!(lang, Lang::Variable { .. })
+        && rest
+            .fragment()
+            .strip_prefix(':')
+            .is_some_and(|after| !after.trim_start().starts_with(['{', '(', ':']));
+    if stray_colon {
+        if let Ok(recovered) = colon_argument(s) {
+            return Ok(recovered);
+        }
+    }
+    Ok((rest, (lang, None)))
+}
+
+/// Splits the arguments of a parsed call from the errors met on the way, and
+/// reports the latter.
+fn report_argument_errors(arguments: Vec<(Lang, Option<SyntaxError>)>) -> Vec<Lang> {
+    arguments
+        .into_iter()
+        .map(|(lang, error)| {
+            if let Some(error) = error {
+                push_parse_error_once(error);
+            }
+            lang
+        })
+        .collect()
 }
 
 pub fn variable2(s: Span) -> IResult<Span, Lang> {
@@ -784,19 +852,25 @@ fn function_application_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         alt((scope, variable2)),
         terminated(tag("("), multispace0),
-        values,
-        terminated(tag(")"), multispace0),
+        many0(terminated(call_argument, terminated(opt(tag(",")), multispace0))),
+        tag(")"),
+        multispace0,
     )
         .parse(s);
     match res {
-        Ok((s, (exp, _, v, _))) => Ok((
-            s,
-            Lang::FunctionApp {
-                identifier: Box::new(exp.clone()),
-                arguments: v.clone(),
-                help_data: exp.into(),
-            },
-        )),
+        Ok((s, (exp, _, arguments, close, _))) => {
+            let mut arguments = report_argument_errors(arguments);
+            let end = close.location_offset();
+            arguments.iter_mut().for_each(|lang| lang.set_help_data_end(end));
+            Ok((
+                s,
+                Lang::FunctionApp {
+                    identifier: Box::new(exp.clone()),
+                    arguments,
+                    help_data: exp.into(),
+                },
+            ))
+        }
         Err(r) => Err(r),
     }
 }
@@ -1698,7 +1772,10 @@ fn partial_application_impl(s: Span) -> IResult<Span, Lang> {
         tag("\\"),
         variable2,
         terminated(tag("("), multispace0),
-        many0(terminated(key_value, terminated(opt(tag(",")), multispace0))),
+        many0(terminated(
+            alt((map(key_value, |lang| (lang, None)), colon_argument)),
+            terminated(opt(tag(",")), multispace0),
+        )),
         terminated(tag(")"), multispace0),
     )
         .parse(s);
@@ -1707,7 +1784,7 @@ fn partial_application_impl(s: Span) -> IResult<Span, Lang> {
             s,
             Lang::PartialApp {
                 function: Box::new(ident),
-                arguments: args,
+                arguments: report_argument_errors(args),
                 help_data: start.into(),
             },
         )),
@@ -2152,6 +2229,58 @@ fn parse_elements_impl(s: Span) -> IResult<Span, Lang> {
 mod tests {
     use super::*;
     use crate::utils::fluent_parser::FluentParser;
+
+    fn call_arguments(src: &str) -> (Vec<Lang>, Vec<&'static str>) {
+        crate::processes::parsing::take_parse_errors();
+        let (_, lang) = parse_elements(src.into()).unwrap();
+        let codes = crate::processes::parsing::take_parse_errors()
+            .iter()
+            .map(|e| e.code())
+            .collect();
+        match lang {
+            Lang::FunctionApp { arguments, .. } | Lang::PartialApp { arguments, .. } => (arguments, codes),
+            other => panic!("expected a call, got {}", other.simple_print()),
+        }
+    }
+
+    #[test]
+    fn test_named_argument_takes_a_whole_expression() {
+        for src in ["f(b = 2 + 3)", "\\f(b = 2 + 3)", "f(b = 2 -1)", "\\f(b = g(1) * 2)"] {
+            let (arguments, errors) = call_arguments(src);
+            assert!(errors.is_empty(), "{src}: {errors:?}");
+            assert_eq!(arguments.len(), 1, "{src}");
+            assert!(
+                matches!(&arguments[0], Lang::KeyValue { value, .. } if matches!(**value, Lang::Operator { .. })),
+                "{src}: {:?}",
+                arguments[0]
+            );
+        }
+    }
+
+    #[test]
+    fn test_named_argument_with_colon_is_reported_once() {
+        for src in ["f(a, b: 5)", "\\f(b: 5)", "\\f(b:5)", "f(b: 2 + 3)", "f(b: \"x\")"] {
+            let (arguments, errors) = call_arguments(src);
+            assert_eq!(errors, ["S027"], "{src}");
+            assert!(matches!(arguments.last(), Some(Lang::KeyValue { .. })), "{src}");
+        }
+    }
+
+    #[test]
+    fn test_colon_in_call_keeps_its_other_meanings() {
+        for src in [
+            "f(a:5)",
+            "f(1:n)",
+            "f(Point:{ x = 1 })",
+            "f(IntBox:[1, 2])",
+            "f(:{ x: 1 })",
+        ] {
+            let (arguments, errors) = call_arguments(src);
+            assert!(errors.is_empty(), "{src}: {errors:?}");
+            assert_eq!(arguments.len(), 1, "{src}");
+            assert!(!matches!(arguments[0], Lang::KeyValue { .. }), "{src}");
+        }
+    }
 
     #[test]
     fn test_extern_block_parse() {

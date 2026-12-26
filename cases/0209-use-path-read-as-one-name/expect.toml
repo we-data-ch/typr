@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type errors found"
+[[rule]]
+file = "@run"
+must_contain = "3.25"
+[[rule]]
+file = "@run"
+must_contain = "4"

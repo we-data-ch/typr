@@ -1,0 +1,9 @@
+title = "`use module::member` is read as one name and imports nothing"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+test = false
+tags = ["parser"]
