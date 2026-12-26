@@ -19,6 +19,7 @@ use crate::components::r#type::tnumber::Tnum;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::Type;
 use crate::processes::transpiling::refinement_checks::format_loc;
+use crate::processes::type_checking::state_lift;
 use crate::processes::type_checking::type_recorder::{with_recording, SpanKey, TypeTable};
 use crate::processes::type_checking::typing;
 use ExprKind as K;
@@ -338,6 +339,9 @@ impl Lowerer<'_> {
             | Lang::VecFunctionApp {
                 identifier, arguments, ..
             } => {
+                if let Some(desugared) = state_lift::recorded_call(self.context, identifier, arguments) {
+                    return self.expr(&desugared);
+                }
                 let args: Vec<Expr> = arguments.iter().map(|a| self.expr(a)).collect();
                 let mut func = self.expr(identifier);
                 // `function_application` resolves the callee without calling `typing()` on it, so

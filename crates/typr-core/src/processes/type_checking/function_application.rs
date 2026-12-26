@@ -13,6 +13,7 @@ use crate::processes::type_checking::refinement_check::{
     coerce_to, field_obligations, residual, with_obligations, Coercion,
 };
 use crate::processes::type_checking::signature_normalization::{self, CallInstance};
+use crate::processes::type_checking::state_lift;
 use crate::processes::type_checking::type_arithmetic::declared_refinements;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
@@ -456,9 +457,7 @@ fn verify_named_generics(
         },
         Type::Vec(_, _, elem_param, _) => {
             if let Type::Vec(_, _, elem_concrete, _) = concrete {
-                if let (Some(size_concrete), Some(size_param)) =
-                    (concrete.vec_length(), param.vec_length())
-                {
+                if let (Some(size_concrete), Some(size_param)) = (concrete.vec_length(), param.vec_length()) {
                     if !verify_named_generics(&size_concrete, &size_param, subs, context) {
                         return false;
                     }
@@ -1775,6 +1774,10 @@ pub fn function_application(context: &Context, fn_var_name: &Lang, values: &[Lan
                 }
             }
         }
+    }
+    // `embed State<T>::...` (state_lift.rs): a lifted method on a `State` is an `update`.
+    if let Some(rewritten) = state_lift::resolve_lifted_call(context, fn_var_name, values) {
+        return typing(context, &rewritten);
     }
     match Var::try_from(fn_var_name.clone()) {
         Ok(var) => {

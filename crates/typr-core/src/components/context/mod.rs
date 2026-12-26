@@ -21,6 +21,7 @@ use crate::components::r#type::vector_type::ConstructorCategory;
 use crate::components::r#type::Type;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::match_types_to_generic;
+use crate::processes::type_checking::state_lift::LiftedCalls;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::unification_map;
 use crate::utils::builder;
@@ -77,6 +78,14 @@ pub struct Context {
     /// collides with an inherited embedded function (E-EMBED-003).
     #[serde(default)]
     pub embedded_methods: Vec<(String, String, String)>,
+    /// `embed State<T>::...` directives in scope, as `(T, method_name)` pairs
+    /// (see `processes::type_checking::state_lift`).
+    #[serde(default)]
+    pub state_lifts: Vec<(Type, String)>,
+    /// Call sites resolved to a lifted method, replayed by the transpiler. Like
+    /// `refinement_obligations`, they outlive the scope that recorded them.
+    #[serde(default)]
+    pub lifted_calls: LiftedCalls,
     /// RFC-TR-031: lines injected at the top of a `Test { ... }` file so the
     /// test body can reach `@testable` private members of the enclosing module
     /// (e.g. `sq <- Math$.test_sq`). Set while transpiling a module body in a
@@ -215,6 +224,8 @@ impl Default for Context {
             rigid_counter: 0,
             record_aliases: Vec::new(),
             embedded_methods: Vec::new(),
+            state_lifts: Vec::new(),
+            lifted_calls: LiftedCalls::default(),
             test_preamble: Vec::new(),
             self_type: None,
             expected_return_type: None,
@@ -272,6 +283,8 @@ impl Context {
             rigid_counter: 0,
             record_aliases: Vec::new(),
             embedded_methods: Vec::new(),
+            state_lifts: Vec::new(),
+            lifted_calls: LiftedCalls::default(),
             test_preamble: Vec::new(),
             self_type: None,
             expected_return_type: None,
@@ -418,14 +431,15 @@ impl Context {
         self.return_position
     }
 
-    /// Keep the refinement obligations `inner` recorded (a sub-context built
-    /// for a nested scope is otherwise dropped by its parent).
+    /// Keep the refinement obligations and lifted call sites `inner` recorded
+    /// (a sub-context built for a nested scope is otherwise dropped by its parent).
     pub fn absorb_obligations(mut self, inner: &Context) -> Context {
         for entry in &inner.refinement_obligations {
             if !self.refinement_obligations.contains(entry) {
                 self.refinement_obligations.push(entry.clone());
             }
         }
+        self.lifted_calls.absorb(&inner.lifted_calls);
         self
     }
 
@@ -1298,6 +1312,11 @@ impl Context {
         }
     }
 
+    pub fn push_state_lift(mut self, inner: Type, method_name: String) -> Self {
+        self.state_lifts.push((inner, method_name));
+        self
+    }
+
     /// If `method_name` on `type_name` was inherited via named type embedding,
     /// return the source field name it was forwarded from.
     pub fn get_embedded_method(&self, type_name: &str, method_name: &str) -> Option<String> {
@@ -1539,6 +1558,14 @@ impl Add for Context {
                 record_aliases.push(entry);
             }
         }
+        let lifted_calls = self.lifted_calls;
+        lifted_calls.absorb(&other.lifted_calls);
+        let mut state_lifts = self.state_lifts;
+        for entry in other.state_lifts {
+            if !state_lifts.contains(&entry) {
+                state_lifts.push(entry);
+            }
+        }
         let mut embedded_methods = self.embedded_methods;
         for entry in other.embedded_methods {
             if !embedded_methods.contains(&entry) {
@@ -1592,6 +1619,8 @@ impl Add for Context {
             rigid_counter,
             record_aliases,
             embedded_methods,
+            state_lifts,
+            lifted_calls,
             test_preamble,
             self_type: None,
             expected_return_type: None,

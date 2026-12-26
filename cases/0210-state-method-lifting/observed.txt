@@ -1,3 +1,572 @@
+# exit=0
+
+## stdout/stderr
+  4 .Rd file(s) written to man/
+R code successfully generated in the R/ folder
+
+  Parsing... done (66 ms)
+  Type checking... done (287 ms)
+  Transpiling... done (2791 ms)
+  Writing R files... done (70 ms)
+  Generating .Rd files... done (8 ms)
+  Generating vignette fragments... done (1 ms)
+  Compiling vignette templates... done (0 ms)
+  Updating NAMESPACE... failed
+Warning: NAMESPACE update failed (devtools/roxygen2 may not be installed).
+
+R version 4.6.1 (2026-06-24) -- "Happy Hop"
+Copyright (C) 2026 The R Foundation for Statistical Computing
+Platform: x86_64-pc-linux-gnu
+
+R est un logiciel libre livré sans AUCUNE GARANTIE.
+Vous pouvez le redistribuer sous certaines conditions.
+Tapez 'license()' ou 'licence()' pour plus de détails.
+
+R est un projet collaboratif avec de nombreux contributeurs.
+Tapez 'contributors()' pour plus d'information et
+'citation()' pour la façon de le citer dans les publications.
+
+Tapez 'demo()' pour des démonstrations, 'help()' pour l'aide
+en ligne ou 'help.start()' pour obtenir l'aide au format HTML.
+Tapez 'q()' pour quitter R.
+
+> devtools::document('/tmp/typr-case-407363-1798250161733542425/work', roclets = c('collate', 'namespace'))
+
+Erreur dans loadNamespace(x) : aucun package nommé ‘devtools’ n'est trouvé
+Appels : loadNamespace -> withRestarts -> withOneRestart -> doWithOneRestart
+Exécution arrêtée
+
+
+
+## R généré
+=== R/generic_functions.R ===
+#' @include std.R
+#' @export
+add <- function(x, ...) UseMethod('add', x)
+#' @export
+add <- function(x, ...) UseMethod('add', x)
+#' @export
+annee_prochaine <- function(x, ...) UseMethod('annee_prochaine', x)
+#' @export
+annees_suivantes <- function(x, ...) UseMethod('annees_suivantes', x)
+#' @export
+annotate_factor <- function(x, ...) UseMethod('annotate_factor', x)
+#' @export
+as__character <- function(x, ...) UseMethod('as__character', x)
+#' @export
+as__character <- function(x, ...) UseMethod('as__character', x)
+#' @export
+as_vec <- function(x, ...) UseMethod('as_vec', x)
+#' @export
+boucle <- function(x, ...) UseMethod('boucle', x)
+#' @export
+bsystem2 <- function(x, ...) UseMethod('bsystem2', x)
+#' @export
+colMeans <- function(x, ...) UseMethod('colMeans', x)
+#' @export
+colMeans <- function(x, ...) UseMethod('colMeans', x)
+#' @export
+colSums <- function(x, ...) UseMethod('colSums', x)
+#' @export
+colSums <- function(x, ...) UseMethod('colSums', x)
+#' @export
+colnames <- function(x, ...) UseMethod('colnames', x)
+#' @export
+contains <- function(x, ...) UseMethod('contains', x)
+#' @export
+cvec <- function(x, ...) UseMethod('cvec', x)
+#' @export
+derive <- function(x, ...) UseMethod('derive', x)
+#' @export
+dir__create <- function(x, ...) UseMethod('dir__create', x)
+#' @export
+div <- function(x, ...) UseMethod('div', x)
+#' @export
+div <- function(x, ...) UseMethod('div', x)
+#' @export
+dot <- function(x, ...) UseMethod('dot', x)
+#' @export
+endsWith <- function(x, ...) UseMethod('endsWith', x)
+#' @export
+exec <- function(x, ...) UseMethod('exec', x)
+#' @export
+expect <- function(x, ...) UseMethod('expect', x)
+#' @export
+expect_equal <- function(x, ...) UseMethod('expect_equal', x)
+#' @export
+extend <- function(x, ...) UseMethod('extend', x)
+#' @export
+factor <- function(x, ...) UseMethod('factor', x)
+#' @export
+file__copy <- function(x, ...) UseMethod('file__copy', x)
+#' @export
+file__create <- function(x, ...) UseMethod('file__create', x)
+#' @export
+file__exists <- function(x, ...) UseMethod('file__exists', x)
+#' @export
+file__remove <- function(x, ...) UseMethod('file__remove', x)
+#' @export
+file__rename <- function(x, ...) UseMethod('file__rename', x)
+#' @export
+filter <- function(x, ...) UseMethod('filter', x)
+#' @export
+fold <- function(x, ...) UseMethod('fold', x)
+#' @export
+get <- function(x, ...) UseMethod('get', x)
+#' @export
+getOption <- function(x, ...) UseMethod('getOption', x)
+#' @export
+head <- function(x, ...) UseMethod('head', x)
+#' @export
+is_none <- function(x, ...) UseMethod('is_none', x)
+#' @export
+is_some <- function(x, ...) UseMethod('is_some', x)
+#' @export
+join <- function(x, ...) UseMethod('join', x)
+#' @export
+levels <- function(x, ...) UseMethod('levels', x)
+#' @export
+lvec <- function(x, ...) UseMethod('lvec', x)
+#' @export
+map <- function(x, ...) UseMethod('map', x)
+#' @export
+map <- function(x, ...) UseMethod('map', x)
+#' @export
+merge <- function(x, ...) UseMethod('merge', x)
+#' @export
+minus <- function(x, ...) UseMethod('minus', x)
+#' @export
+minus <- function(x, ...) UseMethod('minus', x)
+#' @export
+mul <- function(x, ...) UseMethod('mul', x)
+#' @export
+mul <- function(x, ...) UseMethod('mul', x)
+#' @export
+ncol <- function(x, ...) UseMethod('ncol', x)
+#' @export
+ncol <- function(x, ...) UseMethod('ncol', x)
+#' @export
+nlevels <- function(x, ...) UseMethod('nlevels', x)
+#' @export
+nom_de <- function(x, ...) UseMethod('nom_de', x)
+#' @export
+nrow <- function(x, ...) UseMethod('nrow', x)
+#' @export
+nrow <- function(x, ...) UseMethod('nrow', x)
+#' @export
+nzchar <- function(x, ...) UseMethod('nzchar', x)
+#' @export
+plot <- function(x, ...) UseMethod('plot', x)
+#' @export
+reduce <- function(x, ...) UseMethod('reduce', x)
+#' @export
+rowMeans <- function(x, ...) UseMethod('rowMeans', x)
+#' @export
+rowMeans <- function(x, ...) UseMethod('rowMeans', x)
+#' @export
+rowSums <- function(x, ...) UseMethod('rowSums', x)
+#' @export
+rowSums <- function(x, ...) UseMethod('rowSums', x)
+#' @export
+rownames <- function(x, ...) UseMethod('rownames', x)
+#' @export
+seq <- function(x, ...) UseMethod('seq', x)
+#' @export
+set <- function(x, ...) UseMethod('set', x)
+#' @export
+set_at <- function(x, ...) UseMethod('set_at', x)
+#' @export
+setwd <- function(x, ...) UseMethod('setwd', x)
+#' @export
+sort <- function(x, ...) UseMethod('sort', x)
+#' @export
+startsWith <- function(x, ...) UseMethod('startsWith', x)
+#' @export
+state <- function(x, ...) UseMethod('state', x)
+#' @export
+sum <- function(x, ...) UseMethod('sum', x)
+#' @export
+system2 <- function(x, ...) UseMethod('system2', x)
+#' @export
+t <- function(x, ...) UseMethod('t', x)
+#' @export
+tail <- function(x, ...) UseMethod('tail', x)
+#' @export
+to_native <- function(x, ...) UseMethod('to_native', x)
+#' @export
+to_nullable <- function(x, ...) UseMethod('to_nullable', x)
+#' @export
+unique <- function(x, ...) UseMethod('unique', x)
+#' @export
+unlink <- function(x, ...) UseMethod('unlink', x)
+#' @export
+unwrap <- function(x, ...) UseMethod('unwrap', x)
+#' @export
+unwrap_or <- function(x, ...) UseMethod('unwrap_or', x)
+#' @export
+update <- function(x, ...) UseMethod('update', x)
+#' @export
+version <- function(x, ...) UseMethod('version', x)
+#' @export
+vieillir <- function(x, ...) UseMethod('vieillir', x)
+
+# ---- Generated `.default` fallbacks (see r_name_lint.rs) ----
+# `colMeans` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'colMeans'").
+#' @export
+colMeans.default <- function(...) base::colMeans(...)
+# `colSums` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'colSums'").
+#' @export
+colSums.default <- function(...) base::colSums(...)
+# `colnames` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'colnames'").
+#' @export
+colnames.default <- function(...) base::colnames(...)
+# `getOption` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'getOption'").
+#' @export
+getOption.default <- function(...) base::getOption(...)
+# `ncol` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'ncol'").
+#' @export
+ncol.default <- function(...) base::ncol(...)
+# `nrow` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'nrow'").
+#' @export
+nrow.default <- function(...) base::nrow(...)
+# `nzchar` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'nzchar'").
+#' @export
+nzchar.default <- function(...) base::nzchar(...)
+# `rowMeans` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'rowMeans'").
+#' @export
+rowMeans.default <- function(...) base::rowMeans(...)
+# `rowSums` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'rowSums'").
+#' @export
+rowSums.default <- function(...) base::rowSums(...)
+# `rownames` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'rownames'").
+#' @export
+rownames.default <- function(...) base::rownames(...)
+# `head` is S3-generic in `utils`, but its default method is only registered
+# there: the stub above cannot reach it, and `utils::head` would come back here.
+#' @export
+head.default <- function(...) utils::getS3method("head", "default", envir = asNamespace("utils"))(...)
+# `tail` is S3-generic in `utils`, but its default method is only registered
+# there: the stub above cannot reach it, and `utils::tail` would come back here.
+#' @export
+tail.default <- function(...) utils::getS3method("tail", "default", envir = asNamespace("utils"))(...)
+
+
+=== R/main.R ===
+#' @include std.R
+#' @include generic_functions.R
+#' @include types.R
+
+Personne <- function(age, nom, .spread = NULL) {
+  explicit <- list()
+  if (!missing(age)) {
+    explicit[["age"]] <- age
+  }
+  if (!missing(nom)) {
+    explicit[["nom"]] <- nom
+  }
+  x <- typr_spread_record(explicit, .spread)
+  as.Personne(x)
+}
+as.Personne <- function(x) {
+  if (!inherits(x, "Personne")) {
+    class(x) <- c("Personne", "Chat", "Record0", "list")
+  }
+  x <- validate_Personne(x)
+  x <- typr_validate(x)
+  x
+}
+validate_Personne <- function(x) {
+  required_fields <- c("age", "nom")
+  missing_fields <- setdiff(required_fields, names(x))
+  if (length(missing_fields) > 0) {
+    missing <- missing_fields[[1]]
+    message <- paste0(
+      "Validation failed for type Personne: missing fields: ",
+      paste(missing_fields, collapse = ", ")
+    )
+    typr_fail("Personne", missing, "missing_field", missing, "missing", message)
+  }
+  if (!inherits(x[["age"]], "integer")) {
+    typr_fail(
+      "Personne",
+      "age",
+      "wrong_class",
+      "integer",
+      class(x[["age"]])[1],
+      "Validation failed for type Personne: field 'age' must be of class integer"
+    )
+  }
+  if (anyNA(x[["age"]])) {
+    typr_fail(
+      "Personne",
+      "age",
+      "na",
+      "integer",
+      "NA",
+      "Validation failed for type Personne: field 'age' must not contain NA"
+    )
+  }
+  if (!inherits(x[["nom"]], "character")) {
+    typr_fail(
+      "Personne",
+      "nom",
+      "wrong_class",
+      "character",
+      class(x[["nom"]])[1],
+      "Validation failed for type Personne: field 'nom' must be of class character"
+    )
+  }
+  if (anyNA(x[["nom"]])) {
+    typr_fail(
+      "Personne",
+      "nom",
+      "na",
+      "character",
+      "NA",
+      "Validation failed for type Personne: field 'nom' must not contain NA"
+    )
+  }
+  x
+}
+
+#' @method annee_prochaine Personne
+`annee_prochaine.Personne` <- (function(self) {
+  self$age <- self$age + 1L |> as.Integer()
+  self
+}) |>
+  as.Generic()
+
+#' @method annees_suivantes Personne
+`annees_suivantes.Personne` <- (function(self, annees) {
+  self$age <- self$age + annees
+  self
+}) |>
+  as.Generic()
+
+#' @method nom_de Personne
+`nom_de.Personne` <- (function(self) {
+  {
+    self$nom
+  } |>
+    as.Character()
+}) |>
+  as.Generic()
+
+
+`jean` <- state(Personne(
+  nom = "Jean" |> as.Character(),
+  age = 25L |> as.Integer()
+))
+
+update(
+  jean,
+  (function(typr_state_value) annee_prochaine(typr_state_value)) |> as.Generic()
+)
+update(
+  jean,
+  (function(typr_state_value) {
+    annees_suivantes(typr_state_value, annees = 5L |> as.Integer())
+  }) |>
+    as.Generic()
+)
+update(
+  jean,
+  (function(typr_state_value) {
+    annees_suivantes(typr_state_value, 2L |> as.Integer())
+  }) |>
+    as.Generic()
+)
+update(
+  jean,
+  (function(typr_state_value) annee_prochaine(typr_state_value)) |> as.Generic()
+)
+#' @method vieillir State
+`vieillir.State` <- (function(s) {
+  {
+    update(
+      s,
+      (function(typr_state_value) annee_prochaine(typr_state_value)) |>
+        as.Generic()
+    )
+    update(
+      s,
+      (function(typr_state_value) {
+        annees_suivantes(typr_state_value, get(jean)$age)
+      }) |>
+        as.Generic()
+    )
+  } |>
+    as.Empty0()
+}) |>
+  as.Generic()
+
+vieillir(jean)
+for (i in c(1L |> as.Integer(), 2L |> as.Integer()) |> identity()) {
+  {
+    update(
+      jean,
+      (function(typr_state_value) annee_prochaine(typr_state_value)) |>
+        as.Generic()
+    )
+  }
+}
+if (TRUE |> as.Boolean()) {
+  {
+    update(
+      jean,
+      (function(typr_state_value) annee_prochaine(typr_state_value)) |>
+        as.Generic()
+    )
+  }
+}
+`snapshot` <- get(jean)
+
+`p` <- annee_prochaine(get(jean))
+
+print(snapshot$age)
+print(p$age)
+print(version(jean))
+grandir <- function(x, ...) UseMethod("grandir")
+essai <- function(x, ...) UseMethod("essai")
+M <- new.env(parent = emptyenv())
+local({
+  Chat <- function(age, .spread = NULL) {
+    explicit <- list()
+    if (!missing(age)) {
+      explicit[["age"]] <- age
+    }
+    x <- typr_spread_record(explicit, .spread)
+    as.Chat(x)
+  }
+  as.Chat <- function(x) {
+    if (!inherits(x, "Chat")) {
+      class(x) <- c("Chat", "list")
+    }
+    x <- validate_Chat(x)
+    x <- typr_validate(x)
+    x
+  }
+  validate_Chat <- function(x) {
+    required_fields <- c("age")
+    missing_fields <- setdiff(required_fields, names(x))
+    if (length(missing_fields) > 0) {
+      missing <- missing_fields[[1]]
+      message <- paste0(
+        "Validation failed for type Chat: missing fields: ",
+        paste(missing_fields, collapse = ", ")
+      )
+      typr_fail("Chat", missing, "missing_field", missing, "missing", message)
+    }
+    if (!inherits(x[["age"]], "integer")) {
+      typr_fail(
+        "Chat",
+        "age",
+        "wrong_class",
+        "integer",
+        class(x[["age"]])[1],
+        "Validation failed for type Chat: field 'age' must be of class integer"
+      )
+    }
+    if (anyNA(x[["age"]])) {
+      typr_fail(
+        "Chat",
+        "age",
+        "na",
+        "integer",
+        "NA",
+        "Validation failed for type Chat: field 'age' must not contain NA"
+      )
+    }
+    x
+  }
+
+  #' @param self \code{Chat}
+  #' @return \code{Chat}
+  #' @export
+  #' @method grandir Chat
+  `grandir.Chat` <- (function(self) {
+    self$age <- self$age + 1L |> as.Integer()
+    self
+  }) |>
+    as.Generic()
+
+  #' @param n \code{int}
+  #' @return \code{int}
+  #' @export
+  #' @method essai integer
+  `essai.integer` <- (function(n) {
+    {
+      `c` <- state(Chat(age = n))
+
+      update(
+        c,
+        (function(typr_state_value) grandir(typr_state_value)) |> as.Generic()
+      )
+      get(c)$age
+    } |>
+      as.Integer()
+  }) |>
+    as.Generic()
+
+  M$Chat <- Chat
+  M$grandir.Chat <- grandir.Chat
+  registerS3method("grandir", "Chat", grandir.Chat)
+  M$essai.integer <- essai.integer
+  registerS3method("essai", "integer", essai.integer)
+})
+M$grandir <- grandir
+grandir.Chat <- M$grandir.Chat
+M$essai <- essai
+essai.integer <- M$essai.integer
+print(M$essai(3L |> as.Integer()))
+#' @method boucle integer
+`boucle.integer` <- (function(n) {
+  {
+    `c` <- state(Personne(nom = "x" |> as.Character(), age = n))
+
+    for (i in c(1L |> as.Integer(), 2L |> as.Integer()) |> identity()) {
+      {
+        update(
+          c,
+          (function(typr_state_value) annee_prochaine(typr_state_value)) |>
+            as.Generic()
+        )
+      }
+    }
+    `f` <- (function(x) {
+      {
+        update(
+          c,
+          (function(typr_state_value) annees_suivantes(typr_state_value, x)) |>
+            as.Generic()
+        )
+        x
+      } |>
+        as.Integer()
+    }) |>
+      as.Generic()
+
+    f(5L |> as.Integer())
+    get(c)$age
+  } |>
+    as.Integer()
+}) |>
+  as.Generic()
+
+print(boucle(0L |> as.Integer()))
+
+
+=== R/std.R ===
 # --- Utilitaires de Typage ---
 
 #' @title Ajout d'une structure de classe
@@ -1095,3 +1664,80 @@ to_nullable.default <- function(x, ...) x
 # `DataFrame(x)` returns `x` unchanged — native R objects (data.frame, R6, S4, etc.)
 # pass through without boxing. to_native.default already handles Foreign values correctly.
 Foreign <- function(x, ...) x
+
+
+=== R/types.R ===
+#' @include generic_functions.R
+as.Function6 <- function(x) x |> struct(c('Function6', 'Function5', 'Any'))
+as.Function5 <- function(x) x |> struct(c('Function5', 'Any'))
+as.Function4 <- function(x) x |> struct(c('Function4', 'Any'))
+as.Record0 <- function(x) x |> struct(c('Record0', 'Any'))
+as.Function3 <- function(x) x |> struct(c('Function3', 'Any'))
+as.Function2 <- function(x) x |> struct(c('Function2', 'Any'))
+as.Function1 <- function(x) x |> struct(c('Function1', 'Any'))
+as.Function0 <- function(x) x |> struct(c('Function0', 'Any'))
+as.Function106 <- function(x) x |> struct(c('Function106', 'Any'))
+as.Array16 <- function(x) x |> struct(c('Array16', 'integer', 'Any'))
+as.Function92 <- function(x) x |> struct(c('Function92', 'Any'))
+as.Function91 <- function(x) x |> struct(c('Function91', 'Any'))
+as.Function90 <- function(x) x |> struct(c('Function90', 'Any'))
+as.Function88 <- function(x) x |> struct(c('Function88', 'Any'))
+as.Function86 <- function(x) x |> struct(c('Function86', 'Any'))
+as.Function83 <- function(x) x |> struct(c('Function83', 'Any'))
+as.Function76 <- function(x) x |> struct(c('Function76', 'Any'))
+as.Rest1 <- function(x) x |> struct(c('Rest1', 'Any'))
+as.Function75 <- function(x) x |> struct(c('Function75', 'Any'))
+as.Rest0 <- function(x) x |> struct(c('Rest0', 'Any'))
+as.Function74 <- function(x) x |> struct(c('Function74', 'Any'))
+as.Ord <- function(x) x |> struct(c('Ord', 'Any'))
+as.Eq <- function(x) x |> struct(c('Eq', 'Any'))
+as.Foreign <- function(x) x |> struct(c('Foreign', 'Any', 'None'))
+as.Function69 <- function(x) x |> struct(c('Function69', 'Any'))
+as.State0 <- function(x) x |> struct(c('State0', 'Any'))
+as.State <- function(x) x |> struct(c('State', 'Any', 'None'))
+as.Function64 <- function(x) x |> struct(c('Function64', 'Any'))
+as.Function63 <- function(x) x |> struct(c('Function63', 'Any'))
+as.Factor0 <- function(x) x |> struct(c('Factor0', 'Any'))
+as.Factor <- function(x) x |> struct(c('Factor', 'integer', 'Any'))
+as.Function57 <- function(x) x |> struct(c('Function57', 'Any'))
+as.Function56 <- function(x) x |> struct(c('Function56', 'Any'))
+as.Function54 <- function(x) x |> struct(c('Function54', 'Any'))
+as.Function53 <- function(x) x |> struct(c('Function53', 'Any'))
+as.Function51 <- function(x) x |> struct(c('Function51', 'Any'))
+as.Function48 <- function(x) x |> struct(c('Function48', 'Any'))
+as.Function47 <- function(x) x |> struct(c('Function47', 'Any'))
+as.Tag0 <- function(x) x |> struct(c('Tag0', 'None', 'Any'))
+as.Array4 <- function(x) x |> struct(c('Array4', 'numeric', 'Any'))
+as.Function39 <- function(x) x |> struct(c('Function39', 'Any'))
+as.Union1 <- function(x) x |> struct(c('Union1', 'Any'))
+as.Function34 <- function(x) x |> struct(c('Function34', 'Any'))
+as.Function32 <- function(x) x |> struct(c('Function32', 'Any'))
+as.Function31 <- function(x) x |> struct(c('Function31', 'Any'))
+as.Function30 <- function(x) x |> struct(c('Function30', 'Any'))
+as.Function29 <- function(x) x |> struct(c('Function29', 'Any'))
+as.Array1 <- function(x) x |> struct(c('Array1', 'integer', 'Any'))
+as.Function19 <- function(x) x |> struct(c('Function19', 'Any'))
+as.Function17 <- function(x) x |> struct(c('Function17', 'Any'))
+as.Function16 <- function(x) x |> struct(c('Function16', 'Function2', 'Any'))
+as.Function15 <- function(x) x |> struct(c('Function15', 'Any'))
+as.Function14 <- function(x) x |> struct(c('Function14', 'Function6', 'Function5', 'Any'))
+as.Function13 <- function(x) x |> struct(c('Function13', 'Any'))
+as.Function11 <- function(x) x |> struct(c('Function11', 'Function0', 'Function2', 'Function3', 'Function4', 'Function6', 'Function5', 'Any'))
+as.Function9 <- function(x) x |> struct(c('Function9', 'Any'))
+as.Function8 <- function(x) x |> struct(c('Function8', 'Any'))
+as.Empty0 <- function(x) x |> struct(c('Empty0', 'Personne', 'Record0', 'character', 'integer', 'Function0', 'Function1', 'Function2', 'State0', 'Function3', 'Function4', 'Function6', 'Function5', 'Any'))
+as.Function2 <- function(x) x |> struct(c('Function2', 'Any'))
+as.Function1 <- function(x) x |> struct(c('Function1', 'Any'))
+as.Function0 <- function(x) x |> struct(c('Function0', 'Any'))
+as.Integer <- function(x) x |> struct(c('Integer', 'integer', 'Any'))
+as.Character <- function(x) x |> struct(c('Character', 'character', 'Any'))
+as.Number <- function(x) x |> struct(c('Number', 'numeric', 'Any'))
+as.Boolean <- function(x) x |> struct(c('Boolean', 'logical', 'Any'))
+.typr_register_tags(c("Any", "Array0", "Array1", "Array10", "Array11", "Array12", "Array13", "Array14", "Array15", "Array16", "Array17", "Array2", "Array3", "Array4", "Array5", "Array6", "Array7", "Array8", "Array9", "Boolean", "Character", "Chat", "Empty0", "Eq", "Factor", "Factor0", "Foreign", "Function0", "Function1", "Function10", "Function100", "Function101", "Function102", "Function103", "Function104", "Function105", "Function106", "Function11", "Function12", "Function13", "Function14", "Function15", "Function16", "Function17", "Function18", "Function19", "Function2", "Function20", "Function21", "Function22", "Function23", "Function24", "Function25", "Function26", "Function27", "Function28", "Function29", "Function3", "Function30", "Function31", "Function32", "Function33", "Function34", "Function35", "Function36", "Function37", "Function38", "Function39", "Function4", "Function40", "Function41", "Function42", "Function43", "Function44", "Function45", "Function46", "Function47", "Function48", "Function49", "Function5", "Function50", "Function51", "Function52", "Function53", "Function54", "Function55", "Function56", "Function57", "Function58", "Function59", "Function6", "Function60", "Function61", "Function62", "Function63", "Function64", "Function65", "Function66", "Function67", "Function68", "Function69", "Function7", "Function70", "Function71", "Function72", "Function73", "Function74", "Function75", "Function76", "Function77", "Function78", "Function79", "Function8", "Function80", "Function81", "Function82", "Function83", "Function84", "Function85", "Function86", "Function87", "Function88", "Function89", "Function9", "Function90", "Function91", "Function92", "Function93", "Function94", "Function95", "Function96", "Function97", "Function98", "Function99", "Generic", "Integer", "Module0", "None", "Number", "Option", "Ord", "Personne", "Plot", "Record0", "Rest0", "Rest1", "State", "State0", "System2", "Tag0", "Union0", "Union1"))
+
+=== R/typr_registry.R ===
+.typr_registry <- list(
+  Chat = list(name = "Chat", kind = "record", package = "proj", origin = "package", exported = TRUE, constructor = "Chat", validator = "validate_Chat", coercer = NULL, fields = list(age = list(type = "int", optional = FALSE)))
+)
+attr(.typr_registry, "generator") <- list(compiler = "0.7.1", schema_version = 2L, sources = "sha256:02ac90b60e8d7891cb2a829de48cb3064f1dac40b18109ebedcc9c22f5e37e05")
+

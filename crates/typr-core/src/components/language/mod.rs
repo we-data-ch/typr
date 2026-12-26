@@ -345,6 +345,12 @@ pub enum Lang {
     NA(HelpData),
     Empty(HelpData),
     Dots(HelpData),
+    /// Directive `embed State<T>::*;` or `embed State<T>::{a, b};` (`methods` is `None` for `*`).
+    StateLift {
+        target: Type,
+        methods: Option<Vec<String>>,
+        help_data: HelpData,
+    },
     /// Directive `use M::*;` or `use M::{a, b as c};`
     UseModule {
         module_path: Vec<String>,
@@ -743,6 +749,18 @@ impl PartialEq for Lang {
                 },
             ) => a1 == b1 && a2 == b2,
             (Lang::Null(_), Lang::Null(_)) => true,
+            (
+                Lang::StateLift {
+                    target: a1,
+                    methods: a2,
+                    ..
+                },
+                Lang::StateLift {
+                    target: b1,
+                    methods: b2,
+                    ..
+                },
+            ) => a1 == b1 && a2 == b2,
             (Lang::NA(_), Lang::NA(_)) => true,
             (
                 Lang::UseModule {
@@ -1067,6 +1085,7 @@ impl Lang {
             Lang::NA(h) => h,
             Lang::Dots(h) => h,
             Lang::UseModule { help_data: h, .. } => h,
+            Lang::StateLift { help_data: h, .. } => h,
             Lang::ConstructorCall { help_data: h, .. } => h,
             Lang::UnionConstructor { help_data: h, .. } => h,
             Lang::ArrayConstructorCall { help_data: h, .. } => h,
@@ -1140,6 +1159,7 @@ impl Lang {
             Lang::NA(h) => h,
             Lang::Dots(h) => h,
             Lang::UseModule { help_data: h, .. } => h,
+            Lang::StateLift { help_data: h, .. } => h,
             Lang::ConstructorCall { help_data: h, .. } => h,
             Lang::UnionConstructor { help_data: h, .. } => h,
             Lang::ArrayConstructorCall { help_data: h, .. } => h,
@@ -1250,6 +1270,7 @@ impl Lang {
             Lang::NA(_) => "NA".to_string(),
             Lang::Dots(_) => "Dots".to_string(),
             Lang::UseModule { module_path, .. } => format!("UseModule({})", module_path.join("::")),
+            Lang::StateLift { .. } => "StateLift".to_string(),
             Lang::ConstructorCall { type_name, .. } => format!("ConstructorCall({})", type_name),
             Lang::UnionConstructor {
                 union_name,
@@ -1672,6 +1693,7 @@ impl From<Lang> for HelpData {
             Lang::NA(h) => h,
             Lang::Dots(h) => h,
             Lang::UseModule { help_data: h, .. } => h,
+            Lang::StateLift { help_data: h, .. } => h,
             Lang::ConstructorCall { help_data: h, .. } => h,
             Lang::UnionConstructor { help_data: h, .. } => h,
             Lang::ArrayConstructorCall { help_data: h, .. } => h,

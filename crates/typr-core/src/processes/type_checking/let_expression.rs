@@ -4,6 +4,7 @@ use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
+use crate::processes::type_checking::state_lift;
 use crate::processes::type_checking::type_arithmetic::refinement_error;
 use crate::processes::type_checking::vectorizability::is_vectorizable_function;
 use crate::processes::type_checking::Context;
@@ -191,6 +192,12 @@ pub fn let_expression(
     // it, so the reverse order can't happen — see type_embedding.md §12.4).
     if let Lang::Function { parameters, .. } = exp.as_ref() {
         if let (Some(first_param), Ok(fn_var)) = (parameters.first(), Var::try_from(name)) {
+            alias_errors.extend(state_lift::redefinition_error(
+                context,
+                &first_param.get_type(),
+                &fn_var.get_name(),
+                h,
+            ));
             if let Type::Alias(type_name, _, _, _) = first_param.get_type() {
                 let fn_name = fn_var.get_name();
                 if let Some(field_name) = context.get_embedded_method(&type_name, &fn_name) {

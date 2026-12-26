@@ -16,6 +16,7 @@ pub mod partial_application;
 pub mod refinement_check;
 pub mod signature_expression;
 pub mod signature_normalization;
+pub mod state_lift;
 pub mod type_arithmetic;
 pub mod type_checker;
 pub mod type_comparison;
@@ -247,6 +248,7 @@ pub fn eval(context: &Context, expr: &Lang) -> TypeContext {
         | Lang::Vector { .. }
         | Lang::Not { .. }
         | Lang::Use { .. }
+        | Lang::StateLift { .. }
         | Lang::WhileLoop { .. }
         | Lang::Loop { .. }
         | Lang::Sequence { .. }
@@ -1466,6 +1468,7 @@ fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
         // `Lang::Lines` that also carries the auto-generated forwarding functions, and
         // that rewritten value must survive into transpilation. See `embedding.rs`.
         Lang::Alias { .. } => eval(context, expr),
+        Lang::StateLift { .. } => state_lift::eval_state_lift(context, expr),
         Lang::Library { .. } => eval_keeping_lang(context, expr),
         Lang::TestBlock { .. } => eval_keeping_lang(context, expr),
         Lang::Signature { .. } => eval_keeping_lang(context, expr),

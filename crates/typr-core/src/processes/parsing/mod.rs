@@ -24,6 +24,7 @@ use crate::processes::parsing::elements::break_exp;
 use crate::processes::parsing::elements::chars;
 use crate::processes::parsing::elements::next_exp;
 use crate::processes::parsing::elements::parse_elements;
+use crate::processes::parsing::elements::path_segment;
 use crate::processes::parsing::elements::return_exp;
 use crate::processes::parsing::elements::scope;
 use crate::processes::parsing::elements::single_element;
@@ -31,7 +32,6 @@ use crate::processes::parsing::elements::tag_exp;
 use crate::processes::parsing::elements::tuple_exp;
 use crate::processes::parsing::elements::variable;
 use crate::processes::parsing::elements::variable2;
-use crate::processes::parsing::elements::path_segment;
 use crate::processes::parsing::elements::variable_exp;
 use crate::processes::parsing::elements::variable_recognizer;
 use crate::processes::parsing::elements::vector;
@@ -1844,6 +1844,41 @@ pub fn base_parse(s: Span) -> IResult<Span, Vec<Lang>> {
     Ok((rest, v))
 }
 
+/// `embed State<T>::*;` or `embed State<T>::{a, b};` (state method lifting).
+fn embed_state_directive(s: Span) -> IResult<Span, Vec<Lang>> {
+    let (s, keyword) = terminated(tag("embed"), multispace1).parse(s)?;
+    // Not `ltype`, which reads the `::` that follows as a type operator.
+    let (s, (name, _)) = terminated(path_segment, multispace0).parse(s)?;
+    let (s, _) = terminated(tag("<"), multispace0).parse(s)?;
+    let (s, inner) = terminated(ltype, multispace0).parse(s)?;
+    let (s, _) = terminated(tag(">"), multispace0).parse(s)?;
+    let (s, _) = terminated(tag("::"), multispace0).parse(s)?;
+    let target = Type::Alias(name, vec![inner], false, keyword.clone().into());
+    let (s, methods) = alt((
+        map(terminated(tag("*"), multispace0), |_| None),
+        map(
+            delimited(
+                terminated(tag("{"), multispace0),
+                many1(terminated(
+                    terminated(path_segment, multispace0),
+                    opt(terminated(tag(","), multispace0)),
+                )),
+                terminated(tag("}"), multispace0),
+            ),
+            |names| Some(names.into_iter().map(|(name, _)| name).collect::<Vec<_>>()),
+        ),
+    ))
+    .parse(s)?;
+    let (s, _) = opt(terminated(tag(";"), multispace0)).parse(s)?;
+    let mut lang = Lang::StateLift {
+        target,
+        methods,
+        help_data: keyword.into(),
+    };
+    lang.set_help_data_end(s.location_offset());
+    Ok((s, vec![lang]))
+}
+
 fn base_parse_impl(s: Span) -> IResult<Span, Vec<Lang>> {
     let res = (
         opt(multispace0),
@@ -1862,6 +1897,7 @@ fn base_parse_impl(s: Span) -> IResult<Span, Vec<Lang>> {
                 tests,
                 import_module,
                 use_module_directive,
+                embed_state_directive,
                 import_type,
             )),
             alt((

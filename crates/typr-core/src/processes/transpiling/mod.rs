@@ -26,6 +26,7 @@ use crate::processes::transpiling::translatable::Translatable;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::resolve_module_member_type;
+use crate::processes::type_checking::state_lift;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
 use std::ops::ControlFlow;
@@ -985,6 +986,8 @@ impl Lang {
             Lang::Library { value: name, .. } => (format!("library({})", name), cont.clone()),
             Lang::Exp { value: exp, .. } => (exp.clone(), cont.clone()),
             Lang::Signature { .. } => ("".to_string(), cont.clone()),
+            // Typing-time only: the lifted call sites are recorded in the context.
+            Lang::StateLift { .. } => ("".to_string(), cont.clone()),
             Lang::TypeConstructor { .. } => ("".to_string(), cont.clone()),
             Lang::KeyValue { key: k, value: v, .. } => (format!("{} = {}", k, v.to_r(cont).0), cont.clone()),
             Lang::Not { value: exp, .. } => (format!("!{}", exp.to_r(cont).0), cont.clone()),
@@ -1364,6 +1367,10 @@ impl Lang {
         else {
             unreachable!("to_r_function_app: called on a non-matching expression")
         };
+        // Same for a method lifted onto a `State`: replay the recorded `update` call.
+        if let Some(desugared) = state_lift::recorded_call(cont, exp, vals) {
+            return ControlFlow::Break(desugared.to_r(cont));
+        }
         ControlFlow::Continue({
             // The vector lift decided at type-check time (this node
             // becoming a `Lang::VecFunctionApp`) never survives inside a
@@ -3530,10 +3537,15 @@ impl Lang {
         } else {
             expression.to_r(cont).0
         };
-        if matches!(literal_type.as_ref(), Some(typ) if matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _))) {
+        if matches!(literal_type.as_ref(), Some(typ) if matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _)))
+        {
             return (format!("as.{}({})", type_name, expr_r), cont.clone());
         }
-        if let Some(typ) = cont.aliases().find(|(var, _)| var.get_name() == *type_name).map(|(_, typ)| typ.clone()) {
+        if let Some(typ) = cont
+            .aliases()
+            .find(|(var, _)| var.get_name() == *type_name)
+            .map(|(_, typ)| typ.clone())
+        {
             if matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _)) {
                 return (format!("as.{}({})", type_name, expr_r), cont.clone());
             }
@@ -3545,14 +3557,18 @@ impl Lang {
             // typing time, instead of a named `validate_<name>`.
             Some(t) => (format!("{} |> {}", expr_r, cont.get_type_anotation(t)), cont.clone()),
             None => {
-                let dataframe_alias = cont.aliases().find(|(var, _)| var.get_name() == *type_name)
-                    .and_then(|(_, typ)| matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _)).then_some(true));
+                let dataframe_alias =
+                    cont.aliases()
+                        .find(|(var, _)| var.get_name() == *type_name)
+                        .and_then(|(_, typ)| {
+                            matches!(typ.reduce(cont), Type::Vec(VecType::DataFrame, _, _, _)).then_some(true)
+                        });
                 if dataframe_alias == Some(true) {
                     (format!("{} |> as.{}()", expr_r, type_name), cont.clone())
                 } else {
                     (format!("validate_{}({})", type_name, expr_r), cont.clone())
                 }
-            },
+            }
         }
     }
 }

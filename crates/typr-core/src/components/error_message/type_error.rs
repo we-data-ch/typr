@@ -260,6 +260,10 @@ pub enum TypeError {
     },
     /// `$value` / `.value` is used as an assignment target.
     TagValueReadOnly(HelpData),
+    /// An `embed State<T>::...` directive that cannot be applied — `(reason, position)`.
+    InvalidStateLift(String, HelpData),
+    /// Lifting `name` onto a `State` would shadow something — `(name, reason, position)`.
+    StateLiftCollision(String, String, HelpData),
 }
 
 /// Payload of [`TypeError::NotExportable`].
@@ -345,6 +349,8 @@ impl TypeError {
             TypeError::ContractMismatch(_, _, _, h) => Some(h.clone()),
             TypeError::TagWithoutValue { help_data: h, .. } => Some(h.clone()),
             TypeError::TagValueReadOnly(h) => Some(h.clone()),
+            TypeError::InvalidStateLift(_, h) => Some(h.clone()),
+            TypeError::StateLiftCollision(_, _, h) => Some(h.clone()),
             TypeError::NonTrailingDefaultParam(_, h) => Some(h.clone()),
             TypeError::PrivateImport(_, _, h) => Some(h.clone()),
             TypeError::CircularModuleDependency { help_data: h, .. } => Some(h.clone()),
@@ -452,6 +458,8 @@ impl TypeError {
             TypeError::ContractMismatch(..) => "T066",
             TypeError::TagWithoutValue { .. } => "T069",
             TypeError::TagValueReadOnly(..) => "T070",
+            TypeError::InvalidStateLift(..) => "T073",
+            TypeError::StateLiftCollision(..) => "T074",
         }
     }
 
@@ -635,6 +643,10 @@ impl TypeError {
                 }
             }
             TypeError::TagValueReadOnly(_) => "the value of a tag is read-only".to_string(),
+            TypeError::InvalidStateLift(reason, _) => format!("Invalid State embedding: {}", reason),
+            TypeError::StateLiftCollision(name, reason, _) => {
+                format!("Cannot lift '{}' onto the State: {}", name, reason)
+            }
             TypeError::SelfOutsideContext(_) => {
                 "Self is not defined here: no enclosing function parameter to anchor it".to_string()
             }
@@ -1589,6 +1601,24 @@ impl ErrorMsg for TypeError {
                         .help("match m { .Aa(n) => ..., c as char => ... }")
                         .build()
                 }
+            }
+            TypeError::InvalidStateLift(reason, help_data) => {
+                let ((file_name, text), pos) = safe_file_pos(&help_data, 5);
+                SingleBuilder::new(file_name, text)
+                    .pos(pos)
+                    .text(format!("Invalid State embedding: {}", reason))
+                    .pos_text("this directive cannot be applied")
+                    .help("Lifted methods have the shape `fn(self: T, ...): T`, on a concrete `State<T>`.")
+                    .build()
+            }
+            TypeError::StateLiftCollision(name, reason, help_data) => {
+                let ((file_name, text), pos) = safe_file_pos(&help_data, 5);
+                SingleBuilder::new(file_name, text)
+                    .pos(pos)
+                    .text(format!("Cannot lift '{}' onto the State: {}", name, reason))
+                    .pos_text("name collision")
+                    .help("Rename the function, or list the methods to lift: `embed State<T>::{a, b};`.")
+                    .build()
             }
             TypeError::TagValueReadOnly(help_data) => {
                 let ((file_name, text), pos) = safe_file_pos(&help_data, 5);

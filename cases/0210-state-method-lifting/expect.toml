@@ -1,0 +1,21 @@
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod"
+
+# top level, function parameter, `for`, `if`
+[[rule]]
+file = "@run"
+must_contain = "73"
+
+# inside a module body
+[[rule]]
+file = "@run"
+must_contain = "[1] 9\n4\n7"
+
+# lifted calls are plain `update` calls: no new S3 method on `State`
+[[rule]]
+file = "R/main.R"
+must_contain = "typr_state_value"
+[[rule]]
+file = "R/main.R"
+must_not_contain = "annee_prochaine.State"

@@ -1,0 +1,51 @@
+type Personne <- list { nom: char, age: int };
+let annee_prochaine <- fn(self: Personne): Personne {
+  self$age <- self$age + 1;
+  self
+};
+let annees_suivantes <- fn(self: Personne, annees: int): Personne {
+  self$age <- self$age + annees;
+  self
+};
+let nom_de <- fn(self: Personne): char { self$nom };
+
+embed State<Personne>::*;
+
+let jean <- Personne:{ nom: "Jean", age: 25 }.state();
+jean.annee_prochaine();
+jean.annees_suivantes(annees = 5);
+annees_suivantes(jean, 2);
+jean |> annee_prochaine();
+let vieillir <- fn(s: State<Personne>): Empty {
+  s.annee_prochaine();
+  s.annees_suivantes(jean.get()$age);
+};
+vieillir(jean);
+for (i in [1, 2]) { jean.annee_prochaine(); };
+if (true) { jean.annee_prochaine(); };
+let snapshot <- jean.get();
+let p <- jean.get().annee_prochaine();
+print(snapshot$age);
+print(p$age);
+print(jean.version());
+
+module M {
+  @pub type Chat <- list { age: int };
+  @pub let grandir <- fn(self: Chat): Chat { self$age <- self$age + 1; self };
+  embed State<Chat>::{grandir};
+  @pub let essai <- fn(n: int): int {
+    let c <- Chat:{ age = n }.state();
+    c.grandir();
+    c.get()$age
+  };
+};
+print(M$essai(3));
+
+let boucle <- fn(n: int): int {
+  let c <- Personne:{ nom: "x", age: n }.state();
+  for (i in [1, 2]) { c.annee_prochaine(); };
+  let f <- fn(x: int): int { c.annees_suivantes(x); x };
+  f(5);
+  c.get()$age
+};
+print(boucle(0));

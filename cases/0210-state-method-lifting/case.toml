@@ -1,0 +1,8 @@
+title = "Embedded State method lifting mutates the cell in every scope"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-26"
+origin = "rfcs/0000-state-method-lifting.md"
+checked = false
+test = false

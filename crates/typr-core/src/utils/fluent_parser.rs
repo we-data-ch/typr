@@ -290,6 +290,8 @@ impl FluentParser {
 
         let mut program: Vec<String> = self.saved_r.iter().cloned().collect();
         let mut next = self;
+        // Positions restart with each input: a site recorded for an earlier one must not match.
+        next.context.lifted_calls = Default::default();
         for statement in statements {
             let (typ, lang, context) = typing(&next.context, &statement).to_tuple();
             let (r_code, context) = lang.to_r(&context);
