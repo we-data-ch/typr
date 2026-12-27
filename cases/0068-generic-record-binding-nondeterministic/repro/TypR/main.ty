@@ -1,7 +1,7 @@
 # A generic record parameter with several fields of different types: the
 # checker must bind T to the type of field `a` every time, regardless of
 # the internal iteration order of the record's field set.
-let first <- fn(p: list { a: T, b: U, c: V }): T { p.a };
+let first <- fn(p: list { a: T, b: U, c: V }): T { p$a };
 
 let r1 <- :{ a = 1, b = "s", c = true };
 let y1: int <- first(r1);

@@ -8,4 +8,4 @@ type Wrapper <- list { model: FactorExt, label: char };
 
 let m <- readRDS("fixtures/factor_ext.rds");
 let w <- Wrapper:{ model = m, label = "test" };
-print(w.model);
+print(w$model);

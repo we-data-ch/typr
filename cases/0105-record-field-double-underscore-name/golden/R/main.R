@@ -79,29 +79,29 @@ validate_Qq <- function(x) {
 
 `q` <- Qq(a.b = 2L |> as.Integer(), c = 3L |> as.Integer())
 
-`q2` <- Qq(c = 4L |> as.Integer(), a.b = q$a.b)
+`q2` <- Qq(c = 4L |> as.Integer(), a.b = q[["a.b", exact = TRUE]])
 
 `s` <- spread(r, list(d = 1L |> as.Integer()))
 
 #' @method get_ab Qq
 `get_ab.Qq` <- (function(x) {
   {
-    x[['a.b']]
+    x[["a.b", exact = TRUE]]
   } |>
     as.Integer()
 }) |>
   as.Generic()
 
-print(r[['a.b']])
-print(r$a.b)
-print(`+`(q[['a.b']], q$a.b))
-print(q2[['a.b']])
-print(s[['a.b']])
+print(r[["a.b", exact = TRUE]])
+print(r[["a.b", exact = TRUE]])
+print(`+`(q[["a.b", exact = TRUE]], q[["a.b", exact = TRUE]]))
+print(q2[["a.b", exact = TRUE]])
+print(s[["a.b", exact = TRUE]])
 print(get_ab(q))
 `d` <- list(a.b = 8L |> as.Integer(), `_u` = 1L |> as.Integer()) |> as.Record2()
 
 d$a.b <- 3L |> as.Integer()
-print(`+`(d[['a.b']], d[['_u']]))
+print(`+`(d[["a.b", exact = TRUE]], d[["_u", exact = TRUE]]))
 `m` <- {
   match_val__ <- d
   if (is.list(match_val__) && !is.null(match_val__[["a.b"]])) {

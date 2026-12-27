@@ -1,0 +1,6 @@
+type Pt <- list { x: int };
+let twice <- fn(p: Pt): int { p$x * 2 };
+let p <- Pt:{ x: 4 };
+let a <- p.twice();
+let b <- p$x;
+let c <- p.x;

@@ -7,4 +7,4 @@ type Wrapper <- list { model: LmModel, label: char };
 
 let m <- readRDS("fixtures/lm.rds");
 let w <- Wrapper:{ model = m, label = "test" };
-print(w.model);
+print(w$model);

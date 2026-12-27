@@ -1,0 +1,19 @@
+# T077: one S3 class for a scalar and its vector
+let f <- fn(x: int): int { 1 };
+let f <- fn(x: [2, int]): int { 2 };
+# T077: an `int` fits both, neither is more specific
+let g <- fn(x: int | char): int { 1 };
+let g <- fn(x: int | bool): int { 2 };
+# accepted: `int` is strictly more specific
+let h <- fn(x: int): int { 1 };
+let h <- fn(x: int | char): int { 2 };
+# T079: a union spread over two overloads
+let k <- fn(x: int): int { 1 };
+let k <- fn(x: char): int { 2 };
+let use_k <- fn(u: int | char): int { k(u) };
+# T081: which overload does the open first argument select?
+let two <- fn(x: int, n: int): int { x + n };
+let two <- fn(x: char, n: int): int { n };
+let open <- \two(n = 1);
+# T084: anonymous records that share values cannot be told apart
+let r <- fn(x: list { a: int } | list { b: char }): int { 1 };

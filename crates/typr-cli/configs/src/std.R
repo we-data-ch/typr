@@ -50,7 +50,7 @@ typr_spread_record <- function(explicit, spread) {
 #' `typeof` simple ("integer"/"double"/"character"/"logical"/"list"), soit
 #' un vecteur de classes nommées (tête = classe canonique, reste = les
 #' variantes acceptées pour un type union).
-typr_assert_type <- function(x, expected, loc, what) {
+typr_assert_type <- function(x, expected, loc, what, by = "typr --checked") {
   ok <- if (is.character(expected) && length(expected) > 1L) {
     any(vapply(expected, function(cls) inherits(x, cls), logical(1)))
   } else {
@@ -64,8 +64,8 @@ typr_assert_type <- function(x, expected, loc, what) {
   }
   if (!isTRUE(ok)) {
     stop(sprintf(
-      "[typr --checked] %s at %s: expected %s, got class <%s> (typeof %s)",
-      what, loc, paste(expected, collapse = "/"), paste(class(x), collapse = ","),
+      "[%s] %s at %s: expected %s, got class <%s> (typeof %s)",
+      by, what, loc, paste(expected, collapse = "/"), paste(class(x), collapse = ","),
       typeof(x)), call. = FALSE)
   }
   x

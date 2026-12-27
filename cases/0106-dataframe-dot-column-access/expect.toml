@@ -1,10 +1,10 @@
 [[rule]]
 file = "R/main.R"
-must_contain = "t[['colx']]"
+must_contain = "t$colx"
 
 [[rule]]
 file = "R/main.R"
-must_contain = "t[['col.y']]"
+must_contain = "t$col.y"
 
 [[rule]]
 file = "@run"

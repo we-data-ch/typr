@@ -8,7 +8,7 @@ must_contain = "list(a.b = "
 
 [[rule]]
 file = "R/main.R"
-must_contain = "r$a.b"
+must_contain = 'r[["a.b", exact = TRUE]]'
 
 [[rule]]
 file = "R/main.R"
@@ -16,7 +16,7 @@ must_contain = "`_u` = "
 
 [[rule]]
 file = "R/main.R"
-must_contain = "d[['_u']]"
+must_contain = 'd[["_u", exact = TRUE]]'
 
 # constructor / validator of the record alias
 [[rule]]

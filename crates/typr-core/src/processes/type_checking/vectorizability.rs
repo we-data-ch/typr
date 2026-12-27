@@ -126,6 +126,37 @@ pub fn is_vectorizable_function(
         && parameters.iter().all(|p| is_primitive_scalar(&p.get_type()))
         && is_primitive_scalar(return_type)
         && is_vectorizable_expr(context, body)
+        && parameters
+            .iter()
+            .all(|p| result_depends_on(body, &mut vec![p.get_argument_str()]))
+}
+
+/// Does the value of `expr` come from one of `names`? A body that ignores a
+/// parameter (`{ 0 }`) answers one value for a whole vector instead of one per
+/// element, so it needs the explicit lift.
+fn result_depends_on(expr: &Lang, names: &mut Vec<String>) -> bool {
+    match expr {
+        Lang::Variable { name, .. } => names.contains(name),
+        Lang::Not { value, .. } => result_depends_on(value, names),
+        Lang::Operator { lhs, rhs, .. } => result_depends_on(lhs, names) || result_depends_on(rhs, names),
+        Lang::FunctionApp { arguments, .. } => arguments.iter().any(|a| result_depends_on(a, names)),
+        Lang::Let {
+            variable, expression, ..
+        } => {
+            let depends = result_depends_on(expression, names);
+            if let Some(var) = Var::from_language(variable.as_ref().clone()) {
+                names.retain(|n| *n != var.get_name());
+                if depends {
+                    names.push(var.get_name());
+                }
+            }
+            depends
+        }
+        Lang::Scope { body, .. } => body
+            .iter()
+            .fold(false, |_, statement| result_depends_on(statement, names)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -141,6 +172,14 @@ mod tests {
     fn arithmetic_body_is_vectorizable() {
         let ctx = context_after("let double <- fn(x: int): int { x * 2 };");
         assert!(ctx.is_vectorizable_fn("double"));
+    }
+
+    #[test]
+    fn body_ignoring_a_parameter_is_not_vectorizable() {
+        let constant = context_after("let zero <- fn(x: int): int { 0 };");
+        assert!(!constant.is_vectorizable_fn("zero"));
+        let second_only = context_after("let snd <- fn(x: int, y: int): int { let z <- x * 2; y };");
+        assert!(!second_only.is_vectorizable_fn("snd"));
     }
 
     #[test]

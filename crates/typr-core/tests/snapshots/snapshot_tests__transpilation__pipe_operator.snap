@@ -32,9 +32,9 @@ validate_Point <- function(x) {
 
 `incr.Point` <- (function(p) {
 Point(x = {
-p$x + 1L |> as.Integer()
+p[["x", exact = TRUE]] + 1L |> as.Integer()
 }, y = {
-p$y + 1L |> as.Integer()
+p[["y", exact = TRUE]] + 1L |> as.Integer()
 })
 }) |> as.Generic()
 

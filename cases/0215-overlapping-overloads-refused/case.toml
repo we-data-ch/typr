@@ -1,0 +1,8 @@
+title = "Overloads that share values, or share an S3 method, are refused at the declaration"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-27"
+origin = "croisements.md"
+checked = false
+test = false

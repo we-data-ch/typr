@@ -60,7 +60,7 @@ local({
   #' @method as pt
   `as.pt` <- (function(p) {
     {
-      p[['x']]
+      p$x
     } |>
       as.Integer()
   }) |>
@@ -71,7 +71,7 @@ local({
   #' @method f Pt
   `f.Pt` <- (function(p) {
     {
-      p[['x']] + 1L |> as.Integer()
+      p$x + 1L |> as.Integer()
     } |>
       as.Integer()
   }) |>

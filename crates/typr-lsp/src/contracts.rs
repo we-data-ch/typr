@@ -104,7 +104,7 @@ pub fn prepare(path: &str, ast: Lang, environment: Environment) -> Prepared {
                 program: conformance::weave(&contract, ast.clone()),
                 errors,
                 conformance: None,
-                entry: is_entry.then(|| (contract, ast)),
+                entry: is_entry.then_some((contract, ast)),
             }
         }
         FileRole::Contract => {

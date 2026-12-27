@@ -160,6 +160,20 @@ pub enum Type {
     Exact(Box<Type>, HelpData),
 }
 
+/// Whether an interface method takes `Self` in more than one parameter.
+pub(crate) fn takes_self_twice(method: &ArgumentType) -> bool {
+    match method.get_type() {
+        Type::Function(params, _, _) => {
+            params
+                .iter()
+                .filter(|p| matches!(p.get_type(), Type::Generic(name, _) if name == "Self"))
+                .count()
+                > 1
+        }
+        _ => false,
+    }
+}
+
 /// Structural fallback for interface-method-set comparison: for every
 /// required method in `required`, is there a same-named method in `have`
 /// whose function type is compatible *after reducing both sides*? Plain `==`/
@@ -195,6 +209,27 @@ fn interface_methods_satisfy(
                     &reduce_type(context, &req.get_type()),
                     &reduce_type(context, &candidate.get_type()),
                 )
+        })
+    })
+}
+
+/// Like `interface_methods_satisfy`, with `Self` replaced by the type in the
+/// requirement instead of the type by `Self` in the candidate. The latter turns
+/// `sh: (char) -> char` into `(Self) -> Self`, which no longer answers a
+/// required `(Self) -> char`.
+fn own_methods_satisfy(typ: &Type, required: &HashSet<ArgumentType>, context: &Context) -> bool {
+    let functions = context.get_functions_from_type(typ);
+    required.iter().all(|req| {
+        functions.iter().any(|(var, candidate)| {
+            var.get_name() == req.get_argument_str()
+                && candidate.get_first_parameter().is_some_and(|first| {
+                    let expected = req
+                        .get_type()
+                        .replace_function_types(builder::self_generic_type(), first);
+                    crate::processes::type_checking::interface_satisfaction::signatures_compatible(
+                        context, &expected, candidate,
+                    )
+                })
         })
     })
 }
@@ -332,9 +367,20 @@ impl TypeSystem for Type {
             (Type::Interface(args1, _), Type::Interface(args2, _)) => {
                 args1 == args2 || args1.is_superset(args2) || interface_methods_satisfy(args1, args2, context)
             }
+            // Every member must implement the interface, and no method may take two
+            // `Self`: with `eq: (Self, Self) -> bool`, the two values could come
+            // from different members.
+            (Type::Operator(TypeOperator::Union, t1, t2, _), Type::Interface(methods, _)) => {
+                !methods.iter().any(takes_self_twice)
+                    && t1.is_subtype_raw(other, context)
+                    && t2.is_subtype_raw(other, context)
+            }
             (typ, Type::Interface(args2, _)) => match typ.to_interface(context) {
                 Type::Interface(args1, _) => {
-                    &args1 == args2 || args1.is_superset(args2) || interface_methods_satisfy(&args1, args2, context)
+                    &args1 == args2
+                        || args1.is_superset(args2)
+                        || interface_methods_satisfy(&args1, args2, context)
+                        || own_methods_satisfy(typ, args2, context)
                 }
                 _ => todo!(),
             },

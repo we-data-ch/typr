@@ -186,6 +186,12 @@ impl Context {
         let _ = write!(w, "if{:?}", self.import_from_fns);
         let _ = write!(w, "sf{:?}", self.signature_fns);
         let _ = write!(w, "vf{:?}", self.vectorizable_fns);
+        let overloads: Vec<String> = self
+            .overloads
+            .iter()
+            .map(|(name, typ)| format!("{}={}", name, canonical_type_debug(typ)))
+            .collect();
+        let _ = write!(w, "ov{:?}", overloads);
 
         // HashMap-backed: sort.
         let mut constraints: Vec<String> = self

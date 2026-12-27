@@ -2,6 +2,7 @@ use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
+use crate::processes::type_checking::overload_overlap::{overlap_error, undispatchable_union_error};
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
 use crate::processes::type_checking::state_lift;
@@ -212,6 +213,30 @@ pub fn let_expression(
         }
     }
 
+    // Overlap between the overloads of one function (`overload_overlap.rs`).
+    let declared = match (exp.as_ref(), Var::try_from(name)) {
+        (
+            Lang::Function {
+                parameters,
+                return_type,
+                help_data,
+                ..
+            },
+            Ok(var),
+        ) => {
+            let typ = Type::Function(parameters.to_vec(), Box::new(return_type.clone()), help_data.clone());
+            let fn_name = var.get_name();
+            alias_errors.extend(overlap_error(context, &fn_name, &typ, h));
+            alias_errors.extend(
+                parameters
+                    .first()
+                    .and_then(|p| undispatchable_union_error(context, &fn_name, &p.get_type(), h)),
+            );
+            Some((fn_name, typ))
+        }
+        _ => None,
+    };
+
     // Refined annotation (plan Phase 5): what `is_subtype` cannot prove but
     // does not refute (`let x: [3, int] <- some_vector`) is accepted here and
     // becomes a runtime obligation on the initialiser, instead of a static
@@ -244,6 +269,9 @@ pub fn let_expression(
     let mut res = typed
         .get_covariant_type(ty)
         .add_to_context(Var::try_from(name).unwrap());
+    if let Some((fn_name, typ)) = declared {
+        res.context = res.context.register_overload(&fn_name, typ);
+    }
     if !ty.is_empty() {
         if let Ok(var) = Var::try_from(name) {
             res.context = res.context.declare_binding(var.get_name(), ty.clone());

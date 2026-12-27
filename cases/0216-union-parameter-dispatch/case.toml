@@ -1,0 +1,8 @@
+title = "A function on a union of named records or vectors is reached by every member"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-27"
+origin = "croisements.md"
+checked = false
+test = false

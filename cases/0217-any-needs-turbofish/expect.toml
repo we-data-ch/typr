@@ -1,0 +1,19 @@
+[[rule]]
+file = "@run"
+must_contain = '''[1] 2 3'''
+
+[[rule]]
+file = "@run"
+must_contain = '''[typr] f<int>'''
+
+[[rule]]
+file = "@run"
+must_contain = '''expected integer'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''no applicable method'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''Type error'''

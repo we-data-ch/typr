@@ -42,6 +42,33 @@ impl MissingBranches {
     }
 }
 
+/// A diagnostic whose wording is written where the error is found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Explained {
+    pub text: String,
+    /// Shown under the source position.
+    pub label: String,
+    /// How to fix it.
+    pub help: String,
+    pub help_data: HelpData,
+}
+
+impl Explained {
+    pub fn new(
+        text: impl Into<String>,
+        label: impl Into<String>,
+        help: impl Into<String>,
+        help_data: &HelpData,
+    ) -> Box<Self> {
+        Box::new(Explained {
+            text: text.into(),
+            label: label.into(),
+            help: help.into(),
+            help_data: help_data.clone(),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypeError {
     Let(Type, Type),
@@ -195,6 +222,22 @@ pub enum TypeError {
     /// `\f(a = b)` where `b` is also a parameter left open, so the value would
     /// read the closure's own argument — `(argument, hole, position)`.
     PartialCapture(String, String, HelpData),
+    /// Two declarations of one function overlap (`overload_overlap.rs`).
+    OverlappingOverloads(Box<Explained>),
+    /// Two overloads accept the argument and neither is more specific.
+    AmbiguousCall(Box<Explained>),
+    /// A union argument is covered by separate overloads, not by a single one.
+    UnionNeedsOneOverload(Box<Explained>),
+    /// An `Any` argument given to a typed function without a turbofish.
+    AnyNeedsTurbofish(Box<Explained>),
+    /// `\f(k = v)` where several overloads of `f` fit.
+    PartialNeedsTurbofish(Box<Explained>),
+    /// `\f(k = [..])` where `k` is a scalar parameter.
+    PartialLift(Box<Explained>),
+    /// `p.name` used to read a field.
+    DotFieldRead(Box<Explained>),
+    /// A first parameter whose union members can't be told apart at run time.
+    UndispatchableUnion(Box<Explained>),
     /// A call to an untyped R function (`Lang::RFunction`, RFC 0028) supplied
     /// the wrong number of arguments. Distinguished from `NoMatchingSignature`
     /// because the callee has exactly one signature and no argument types to
@@ -378,6 +421,14 @@ impl TypeError {
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
             TypeError::PartialUnknownParameter(_, _, h) => Some(h.clone()),
             TypeError::PartialCapture(_, _, h) => Some(h.clone()),
+            TypeError::OverlappingOverloads(e)
+            | TypeError::AmbiguousCall(e)
+            | TypeError::UnionNeedsOneOverload(e)
+            | TypeError::AnyNeedsTurbofish(e)
+            | TypeError::PartialNeedsTurbofish(e)
+            | TypeError::PartialLift(e)
+            | TypeError::DotFieldRead(e)
+            | TypeError::UndispatchableUnion(e) => Some(e.help_data.clone()),
             TypeError::InvalidRefinement(_, h) => Some(h.clone()),
             TypeError::UnsatisfiableRefinement(_, h) => Some(h.clone()),
             TypeError::ConflictingBound(_, _, _, h) => Some(h.clone()),
@@ -447,6 +498,14 @@ impl TypeError {
             TypeError::UntypedFunctionArity(..) => "T044",
             TypeError::PartialUnknownParameter(..) => "T075",
             TypeError::PartialCapture(..) => "T076",
+            TypeError::OverlappingOverloads(..) => "T077",
+            TypeError::AmbiguousCall(..) => "T078",
+            TypeError::UnionNeedsOneOverload(..) => "T079",
+            TypeError::AnyNeedsTurbofish(..) => "T080",
+            TypeError::PartialNeedsTurbofish(..) => "T081",
+            TypeError::PartialLift(..) => "T082",
+            TypeError::DotFieldRead(..) => "T083",
+            TypeError::UndispatchableUnion(..) => "T084",
             TypeError::InvalidRefinement(..) => "T045",
             TypeError::UnsatisfiableRefinement(..) => "T046",
             TypeError::ConflictingBound(..) => "T047",
@@ -756,6 +815,14 @@ impl TypeError {
             TypeError::PartialUnknownParameter(name, args, _) => {
                 format!("No signature of '{}' has the parameter(s): {}", name, args.join(", "))
             }
+            TypeError::OverlappingOverloads(e)
+            | TypeError::AmbiguousCall(e)
+            | TypeError::UnionNeedsOneOverload(e)
+            | TypeError::AnyNeedsTurbofish(e)
+            | TypeError::PartialNeedsTurbofish(e)
+            | TypeError::PartialLift(e)
+            | TypeError::DotFieldRead(e)
+            | TypeError::UndispatchableUnion(e) => format!("{}. {}", e.text, e.help),
             TypeError::PartialCapture(argument, hole, _) => {
                 format!(
                     "The value of '{argument}' reads '{hole}', which is also a parameter left open; \
@@ -1550,6 +1617,22 @@ impl ErrorMsg for TypeError {
                     ))
                     .pos_text("In this partial application")
                     .help("Each fixed argument must name a parameter of the function.")
+                    .build()
+            }
+            TypeError::OverlappingOverloads(e)
+            | TypeError::AmbiguousCall(e)
+            | TypeError::UnionNeedsOneOverload(e)
+            | TypeError::AnyNeedsTurbofish(e)
+            | TypeError::PartialNeedsTurbofish(e)
+            | TypeError::PartialLift(e)
+            | TypeError::DotFieldRead(e)
+            | TypeError::UndispatchableUnion(e) => {
+                let (file_data, pos) = safe_file_pos(&e.help_data, 1);
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(e.text)
+                    .pos_text(e.label)
+                    .help(e.help)
                     .build()
             }
             TypeError::PartialCapture(argument, hole, help_data) => {

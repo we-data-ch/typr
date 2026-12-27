@@ -61,7 +61,7 @@ let set_objects <- fn(self: Scene, objects: [Object]): Scene {
 @pub 
 let add_object <- fn(self: Scene, object: Object): Scene {
 	Scene:{
-		objects: self.objects.extend(object),
+		objects: self$objects.extend(object),
 		...self
 	}
 }

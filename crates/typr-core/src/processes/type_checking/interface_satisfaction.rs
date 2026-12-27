@@ -18,7 +18,7 @@ use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::intersection_type::IntersectionType;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
-use crate::components::r#type::Type;
+use crate::components::r#type::{takes_self_twice, Type};
 use crate::processes::type_checking::type_comparison::reduce_type;
 use std::collections::HashSet;
 
@@ -74,6 +74,18 @@ pub fn check_interface_satisfaction(
     concrete: &Type,
     required_methods: &HashSet<ArgumentType>,
 ) -> Result<(), InterfaceSatisfactionError> {
+    // A union implements what all its members implement (see `is_subtype_raw`).
+    if let Type::Operator(TypeOperator::Union, left, right, _) = concrete {
+        if let Some(method) = required_methods.iter().find(|m| takes_self_twice(m)) {
+            return Err(InterfaceSatisfactionError::Incompatible(
+                method.get_argument_str(),
+                Box::new(method.get_type()),
+                Box::new(concrete.clone()),
+            ));
+        }
+        check_interface_satisfaction(context, left, required_methods)?;
+        return check_interface_satisfaction(context, right, required_methods);
+    }
     let candidate_methods = candidate_methods(context, concrete);
 
     let mut missing = Vec::new();

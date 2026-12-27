@@ -6,6 +6,7 @@ use crate::components::language::var::Var;
 use crate::components::language::Lang;
 use crate::components::r#type::alias_type::Alias;
 use crate::components::r#type::type_category::TypeCategory;
+use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
@@ -497,7 +498,15 @@ impl VarType {
         let Type::Vec(_, _, elem, _) = resolve(t) else {
             return None;
         };
-        match resolve(&elem) {
+        // `[N, int | NA]` is the same atomic vector, where some elements are missing.
+        let elem = match resolve(&elem) {
+            Type::Operator(TypeOperator::Union, a, b, _) => match (*a, *b) {
+                (Type::NA(_), known) | (known, Type::NA(_)) => resolve(&known),
+                _ => return None,
+            },
+            other => other,
+        };
+        match elem {
             e @ (Type::Integer(_, _) | Type::Number(_, _) | Type::Char(_, _) | Type::Boolean(_, _)) => Some(e),
             _ => None,
         }

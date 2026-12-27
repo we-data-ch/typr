@@ -26,3 +26,8 @@ Prints `1 1 4 2 1 2 4 3`, one per line.
 print(r[['a.b']])     # NULL
 print(r$a__b)         # 1
 ```
+
+## Since `.` no longer reads a field
+
+`.` calls a function and `$` reads a field (T083), so the repro now reads with `$`. The names it locks are
+unchanged: `d._u` is now written `d$_u` and emitted as `d[["_u", exact = TRUE]]`.

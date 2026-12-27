@@ -317,7 +317,22 @@ fn merge_record_fields(f1: &HashSet<ArgumentType>, f2: &HashSet<ArgumentType>, h
     let mut fields = HashSet::new();
     for name in all_names {
         let merged = match (names1.get(name), names2.get(name)) {
-            (Some(t1), Some(t2)) => norm_intersection(t1.clone(), t2.clone(), h.clone()),
+            (Some(t1), Some(t2)) => match norm_intersection(t1.clone(), t2.clone(), h.clone()) {
+                Type::Failed(..) if t1.is_subtype_raw(t2, &Context::empty()) => t1.clone(),
+                Type::Failed(..) if t2.is_subtype_raw(t1, &Context::empty()) => t2.clone(),
+                Type::Failed(..) if !accepts_record_kind(t1) && !accepts_record_kind(t2) => {
+                    return Type::Failed(
+                        format!(
+                            "no value has this type: field `{}` would be both `{}` and `{}`",
+                            name,
+                            t1.pretty(),
+                            t2.pretty()
+                        ),
+                        h.clone(),
+                    )
+                }
+                merged => merged,
+            },
             (Some(t), None) | (None, Some(t)) => t.clone(),
             (None, None) => unreachable!(),
         };

@@ -1,0 +1,28 @@
+type Dog <- list { name: char };
+type Car <- list { wheels: int };
+let kind <- fn(x: Dog | Car): char { "any" };
+let kind <- fn(x: Dog): char { "dog" };
+print(kind(Dog:{ name: "a" }));
+print(kind(Car:{ wheels: 4 }));
+
+let size <- fn(x: [2, int] | char): int { 7 };
+print(size([1, 2]));
+
+let opt <- fn(x: int | null): int { 8 };
+print(opt(null));
+
+# a vector with missing values: `[3, int | NA]`, applied element by element
+let missing <- fn(x: int | na): int { 9 };
+print(missing([1, NA, 3]));
+
+# a union satisfies an interface when all its members do
+type Shown <- interface { shown: (Self) -> char };
+let shown <- fn(x: int): char { "i" };
+let shown <- fn(x: char): char { "c" };
+let show_it <- fn(x: Shown): char { shown(x) };
+let both <- fn(u: int | char): char { show_it(u) };
+print(both("z"));
+
+# a body that ignores its argument still answers once per element
+let nine <- fn(x: int): int { 9 };
+print(nine([1, 2, 3]));

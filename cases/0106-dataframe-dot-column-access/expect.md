@@ -21,3 +21,9 @@ Prints `[1] 1 2`, `[1] "a" "b"`, `[1] 6`.
 × Type error: Undefined variable 'colx'
 × Type error: This expression doesn't type-check
 ```
+
+## Since `.` no longer reads a field
+
+`.` calls a function and `$` reads a field (T083), so the repro now reads with `$`. What the case still locks is
+the column type, the `col__y` → `col.y` name and the output; `t.colx` itself is refused with a
+message pointing at `$` (see the case on field reads).

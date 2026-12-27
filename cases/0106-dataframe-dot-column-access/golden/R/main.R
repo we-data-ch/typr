@@ -95,8 +95,8 @@ validate_Tab <- function(x) {
   col.y = c("a" |> as.Character(), "b" |> as.Character()) |> identity()
 )
 
-`a` <- t[['colx']] |> identity()
+`a` <- t$colx |> identity()
 
 print(a)
-print(t[['col.y']])
-print(`+`(sum(t[['colx']]), sum(t$colx)))
+print(t$col.y)
+print(`+`(sum(t$colx), sum(t$colx)))

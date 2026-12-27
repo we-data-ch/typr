@@ -56,4 +56,4 @@ validate_Pt <- function(x) {
 
 `r` <- list(a_b = 2L |> as.Integer()) |> as.Record0()
 
-print(`+`(p[['x_y']], r[['a_b']]))
+print(`+`(p[["x_y", exact = TRUE]], r[["a_b", exact = TRUE]]))

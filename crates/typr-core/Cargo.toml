@@ -23,7 +23,6 @@ rpds.workspace = true
 indexmap.workspace = true
 tap.workspace = true
 rand.workspace = true
-anyhow.workspace = true
 countmap.workspace = true
 bincode = "1.3"
 

@@ -65,7 +65,7 @@ pub fn tag_value_type(
         return None;
     }
 
-    payloads.sort_by(|a, b| a.pretty().cmp(&b.pretty()));
+    payloads.sort_by_key(|a| a.pretty());
     payloads.dedup();
     Some(if payloads.len() == 1 {
         payloads.remove(0)

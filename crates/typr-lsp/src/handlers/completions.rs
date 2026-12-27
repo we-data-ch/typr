@@ -575,32 +575,7 @@ fn get_dot_completions(context: &Context, expr: &str) -> Vec<CompletionItem> {
 
     let expr_type = infer_expression_type(context, expr);
 
-    match &expr_type {
-        Type::Record(fields, _) => {
-            for arg_type in fields {
-                items.push(CompletionItem {
-                    label: arg_type.get_argument_str(),
-                    kind: Some(CompletionItemKind::FIELD),
-                    detail: Some(arg_type.get_type().pretty()),
-                    ..Default::default()
-                });
-            }
-        }
-        Type::Vec(VecType::DataFrame, _, inner_type, _) => {
-            if let Type::Record(fields, _) = inner_type.as_ref() {
-                for arg_type in fields {
-                    items.push(CompletionItem {
-                        label: arg_type.get_argument_str(),
-                        kind: Some(CompletionItemKind::FIELD),
-                        detail: Some(arg_type.get_type().pretty()),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        _ => {}
-    }
-
+    // `.` calls a function; fields are offered after `$` (T083).
     let all_functions: Vec<_> = context
         .get_all_generic_functions()
         .into_iter()
@@ -1067,11 +1042,11 @@ mod hidden_name_tests {
         module M {\n\
           let .hid <- 1;\n\
           @testable let .hidt <- 2;\n\
-          let .hidf <- fn(p: Pt): int { p.x };\n\
-          @pub let pub_g <- fn(p: Pt): int { p.x };\n\
+          let .hidf <- fn(p: Pt): int { p$x };\n\
+          @pub let pub_g <- fn(p: Pt): int { p$x };\n\
         };\n\
         let .top <- 3;\n\
-        let .topf <- fn(p: Pt): int { p.x };\n\
+        let .topf <- fn(p: Pt): int { p$x };\n\
         let p <- Pt:{ x = 1 };\n";
 
     fn labels_at_end(content: &str, path: &str) -> Vec<String> {
@@ -1123,7 +1098,7 @@ mod hidden_name_tests {
         std::fs::write(dir.join("NAMESPACE"), "").unwrap();
         std::fs::write(
             typr_dir.join("utils.ty"),
-            "type Pt <- list{ x: int };\nlet .uhid <- 1;\nlet .uhidf <- fn(p: Pt): int { p.x };\n@pub let pub_u <- fn(p: Pt): int { p.x };\n",
+            "type Pt <- list{ x: int };\nlet .uhid <- 1;\nlet .uhidf <- fn(p: Pt): int { p$x };\n@pub let pub_u <- fn(p: Pt): int { p$x };\n",
         )
         .unwrap();
         let main_file = typr_dir.join("main.ty");

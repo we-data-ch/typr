@@ -176,14 +176,11 @@ fn collect_nodes(lang: &Lang, spg: &mut Spg, module_path: &[String], doc_map: &H
         // standard library's .ty sources. Always publicly visible — that's
         // the entire point of declaring one.
         Lang::Signature {
-            target_type,
-            help_data,
-            ..
+            target_type, help_data, ..
         } => {
             // Interop declarations describe existing R functions. They do not
             // create package documentation objects or man/<name>.Rd pages.
             let _ = (target_type, help_data);
-            return;
         }
 
         Lang::Alias {

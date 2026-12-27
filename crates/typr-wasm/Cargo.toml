@@ -18,11 +18,6 @@ typr-graph.workspace = true
 wasm-bindgen = "0.2"
 serde.workspace = true
 serde_json.workspace = true
-serde-wasm-bindgen = "0.6"
-
-[dependencies.web-sys]
-version = "0.3"
-features = ["console"]
 
 # wasm-pack: skip wasm-opt to avoid bulk-memory compatibility issues
 # with older wasm-opt versions bundled in wasm-pack.

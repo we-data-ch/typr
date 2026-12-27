@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = '''`.x` does not read a field'''
+
+[[rule]]
+file = "@run"
+must_contain = '''Read it with `$`'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''`.twice`'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''panicked'''

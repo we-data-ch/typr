@@ -1,3 +1,4 @@
+use crate::components::error_message::type_error::Explained;
 use crate::components::language::argument_value::ArgumentValue;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::typing;
@@ -31,17 +32,7 @@ pub fn partial_application(
             .with_errors(vec![TypRError::Type(TypeError::WrongExpression(h.clone()))]);
     };
 
-    let fixed: Vec<(String, Lang)> = arguments
-        .iter()
-        .filter_map(|a| match a {
-            // `key_value`'s parser captures trailing whitespace in the key span
-            // (`recognize(variable)`, where `variable` consumes trailing
-            // `multispace0` as part of its own token) — trim before comparing
-            // against parameter names.
-            Lang::KeyValue { key, value, .. } => Some((key.trim().to_string(), (**value).clone())),
-            _ => None,
-        })
-        .collect();
+    let fixed = fixed_arguments(arguments);
 
     // `\f<Type>(arg = val)` — when a type annotation is present, restrict to
     // overloads whose first parameter type matches the annotation. Mirrors how
@@ -61,20 +52,29 @@ pub fn partial_application(
         .collect();
     let has_signature = signatures.iter().any(|t| matches!(t, Type::Function(..)));
 
-    let candidate = signatures.into_iter().find_map(|t| match t {
-        Type::Function(params, ret, _) => {
-            if is_forced {
-                match params.first() {
-                    Some(p) if p.get_type() != forced_type => return None,
-                    None => return None,
-                    _ => {}
-                }
-            }
-            let names: Vec<String> = params.iter().map(|p| p.get_argument_str()).collect();
-            fixed.iter().all(|(k, _)| names.contains(k)).then_some((params, *ret))
-        }
-        _ => None,
-    });
+    if let Some(receivers) = open_receivers(context, expr) {
+        let list = receivers
+            .iter()
+            .map(|t| format!("`{}`", t.pretty()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = var.get_name();
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
+            TypRError::Type(TypeError::PartialNeedsTurbofish(Explained::new(
+                format!("'{name}' has several overloads, and its first parameter is left open"),
+                format!("Could be the overload for {list}"),
+                format!("Choose one: `\\{name}<{}>(...)`.", receivers[0].pretty()),
+                h,
+            ))),
+        ]);
+    }
+
+    let fitting = fitting_signatures(context, &var, &fixed);
+    let candidate = fitting
+        .iter()
+        .find(|(params, _)| fixed_values_fit(context, params, &fixed))
+        .or(fitting.first())
+        .cloned();
 
     let Some((params, ret_ty)) = candidate else {
         return record_constructor_partial_application(context, expr, &var, &fixed, h).unwrap_or_else(|| {
@@ -90,6 +90,30 @@ pub fn partial_application(
                 .with_errors(vec![TypRError::Type(error)])
         });
     };
+
+    // Lifting needs every argument: it belongs to the call that completes this
+    // one, so a vector can't be fixed where a scalar is expected.
+    let lifted = fixed.iter().find_map(|(key, value)| {
+        let param = params.iter().find(|p| p.get_argument_str() == *key)?.get_type();
+        let typ = typing(context, value).value.reduce(context);
+        let elem = typ.vec_elem()?;
+        let is_scalar = !matches!(param.reduce(context), Type::Vec(..));
+        (is_scalar && !typ.is_subtype_raw(&param, context) && elem.is_subtype_raw(&param, context))
+            .then(|| (key.clone(), param, typ.clone()))
+    });
+    if let Some((key, param, typ)) = lifted {
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
+            TypRError::Type(TypeError::PartialLift(Explained::new(
+                format!("'{key}' takes `{}`, not `{}`", param.pretty(), typ.pretty()),
+                "A partial application is not lifted over a vector",
+                format!(
+                    "Write a full call, or a lambda: `\\(x) {}(x, {key} = ...)`.",
+                    var.get_name()
+                ),
+                h,
+            ))),
+        ]);
+    }
 
     // A fixed value is evaluated inside the generated closure, so a name it
     // reads must not also be one of the closure's parameters.
@@ -152,6 +176,94 @@ pub fn partial_application(
     };
 
     typing(context, &desugared)
+}
+
+/// The fixed arguments of a partial application, as `(parameter, value)`.
+fn fixed_arguments(arguments: &[Lang]) -> Vec<(String, Lang)> {
+    arguments
+        .iter()
+        .filter_map(|a| match a {
+            // `key_value`'s parser captures trailing whitespace in the key span
+            // (`recognize(variable)`, where `variable` consumes trailing
+            // `multispace0` as part of its own token) — trim before comparing
+            // against parameter names.
+            Lang::KeyValue { key, value, .. } => Some((key.trim().to_string(), (**value).clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The signatures of `var` that have every fixed parameter, restricted to the
+/// one a turbofish names.
+fn fitting_signatures(context: &Context, var: &Var, fixed: &[(String, Lang)]) -> Vec<(Vec<ArgumentType>, Type)> {
+    let forced_type = var.get_type();
+    context
+        .get_types_from_name(&var.get_name())
+        .into_iter()
+        .filter_map(|t| match t {
+            Type::Function(params, ret, _) => {
+                let forced_ok = matches!(forced_type, Type::Empty(_))
+                    || params.first().is_some_and(|p| p.get_type() == forced_type);
+                let names: Vec<String> = params.iter().map(|p| p.get_argument_str()).collect();
+                (forced_ok && fixed.iter().all(|(k, _)| names.contains(k))).then_some((params, *ret))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn fixed_values_fit(context: &Context, params: &[ArgumentType], fixed: &[(String, Lang)]) -> bool {
+    fixed.iter().all(|(key, value)| {
+        params
+            .iter()
+            .find(|p| p.get_argument_str() == *key)
+            .is_some_and(|p| typing(context, value).value.is_subtype_raw(&p.get_type(), context))
+    })
+}
+
+/// For `\f(k = v)` with no turbofish, an overloaded `f` and an open first
+/// parameter: the first parameter types it could be for, when there are several.
+pub fn open_receivers(context: &Context, expr: &Lang) -> Option<Vec<Type>> {
+    let Lang::PartialApp {
+        function, arguments, ..
+    } = expr
+    else {
+        return None;
+    };
+    let var = Var::from_language((**function).clone())?;
+    let is_overloaded = context.overloads_of(&var.get_name()).nth(1).is_some();
+    if !is_overloaded || !matches!(var.get_type(), Type::Empty(_)) {
+        return None;
+    }
+    let fixed = fixed_arguments(arguments);
+    let mut receivers: Vec<Type> = Vec::new();
+    for (params, _) in fitting_signatures(context, &var, &fixed) {
+        let first = params.first()?;
+        let is_open = !fixed.iter().any(|(k, _)| *k == first.get_argument_str());
+        let is_new = !receivers.iter().any(|r| r.pretty() == first.get_type().pretty());
+        if is_open && is_new && fixed_values_fit(context, &params, &fixed) {
+            receivers.push(first.get_type());
+        }
+    }
+    (receivers.len() > 1).then_some(receivers)
+}
+
+/// The partial application `expr` with the turbofish `<receiver>` added.
+pub fn with_receiver(expr: &Lang, receiver: &Type) -> Option<Lang> {
+    let Lang::PartialApp {
+        function,
+        arguments,
+        help_data,
+    } = expr
+    else {
+        return None;
+    };
+    let var = Var::from_language((**function).clone())?;
+    Some(Lang::PartialApp {
+        function: Box::new(var.set_type(receiver.clone()).to_language()),
+        arguments: arguments.clone(),
+        help_data: help_data.clone(),
+    })
 }
 
 /// Whether the serialized expression contains a `Lang::Variable` called `name`.

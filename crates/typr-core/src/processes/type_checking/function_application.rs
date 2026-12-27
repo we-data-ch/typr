@@ -1,14 +1,20 @@
 #![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 use crate::components::error_message::help_message::ErrorMsg;
+use crate::components::error_message::type_error::Explained;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::set_related_type_if_variable;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::function_type::FunctionType;
 use crate::components::r#type::refinement::RefinementSet;
+use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::interface_satisfaction;
 use crate::processes::type_checking::match_types_to_generic;
+use crate::processes::type_checking::overload_overlap::{
+    ambiguous_receiver, most_specific_first, strictly_more_specific,
+};
+use crate::processes::type_checking::partial_application;
 use crate::processes::type_checking::refinement_check::{
     coerce_to, field_obligations, residual, with_obligations, Coercion,
 };
@@ -1447,11 +1453,177 @@ fn filter_named_generic(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: 
     try_named_generic_match(sigs, types, ctx)
 }
 
+/// `map(v, \f(k = 1))` where `f` is overloaded: the overload is the one the
+/// call accepts. Returns the call's result with that overload, or `None` when
+/// the call does not single one out (the closure then needs a turbofish).
+fn resolve_open_partial(var: &Var, context: &Context, parameters: &[Lang], h: &HelpData) -> Option<TypeContext> {
+    let (index, receivers) = parameters
+        .iter()
+        .enumerate()
+        .find_map(|(i, p)| Some((i, partial_application::open_receivers(context, p)?)))?;
+    let accepted: Vec<(Type, TypeContext)> = receivers
+        .into_iter()
+        .filter_map(|receiver| {
+            let mut candidate = parameters.to_vec();
+            candidate[index] = partial_application::with_receiver(&parameters[index], &receiver)?;
+            let result = apply_from_variable_inner(var.clone(), context, &candidate, h);
+            result.errors.is_empty().then_some((receiver, result))
+        })
+        .collect();
+    let best = accepted.iter().position(|(receiver, _)| {
+        accepted
+            .iter()
+            .all(|(other, _)| other.pretty() == receiver.pretty() || strictly_more_specific(context, receiver, other))
+    })?;
+    accepted.into_iter().nth(best).map(|(_, result)| result)
+}
+
+/// `f<int>(u)` calls the `int` overload and no other. With `u: Any`, the
+/// argument is taken at that type and tested at run time (see
+/// `checked_assertions::turbofish_assertion`).
+fn force_overload(
+    var: &Var,
+    context: &Context,
+    signatures: Vec<FunctionType>,
+    types: &mut [Type],
+) -> Vec<FunctionType> {
+    let forced = var.get_type();
+    if matches!(forced, Type::Empty(_) | Type::Any(_) | Type::UnknownFunction(_)) {
+        return signatures;
+    }
+    let class = context.get_class_unquoted(&forced);
+    let selected: Vec<FunctionType> = signatures
+        .iter()
+        .filter(|sig| {
+            sig.get_first_param()
+                .is_some_and(|p| context.get_class_unquoted(&p) == class)
+        })
+        .cloned()
+        .collect();
+    let (Some(sig), Some(first)) = (selected.first(), types.first_mut()) else {
+        return signatures;
+    };
+    match reduce_type(context, first) {
+        Type::Any(_) => *first = sig.get_first_param().unwrap_or(forced),
+        // Lifted over a vector of `Any`: every element is tested.
+        Type::Vec(kind, length, element, h) if kind.is_array() && matches!(*element, Type::Any(_)) => {
+            let element = sig.get_first_param().unwrap_or(forced);
+            *first = Type::Vec(kind, length, Box::new(element), h);
+        }
+        _ => {}
+    }
+    selected
+}
+
+/// Why no overload of `name` takes this first argument, when the reason is the
+/// argument's own type: a union spread over several overloads, or `Any`.
+fn receiver_error(
+    name: &str,
+    context: &Context,
+    signatures: &[FunctionType],
+    types: &[Type],
+    h: &HelpData,
+) -> Option<TypeError> {
+    let first = types.first()?;
+    let receivers: Vec<Type> = signatures
+        .iter()
+        .filter(|sig| sig.get_param_types().len() == types.len())
+        .filter_map(|sig| sig.get_first_param())
+        .collect();
+    let reduced = reduce_type(context, first);
+    let list = |types: &[Type]| {
+        types
+            .iter()
+            .map(|t| format!("`{}`", t.pretty()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let holds_any = match &reduced {
+        Type::Any(_) => true,
+        Type::Vec(kind, _, element, _) => kind.is_array() && matches!(**element, Type::Any(_)),
+        _ => false,
+    };
+    match &reduced {
+        Type::Operator(TypeOperator::Union, ..) => {
+            let covered = super::flatten_operator_union(&reduced)
+                .iter()
+                .all(|member| receivers.iter().any(|r| member.is_subtype_raw(r, context)));
+            (covered && receivers.len() > 1).then(|| {
+                TypeError::UnionNeedsOneOverload(Explained::new(
+                    format!("No single signature of '{name}' accepts `{}`", first.pretty()),
+                    format!(
+                        "The argument is a union, covered by separate overloads: {}",
+                        list(&receivers)
+                    ),
+                    format!(
+                        "Declare one overload on the union: `let {name} <- fn(x: {}) ...`.",
+                        first.pretty()
+                    ),
+                    h,
+                ))
+            })
+        }
+        _ if holds_any && receivers.iter().any(|r| !matches!(r, Type::Any(_))) => {
+            let example = receivers.first()?.pretty();
+            Some(TypeError::AnyNeedsTurbofish(Explained::new(
+                format!("No signature of function '{name}' accepts an `Any` argument implicitly"),
+                format!(
+                    "This argument is `{}`; '{name}' takes {}",
+                    if matches!(reduced, Type::Any(_)) {
+                        "Any".to_string()
+                    } else {
+                        first.pretty()
+                    },
+                    list(&receivers)
+                ),
+                format!("Name the type you expect: `{name}<{example}>(...)`. It is tested at run time."),
+                h,
+            )))
+        }
+        _ => None,
+    }
+}
+
 fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h: &HelpData) -> TypeContext {
-    let (expanded_parameters, types, param_errors, arg_context) =
+    if let Some(result) = resolve_open_partial(&var, context, parameters, h) {
+        return result;
+    }
+    let (expanded_parameters, mut types, mut param_errors, arg_context) =
         get_expanded_parameters_with_their_types(context, parameters);
     let context = &arg_context;
-    let declared_signatures = var.get_functions_from_name(context);
+    let declared_signatures = force_overload(&var, context, var.get_functions_from_name(context), &mut types);
+    // Several declarations of ours under this name: the most specific one that
+    // accepts the arguments wins, as S3 dispatch will do.
+    let is_overloaded = context.overloads_of(&var.get_name()).nth(1).is_some();
+    let declared_signatures = if is_overloaded {
+        most_specific_first(context, &declared_signatures)
+    } else {
+        declared_signatures
+    };
+    if is_overloaded {
+        if let Some((a, b)) = types
+            .first()
+            .and_then(|arg| ambiguous_receiver(context, &declared_signatures, arg))
+        {
+            param_errors.push(TypRError::Type(TypeError::AmbiguousCall(Explained::new(
+                format!(
+                    "This call to '{}' is ambiguous: `{}` is both a `{}` and a `{}`",
+                    var.get_name(),
+                    types[0].pretty(),
+                    a.pretty(),
+                    b.pretty()
+                ),
+                "Two overloads accept this argument",
+                format!(
+                    "Declare an overload for `{}`, or choose one: `{}<{}>(...)`.",
+                    types[0].pretty(),
+                    var.get_name(),
+                    a.pretty()
+                ),
+                h,
+            ))));
+        }
+    }
     // `I@Id` variables (and repeated bare interfaces) are bound against the
     // arguments up front; the regular filters then see concrete signatures.
     let mut id_clashes: Vec<signature_normalization::IdClash> = Vec::new();
@@ -1555,12 +1727,21 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
         let context = &obligations
             .into_iter()
             .fold(context.clone(), |ctx, (h, set)| ctx.add_refinement_obligation(&h, set));
-        for step in filters {
-            if let Some(fun_typ) = (step.filter)(&all_signatures, &try_types, &var, context) {
+        // Overloads are tried one by one, from the most specific, before any of
+        // them is lifted: concrete first, then lifting.
+        let lifting_step = 6;
+        let one_by_one = all_signatures.iter().filter(|_| is_overloaded).flat_map(|sig| {
+            filters[..lifting_step]
+                .iter()
+                .map(move |step| (std::slice::from_ref(sig), step))
+        });
+        let together = filters.iter().map(|step| (all_signatures.as_slice(), step));
+        for (signatures, step) in one_by_one.chain(together) {
+            if let Some(fun_typ) = (step.filter)(signatures, &try_types, &var, context) {
                 let (final_params, final_types) =
                     specialize_lambdas(context, &expanded_parameters, &try_types, &fun_typ);
                 let final_fun_typ = match step.refine {
-                    Some(refine) => refine(&all_signatures, &final_types, context).unwrap_or(fun_typ),
+                    Some(refine) => refine(signatures, &final_types, context).unwrap_or(fun_typ),
                     None => fun_typ,
                 };
                 // A generic base (`[#N, T] & length(> 0)`) unifies whatever the
@@ -1627,6 +1808,12 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
                 c.second_type.pretty(),
                 expanded_parameters[c.second_arg].get_help_data(),
             )));
+        }
+        None if errors.is_empty()
+            && receiver_error(&var.get_name(), context, &declared_signatures, &types, h).is_some() =>
+        {
+            errors
+                .extend(receiver_error(&var.get_name(), context, &declared_signatures, &types, h).map(TypRError::Type));
         }
         None if !declared_signatures.is_empty() => {
             // The name IS bound to function signature(s) — the call just
@@ -2090,7 +2277,7 @@ mod tests {
         assert_eq!(
             res.iter().cloned().collect::<Vec<_>>(),
             vec![
-                "`f3.Union0` <- (function(a) {\n\"hello\" |> as.Character()\n} |> as.Character()) |> as.Function0()\n"
+                "`f3.Union0` <- (function(a) {\n\"hello\" |> as.Character()\n} |> as.Character()) |> as.Function0()\n`f3.character` <- `f3.Union0`\n"
                     .to_string(),
                 "f3(\"h1\" |> as.Character())".to_string(),
             ]

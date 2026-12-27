@@ -584,6 +584,9 @@ pub fn function(
         .set_expected_return_type(Some(checked_ret.clone()))
         .set_return_position(true);
 
+    // A local `let` shadows an outer function, it does not overload it.
+    let sub_context = sub_context.without_overloads();
+
     let body_type = body.typing(&sub_context);
     let mut errors = body_type.errors;
     errors.extend(bound_errors);

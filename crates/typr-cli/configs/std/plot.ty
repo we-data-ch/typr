@@ -32,6 +32,6 @@ let bplot: Plot <- :{ x: [0.5], y: [0.5], kind: "p", xlim: [0.0, 5.0], ylim: [0.
 #! ret: NULL (invisibly) — renders the plot
 #! note: side-effectful; calls plot() with record fields
 let show <- fn(p: Plot): .None;
-	plot(p.x, p.y, p.kind, p.xlim, p.ylim, p.log, p.main, p.sub, p.xlab, p.ylab, p.ann, p.axes)
+	plot(p$x, p$y, p$kind, p$xlim, p$ylim, p$log, p$main, p$sub, p$xlab, p$ylab, p$ann, p$axes)
 };
 #---------------------

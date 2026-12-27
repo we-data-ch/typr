@@ -12,6 +12,7 @@ pub mod let_expression;
 pub mod match_expression;
 pub mod module_cache;
 pub mod narrowing;
+pub mod overload_overlap;
 pub mod partial_application;
 pub mod refinement_check;
 pub mod signature_expression;
@@ -585,8 +586,11 @@ fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
     // same file are visible from inside the module), with opaque
     // aliases made transparent — module-internal functions see through
     // them.
+    // A module body is its own R environment: its functions overload each other,
+    // not those of the enclosing scope.
     let internal_context = context
         .clone()
+        .without_overloads()
         .set_in_module_body()
         .mark_module_in_progress(module_name);
     let typing_context = typing(&internal_context, &module_expr);
@@ -1027,7 +1031,7 @@ fn field_write_retype(context: &Context, target: &Lang, value_type: &Type) -> Op
     }
     chain.reverse();
     let root = Var::from_language(current.clone())?;
-    let Lang::Variable { name: _, .. } = field.as_ref() else {
+    let Lang::Variable { .. } = field.as_ref() else {
         return None;
     };
     let current_type = context.get_type_from_variable(&root).ok()?;
@@ -1059,6 +1063,10 @@ fn typing_container(
         })
         .collect();
 
+    // `[1, NA, 3]` is a `[3, int | NA]`: one vector whose elements may be missing.
+    let without_na: Vec<Type> = types.iter().filter(|t| !matches!(t, Type::NA(_))).cloned().collect();
+    let has_na = generalize && !without_na.is_empty() && without_na.len() < types.len();
+
     let new_type = if exprs.is_empty() {
         format!("{}[0, {}]", type_prefix, empty_elem_type)
             .parse::<Type>()
@@ -1087,6 +1095,16 @@ fn typing_container(
         // Only the container is parsed: the element type is put back as is,
         // since a printed rigid (`__rigid_0` → `.RIGID_0`) does not parse back
         // to itself (cases/0128).
+        let shell = format!("{}[{}, Any]", type_prefix, exprs.len())
+            .parse::<Type>()
+            .unwrap()
+            .set_help_data(h.clone());
+        match shell {
+            Type::Vec(kind, len, _, vh) => Type::Vec(kind, len, Box::new(elem), vh),
+            other => other,
+        }
+    } else if has_na && are_homogenous_types(&without_na) {
+        let elem = builder::union_type(&[without_na[0].clone().generalize(), builder::na_type()]);
         let shell = format!("{}[{}, Any]", type_prefix, exprs.len())
             .parse::<Type>()
             .unwrap()
@@ -1200,6 +1218,22 @@ fn try_homogeneous_scalars(types: &[Type], n: usize, h: &HelpData) -> Option<Typ
     ))
 }
 
+/// `c(1, NA, 3)`: a vector of `int | NA`.
+fn try_scalars_with_na(types: &[Type], h: &HelpData) -> Option<Type> {
+    let known: Vec<Type> = types.iter().filter(|t| !matches!(t, Type::NA(_))).cloned().collect();
+    let has_na = !known.is_empty() && known.len() < types.len();
+    if !has_na || !known.iter().all(is_scalar_type) || !are_homogenous_types(&known) {
+        return None;
+    }
+    let elem = builder::union_type(&[known[0].clone().generalize(), builder::na_type()]);
+    Some(Type::vec(
+        VecType::Vector,
+        builder::integer_type(types.len() as i32),
+        elem,
+        h.clone(),
+    ))
+}
+
 /// Type-check a `c(...)` expression (`Lang::Vector`) following the polymorphic
 /// resolution order of the `c(...)` specification:
 ///   1. vector concatenation,
@@ -1221,6 +1255,8 @@ fn typing_vector(context: &Context, expr: &Lang, exprs: &[Lang], h: &HelpData) -
     } else if let Some(t) = try_concat_tuples(&types, h) {
         t
     } else if let Some(t) = try_homogeneous_scalars(&types, exprs.len(), h) {
+        t
+    } else if let Some(t) = try_scalars_with_na(&types, h) {
         t
     } else {
         // Rule 4 — no rule applies: incompatible arguments for c(...).
@@ -2582,6 +2618,9 @@ fn typing_use_module(context: &Context, expr: &Lang) -> TypeContext {
                         member_type.clone(),
                         &new_context,
                     );
+                    if member_type.is_function() {
+                        new_context = new_context.register_overload(&local_name, member_type.clone());
+                    }
                     // Record types imported from a module must also be registered as
                     // aliases so that ConstructorCall (TypeName:{...}) can find them.
                     if !matches!(member_type, Type::Function(..)) {
@@ -2643,6 +2682,9 @@ fn typing_use_module(context: &Context, expr: &Lang) -> TypeContext {
                     new_context
                         .clone()
                         .push_var_type(Var::from_name(&local_name), member_type.clone(), &new_context);
+                if member_type.is_function() {
+                    new_context = new_context.register_overload(&local_name, member_type.clone());
+                }
                 // Record types imported from a module must also be registered
                 // as aliases so that ConstructorCall (TypeName:{...}) can find them.
                 if !matches!(member_type, Type::Function(..)) {
@@ -4059,7 +4101,7 @@ p"#;
     }
 
     #[test]
-    fn test_constructor_spread_transpilation_uses_dollar_access() {
+    fn test_constructor_spread_transpilation_reads_the_field() {
         let fp = FluentParser::new()
             .push("type Person <- list { name: char, age: int };")
             .run()
@@ -4069,8 +4111,8 @@ p"#;
             .run();
         let r_code = fp.get_r_code().iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(
-            r_code.contains("bob$age"),
-            "Expected the missing field to be expanded to `bob$age`, got:\n{}",
+            r_code.contains("bob[[\"age\", exact = TRUE]]"),
+            "Expected the missing field to be expanded to `bob[[\"age\", exact = TRUE]]`, got:\n{}",
             r_code
         );
     }
@@ -4309,7 +4351,7 @@ p"#;
         let fp = FluentParser::new()
             .push("type Point <- list { x: int, y: int };")
             .run()
-            .push("let translateX <- fn(p: Point, dx: int): Point { Self:{ x = p.x + dx, ...p } };")
+            .push("let translateX <- fn(p: Point, dx: int): Point { Self:{ x = p$x + dx, ...p } };")
             .run();
         assert_eq!(fp.get_last_log(), "The logs are empty");
     }
@@ -4322,7 +4364,7 @@ p"#;
         let fp = FluentParser::new()
             .push("type HasTruc <- list { truc: int };")
             .run()
-            .push("let incrTruc <- fn(a: HasTruc): HasTruc { Self:{ truc = a.truc + 1, ...a } };")
+            .push("let incrTruc <- fn(a: HasTruc): HasTruc { Self:{ truc = a$truc + 1, ...a } };")
             .run();
         assert_eq!(fp.get_last_log(), "The logs are empty");
     }
@@ -4385,7 +4427,7 @@ p"#;
         let fp = FluentParser::new()
             .push("type Point <- list { x: int, y: int };")
             .run()
-            .push("let translateX <- fn(p: Point, dx: int): Point { Self:{ x = p.x + dx, ...p } };")
+            .push("let translateX <- fn(p: Point, dx: int): Point { Self:{ x = p$x + dx, ...p } };")
             .run();
         let r_code = fp.get_r_code().iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(
@@ -5266,7 +5308,7 @@ p"#;
         let ast = parse_from_string(
             "module M { @pub type Box<T> <- list { value: T }; }; \
              use M::Box; \
-             let get_value <- fn(b: Box<int>): int { b.value };",
+             let get_value <- fn(b: Box<int>): int { b$value };",
             "test.ty",
         );
         let result = typing_with_errors(&Context::default(), &ast);
@@ -5286,7 +5328,7 @@ p"#;
         let ast = parse_from_string(
             "module M { @pub type Box<T> <- list { value: T }; }; \
              use M::Box; \
-             let get_value <- fn(b: Box<int>): char { b.value };",
+             let get_value <- fn(b: Box<int>): char { b$value };",
             "test.ty",
         );
         let result = typing_with_errors(&Context::default(), &ast);

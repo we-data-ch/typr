@@ -2,8 +2,9 @@
 //! "receiver-first" desugaring and field-access rules, so they're typed by
 //! the same function.
 use crate::components::context::Context;
-use crate::components::error_message::type_error::TypeError;
+use crate::components::error_message::type_error::{Explained, TypeError};
 use crate::components::error_message::typr_error::TypRError;
+use crate::components::language::operators::Op;
 use crate::components::language::Lang;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
@@ -12,6 +13,26 @@ use crate::processes::type_checking::field_access;
 use crate::processes::type_checking::type_context::TypeContext;
 use crate::processes::type_checking::typing;
 use crate::utils::builder;
+
+/// `.` calls a function and `$` reads a field: `p.name` is refused in favour of
+/// `p$name`. The access is still typed, so the rest of the program is checked.
+fn dot_field_read(expr: &Lang, field: &str) -> Vec<TypRError> {
+    let Lang::Operator {
+        operator: Op::Dot(_),
+        lhs,
+        ..
+    } = expr
+    else {
+        return Vec::new();
+    };
+    let field = field.trim();
+    vec![TypRError::Type(TypeError::DotFieldRead(Explained::new(
+        format!("`.{field}` does not read a field: `.` calls a function"),
+        "This is a field",
+        format!("Read it with `$`: `...${field}`."),
+        &lhs.get_help_data(),
+    )))]
+}
 
 pub fn dot_pipe_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang) -> TypeContext {
     // Uniform function call over the native `c(...)` vector constructor:
@@ -64,7 +85,7 @@ pub fn dot_pipe_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang) -> 
         }
         // `df.col`: a typed dataframe's column, exactly like `df$col`.
         if let Type::Vec(VecType::DataFrame, _, _, _) = ty1 {
-            let mut errors = Vec::new();
+            let mut errors = dot_field_read(expr, name);
             return field_access::dataframe_column_or_push_error(
                 &ty1,
                 &ty1,
@@ -79,7 +100,7 @@ pub fn dot_pipe_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang) -> 
             });
         }
         if let Type::Record(fields, _) = ty1.clone() {
-            let mut errors = Vec::new();
+            let mut errors = dot_field_read(expr, name);
             return field_access::find_field_or_push_error(&fields, name, &ty1, e2.get_help_data(), &mut errors)
                 .map(|ty| TypeContext::new(ty, expr.clone(), context.clone()).with_errors(errors.clone()))
                 .unwrap_or_else(|| {

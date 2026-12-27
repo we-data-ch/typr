@@ -476,7 +476,7 @@ pub fn gen_expr(env: &GenEnv, goal: &Type, depth: u32, rng: &mut impl Rng, cov: 
         Production::DotAccess => {
             let candidates = dot_access_candidates(env, goal);
             let (vname, fname) = &candidates[rng.random_range(0..candidates.len())];
-            format!("{vname}.{fname}")
+            format!("{vname}${fname}")
         }
     }
 }

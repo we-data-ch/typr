@@ -1,0 +1,8 @@
+title = "A typed function takes an Any only through a turbofish, tested at run time"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-27"
+origin = "croisements.md"
+checked = false
+test = false

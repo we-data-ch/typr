@@ -283,7 +283,7 @@ mod tests {
         // parameter declared.
         let ast = parse_from_string(
             "type Box<T> <- list { value: T }; \
-             let get_char <- fn(b: Box<char>): char { b.value }; \
+             let get_char <- fn(b: Box<char>): char { b$value }; \
              get_char(Box:{ value = 5 });",
             "test.ty",
         );
@@ -300,7 +300,7 @@ mod tests {
         // `Box<int>` parameter must still type-check cleanly.
         let ast = parse_from_string(
             "type Box<T> <- list { value: T }; \
-             let get_value <- fn(b: Box<int>): int { b.value }; \
+             let get_value <- fn(b: Box<int>): int { b$value }; \
              get_value(Box:{ value = 5 });",
             "test.ty",
         );

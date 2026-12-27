@@ -77,14 +77,14 @@ validate_Personne <- function(x) {
 
 #' @method annee_prochaine Personne
 `annee_prochaine.Personne` <- (function(self) {
-  self$age <- self$age + 1L |> as.Integer()
+  self$age <- self[["age", exact = TRUE]] + 1L |> as.Integer()
   self
 }) |>
   as.Generic()
 
 #' @method annees_suivantes Personne
 `annees_suivantes.Personne` <- (function(self, annees) {
-  self$age <- self$age + annees
+  self$age <- self[["age", exact = TRUE]] + annees
   self
 }) |>
   as.Generic()
@@ -92,7 +92,7 @@ validate_Personne <- function(x) {
 #' @method nom_de Personne
 `nom_de.Personne` <- (function(self) {
   {
-    self$nom
+    self[["nom", exact = TRUE]]
   } |>
     as.Character()
 }) |>
@@ -137,7 +137,7 @@ update(
     update(
       s,
       (function(typr_state_value) {
-        annees_suivantes(typr_state_value, get(jean)$age)
+        annees_suivantes(typr_state_value, get(jean)[["age", exact = TRUE]])
       }) |>
         as.Generic()
     )
@@ -169,8 +169,8 @@ if (TRUE |> as.Boolean()) {
 
 `p` <- annee_prochaine(get(jean))
 
-print(snapshot$age)
-print(p$age)
+print(snapshot[["age", exact = TRUE]])
+print(p[["age", exact = TRUE]])
 print(version(jean))
 grandir <- function(x, ...) UseMethod("grandir")
 essai <- function(x, ...) UseMethod("essai")
@@ -231,7 +231,7 @@ local({
   #' @export
   #' @method grandir Chat
   `grandir.Chat` <- (function(self) {
-    self$age <- self$age + 1L |> as.Integer()
+    self$age <- self[["age", exact = TRUE]] + 1L |> as.Integer()
     self
   }) |>
     as.Generic()

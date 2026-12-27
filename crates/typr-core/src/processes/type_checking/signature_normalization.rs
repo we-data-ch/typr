@@ -577,7 +577,7 @@ mod tests {
 
     const WORLD: &str = "type Cat <- list { name: char };\n\
                          type Dog <- list { age: int };\n\
-                         let love <- fn(c: Cat): char { c.name };\n\
+                         let love <- fn(c: Cat): char { c$name };\n\
                          let love <- fn(d: Dog): char { \"dog\" };\n\
                          let cat <- Cat:{ name = \"tom\" };\n\
                          let dog <- Dog:{ age = 3 };\n";

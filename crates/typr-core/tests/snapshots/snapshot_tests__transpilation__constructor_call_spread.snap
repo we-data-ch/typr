@@ -32,4 +32,4 @@ validate_Person <- function(x) {
 
 `bob` <- Person(name = "Bob" |> as.Character(), age = 12L |> as.Integer())
 
-Person(name = "Alice" |> as.Character(), age = bob$age)
+Person(name = "Alice" |> as.Character(), age = bob[["age", exact = TRUE]])

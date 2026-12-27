@@ -1,0 +1,17 @@
+[[rule]]
+file = "@run"
+must_contain = '''dog
+any
+7
+8
+[1] 9 9 9
+c
+[1] 9 9 9'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''UseMethod'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''Type error'''

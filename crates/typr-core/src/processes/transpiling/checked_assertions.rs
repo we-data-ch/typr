@@ -8,6 +8,7 @@
 
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
+use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::processes::transpiling::escape_r_string;
 
@@ -26,6 +27,27 @@ pub fn wrap_checked(context: &Context, r_expr: String, typ: &Type, loc: &HelpDat
             descriptor,
             escape_r_string(&format_loc(loc)),
             escape_r_string(what)
+        ),
+        None => r_expr,
+    }
+}
+
+/// The run-time test of `f<T>(x)` with `x: Any`: `x` itself when it is a `T`,
+/// an error otherwise. Emitted in every build, unlike the rest of this file:
+/// the turbofish is a promise the type checker could not verify.
+pub fn turbofish_assertion(context: &Context, r_expr: String, typ: &Type, loc: &HelpData, name: &str) -> String {
+    if let Type::Alias(alias, _, false, _) = typ {
+        if matches!(typ.reduce(context), Type::Record(..)) {
+            return format!("validate_{alias}({r_expr})");
+        }
+    }
+    match checked_descriptor(context, typ) {
+        Some(descriptor) => format!(
+            "typr_assert_type({}, {}, {}, {}, by = \"typr\")",
+            r_expr,
+            descriptor,
+            escape_r_string(&format_loc(loc)),
+            escape_r_string(&format!("{name}<{}>", typ.pretty()))
         ),
         None => r_expr,
     }

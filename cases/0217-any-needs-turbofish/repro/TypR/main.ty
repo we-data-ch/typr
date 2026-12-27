@@ -1,0 +1,7 @@
+let f <- fn(x: int): int { x + 1 };
+let v: Any <- 4;
+print(f<int>(v));
+let ok: [2, Any] <- [1, 2];
+print(f<int>(ok));
+let bad: Any <- "a";
+print(f<int>(bad));

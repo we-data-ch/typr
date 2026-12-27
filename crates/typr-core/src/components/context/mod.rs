@@ -155,6 +155,11 @@ pub struct Context {
     /// apart by name alone).
     #[serde(default)]
     pub vectorizable_fns: Vec<(String, bool)>,
+    /// Functions declared with `let` in the current module, as `(name, function
+    /// type)`: what a new declaration of the same name must not overlap with
+    /// (see `processes::type_checking::overload_overlap`).
+    #[serde(default)]
+    pub overloads: Vec<(String, Type)>,
     /// Refinement checks the type checker requires at a boundary the
     /// transpiler reaches later (`refinement_check::coerce_to`).
     #[serde(default)]
@@ -234,6 +239,7 @@ impl Default for Context {
             import_from_fns: Vec::new(),
             signature_fns: Vec::new(),
             vectorizable_fns: Vec::new(),
+            overloads: Vec::new(),
             refinement_obligations: Vec::new(),
             module_inner_contexts: HashMap::new(),
             processed_modules: HashMap::new(),
@@ -293,6 +299,7 @@ impl Context {
             import_from_fns: Vec::new(),
             signature_fns: Vec::new(),
             vectorizable_fns: Vec::new(),
+            overloads: Vec::new(),
             refinement_obligations: Vec::new(),
             module_inner_contexts: HashMap::new(),
             processed_modules: HashMap::new(),
@@ -337,6 +344,25 @@ impl Context {
             None => self.vectorizable_fns.push((name.to_string(), is_vectorizable)),
         }
         self
+    }
+
+    pub fn register_overload(mut self, name: &str, typ: Type) -> Self {
+        self.overloads.push((name.to_string(), typ));
+        self
+    }
+
+    /// The same context with no overload to compete with: a function body and a
+    /// module body are their own R environment, where a `let` shadows.
+    pub fn without_overloads(self) -> Self {
+        Self {
+            overloads: Vec::new(),
+            ..self
+        }
+    }
+
+    /// The function types declared with `let` under `name`, oldest first.
+    pub fn overloads_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Type> + 'a {
+        self.overloads.iter().filter(move |(n, _)| n == name).map(|(_, t)| t)
     }
 
     /// Record that the expression at `h` must satisfy `set` at run time.
@@ -1629,6 +1655,8 @@ impl Add for Context {
             import_from_fns,
             signature_fns,
             vectorizable_fns,
+            // An overload only competes with those of its own module.
+            overloads: self.overloads,
             refinement_obligations,
             config: self.config,
             module_inner_contexts,

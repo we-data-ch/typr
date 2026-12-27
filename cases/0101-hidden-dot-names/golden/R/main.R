@@ -78,7 +78,7 @@ validate_Pt <- function(x) {
 #' @method .norm Pt
 `.norm.Pt` <- (function(p) {
   {
-    p[['x']] + p[['.secret']]
+    p$x + p$.secret
   } |>
     as.Integer()
 }) |>
@@ -176,7 +176,7 @@ validate_Seg <- function(x) {
 #' @method .norm Seg
 `.norm.Seg` <- (function(s) {
   {
-    s[['b']] - s[['a']]
+    s$b - s$a
   } |>
     as.Integer()
 }) |>

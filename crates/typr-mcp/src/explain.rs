@@ -466,7 +466,7 @@ pub const ENTRIES: &[ExplainEntry] = &[
             only with a '...base' spread anchoring which parameter 'Self' refers to. Used at the \
             top level, or without the spread, there's nothing for 'Self' to resolve to.",
         bad: "let x <- Self:{ x = 1 };",
-        good: "type HasTruc <- list { truc: int };\nlet incrTruc <- fn(a: HasTruc): HasTruc { Self:{ truc = a.truc + 1, ...a } };",
+        good: "type HasTruc <- list { truc: int };\nlet incrTruc <- fn(a: HasTruc): HasTruc { Self:{ truc = a$truc + 1, ...a } };",
     },
     ExplainEntry {
         code: "T028",
@@ -636,8 +636,8 @@ pub const ENTRIES: &[ExplainEntry] = &[
         title: "One `@Id` bound to two different types in a call",
         explanation: "Parameters that share an id (`Lovable@A`, or a bare `Lovable` used twice) must \
             receive the same type. Give them different ids when they may differ.",
-        bad: "type Lovable <- interface { love: (Self) -> char };\ntype Cat <- list { name: char };\ntype Dog <- list { age: int };\nlet love <- fn(c: Cat): char { c.name };\nlet love <- fn(d: Dog): char { \"dog\" };\nlet cat <- Cat:{ name = \"tom\" };\nlet dog <- Dog:{ age = 3 };\nlet f <- fn(a: Lovable@X, b: Lovable@X): char { a.love() };\nf(cat, dog);",
-        good: "type Lovable <- interface { love: (Self) -> char };\ntype Cat <- list { name: char };\ntype Dog <- list { age: int };\nlet love <- fn(c: Cat): char { c.name };\nlet love <- fn(d: Dog): char { \"dog\" };\nlet cat <- Cat:{ name = \"tom\" };\nlet dog <- Dog:{ age = 3 };\nlet f <- fn(a: Lovable@X, b: Lovable@Y): char { a.love() };\nf(cat, dog);",
+        bad: "type Lovable <- interface { love: (Self) -> char };\ntype Cat <- list { name: char };\ntype Dog <- list { age: int };\nlet love <- fn(c: Cat): char { c$name };\nlet love <- fn(d: Dog): char { \"dog\" };\nlet cat <- Cat:{ name = \"tom\" };\nlet dog <- Dog:{ age = 3 };\nlet f <- fn(a: Lovable@X, b: Lovable@X): char { a.love() };\nf(cat, dog);",
+        good: "type Lovable <- interface { love: (Self) -> char };\ntype Cat <- list { name: char };\ntype Dog <- list { age: int };\nlet love <- fn(c: Cat): char { c$name };\nlet love <- fn(d: Dog): char { \"dog\" };\nlet cat <- Cat:{ name = \"tom\" };\nlet dog <- Dog:{ age = 3 };\nlet f <- fn(a: Lovable@X, b: Lovable@Y): char { a.love() };\nf(cat, dog);",
     },
     ExplainEntry {
         code: "T050",

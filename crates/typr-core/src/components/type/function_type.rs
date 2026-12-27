@@ -115,6 +115,17 @@ impl FunctionType {
                 _ => typ.clone(),
             })
             .collect();
+        // A data frame is a table, not a vector of rows: it is never lifted.
+        let lifts_dataframe = types.iter().zip(param_types).any(|(typ, param)| {
+            matches!(typ, Type::Vec(VecType::DataFrame, ..))
+                && !matches!(
+                    param.reduce(context),
+                    Type::Vec(..) | Type::Any(_) | Type::Generic(..) | Type::Empty(_)
+                )
+        });
+        if lifts_dataframe {
+            return None;
+        }
         // The callback of a vectorized call receives the elements.
         let elements: Vec<Type> = types
             .iter()

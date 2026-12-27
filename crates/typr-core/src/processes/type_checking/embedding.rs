@@ -30,8 +30,10 @@ use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
+use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::processes::parsing::parse2;
+use crate::processes::type_checking::facets;
 use crate::processes::type_checking::type_arithmetic::accepts_record_kind;
 use crate::processes::type_checking::typing;
 use std::collections::HashMap;
@@ -131,18 +133,45 @@ pub fn synthesize_embedding(
             entry.push(field.clone());
         }
     }
-    let colliding: HashSet<&String> = fields_by_method
+    let colliding: HashSet<String> = fields_by_method
         .iter()
         .filter(|(_, fs)| fs.len() > 1)
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.clone())
         .collect();
     for name in &colliding {
         errors.push(TypRError::type_error(TypeError::EmbedCollision(
-            (*name).clone(),
-            fields_by_method[*name].clone(),
+            name.clone(),
+            fields_by_method[name].clone(),
             h.clone(),
         )));
     }
+
+    // Only concrete methods are promoted, and an inherited method never competes
+    // with a blanket one (`fn(x: T)`, `fn(x: Interface)`) the type already has.
+    let a_type = Type::Alias(a_name.to_string(), vec![], false, h.clone());
+    let is_blanket = |fn_type: &Type| {
+        fn_type.get_first_parameter().is_some_and(|p| {
+            matches!(p, Type::Any(_) | Type::Generic(..) | Type::KindedGen(..))
+                || (facets::interface_facet(context, &p).is_some() && facets::record_facet(context, &p).is_none())
+        })
+    };
+    candidates.retain(|(_, _, fn_type)| !is_blanket(fn_type));
+    candidates.retain(|(method, field, _)| {
+        let collides = context.overloads_of(method).any(|t| {
+            is_blanket(t)
+                && t.get_first_parameter()
+                    .is_some_and(|p| a_type.is_subtype_raw(&p, context))
+        });
+        if collides && !colliding.contains(method) {
+            errors.push(TypRError::type_error(TypeError::EmbedConflict(
+                method.clone(),
+                a_name.to_string(),
+                field.clone(),
+                h.clone(),
+            )));
+        }
+        !collides
+    });
 
     let mut acc_context = context.clone();
     let mut synthesized = Vec::new();

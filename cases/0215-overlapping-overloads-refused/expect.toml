@@ -1,0 +1,27 @@
+[[rule]]
+file = "@run"
+must_contain = ''''f' for `[2, int]` overlaps 'f' for `int`'''
+
+[[rule]]
+file = "@run"
+must_contain = ''''g' for `(int | bool)` overlaps 'g' for `(int | char)`'''
+
+[[rule]]
+file = "@run"
+must_contain = '''No single signature of 'k' accepts'''
+
+[[rule]]
+file = "@run"
+must_contain = ''''two' has several overloads'''
+
+[[rule]]
+file = "@run"
+must_contain = '''The records of'''
+
+[[rule]]
+file = "@run"
+must_not_contain = ''''h' for'''
+
+[[rule]]
+file = "@run"
+must_not_contain = '''panicked'''

@@ -185,7 +185,7 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
                     }
                 }
             }
-            errors.push(non_record_access_error(context, expr, &e2, &ty1));
+            errors.push(non_record_access_error(context, expr, e2, &ty1));
             TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
         }
         (receiver_type, Lang::Variable { name, help_data: h, .. }, _) if name == "value" => {
@@ -397,7 +397,7 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
                             errors.push(TypRError::Type(TypeError::Let(vec_type, value_type)));
                         }
                     }
-                    return TypeContext::new(ty1, expr.clone(), context.clone()).with_errors(errors);
+                    TypeContext::new(ty1, expr.clone(), context.clone()).with_errors(errors)
                 }
                 Op::RecordExtend(_) => {
                     let mut fields3 = fields1.iter().cloned().collect::<HashSet<_>>();
@@ -417,7 +417,7 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
                         };
                         fields3.insert(ArgumentType::new(&name, &element_type.generalize()));
                     }
-                    return TypeContext::new(
+                    TypeContext::new(
                         Type::vec(
                             VecType::DataFrame,
                             length.to_type(h.clone()),
@@ -427,7 +427,7 @@ pub fn dollar_access(context: &Context, expr: &Lang, e1: &Lang, e2: &Lang, hd: &
                         expr.clone(),
                         context.clone(),
                     )
-                    .with_errors(errors);
+                    .with_errors(errors)
                 }
                 _ => unreachable!(),
             }

@@ -433,7 +433,6 @@ pub struct CompileResult {
 /// Result of type checking
 #[wasm_bindgen]
 pub struct TypeCheckResult {
-    #[wasm_bindgen(getter_with_clone)]
     pub has_errors: bool,
     #[wasm_bindgen(getter_with_clone)]
     pub errors: String,

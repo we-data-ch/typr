@@ -149,6 +149,76 @@ fn atomic_array_literal(array: &Lang, cont: &Context, elem: &Type) -> String {
     format!("c({})", lin_array)
 }
 
+/// The left side of `<-`. R has no `x[["f", exact = TRUE]] <- v`, and `$<-` is
+/// exact anyway: a field is written with `$`.
+fn assign_target(target: &Lang, cont: &Context) -> String {
+    if let Lang::Operator {
+        operator: Op::Dollar(_),
+        rhs: receiver,
+        lhs: field,
+        ..
+    } = target
+    {
+        if let Lang::Variable { name, .. } = field.as_ref() {
+            if matches!(typing(cont, receiver).value.reduce(cont), Type::Record(..)) {
+                return format!("{}${}", assign_target(receiver, cont), r_name_symbol(name));
+            }
+        }
+    }
+    target.to_r(cont).0.replace(", exact = TRUE]]", "]]")
+}
+
+/// A function on `Dog | Car` is compiled to one S3 method named after the union,
+/// a class no value has to carry: a `Dog` is of class `Dog`. These are the
+/// classes of the members, under which the same function is registered too. A
+/// member that has its own overload is left to it.
+fn union_member_classes(cont: &Context, name: &str, first: &Type) -> Vec<String> {
+    fn members(cont: &Context, t: &Type, depth: usize, out: &mut Vec<Type>) {
+        match t {
+            Type::Operator(TypeOperator::Union, a, b, _) => {
+                members(cont, a, depth, out);
+                members(cont, b, depth, out);
+            }
+            Type::Alias(..) if depth < 8 && matches!(t.reduce(cont), Type::Operator(TypeOperator::Union, ..)) => {
+                match Var::from_type(t.clone()).and_then(|v| cont.get_matching_alias_signature(&v)) {
+                    Some((target, _)) => members(cont, &target, depth + 1, out),
+                    None => out.push(t.clone()),
+                }
+            }
+            _ => out.push(t.clone()),
+        }
+    }
+    let mut found = Vec::new();
+    members(cont, first, 0, &mut found);
+    if found.len() < 2 {
+        return Vec::new();
+    }
+    let own: Vec<String> = cont
+        .overloads_of(&name.replace('.', "__"))
+        .chain(cont.overloads_of(name))
+        .filter_map(|t| t.get_first_parameter())
+        .map(|t| cont.get_class_unquoted(&t))
+        .collect();
+    let mut classes: Vec<String> = found
+        .iter()
+        .filter_map(|member| match member {
+            // A bare `NA` is logical in R; in a vector it has the vector's class.
+            Type::NA(_) => Some("logical".to_string()),
+            Type::Null(_) => Some("NULL".to_string()),
+            Type::Vec(..) if cont.atomic_array_elem(member).is_some() => Some(cont.get_class_unquoted(member)),
+            Type::Alias(..) if matches!(member.reduce(cont), Type::Record(..)) => Some(cont.get_class_unquoted(member)),
+            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) => {
+                Some(cont.get_class_unquoted(member))
+            }
+            _ => None,
+        })
+        .filter(|class| !own.contains(class))
+        .collect();
+    classes.sort();
+    classes.dedup();
+    classes
+}
+
 fn array_literal_raw(array: &Lang, cont: &Context) -> String {
     let typ = array.typing(cont).value;
     // Step ③ (unification_arrays.md): a primitive-element array is a bare R
@@ -1274,6 +1344,14 @@ impl Lang {
             }
             // A module member (`M::my__v`) or a record field
             // (`r$a__b`): the R name its definition binds.
+            // `$` matches a prefix of a name in R, `[[ ]]` does not.
+            (t, Lang::Variable { name, .. }) if matches!(t.reduce(cont), Type::Record(..)) => {
+                format!(
+                    "{}[[{}, exact = TRUE]]",
+                    e1.to_r(cont).0,
+                    escape_r_string(&r_name_string(&name))
+                )
+            }
             (_, Lang::Variable { name, .. }) => format!("{}${}", e1.to_r(cont).0, r_name_symbol(&name)),
             _ => format!("{}${}", e1.to_r(cont).0, e2.to_r(cont).0),
         };
@@ -1564,7 +1642,25 @@ impl Lang {
                             Type::Any(_) => format!("{}.default", new_name),
                             ty => format!("{}.{}", new_name, cont1.get_class_unquoted(&ty)),
                         };
-                        let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
+                        let forced_type = var.get_type();
+                        let tests_first = !matches!(forced_type, Type::Empty(_) | Type::Any(_))
+                            && vals
+                                .first()
+                                .is_some_and(|v| matches!(typing(&cont1, v).value.reduce(&cont1), Type::Any(_)));
+                        let (args, current_cont) = if tests_first {
+                            let (first, c) = new_vals[0].to_r(&cont1);
+                            let loc = var.get_help_data();
+                            let first = checked_assertions::turbofish_assertion(&c, first, &forced_type, &loc, &name);
+                            let (rest, c): (String, Context) = Translatable::from(c).join(&new_vals[1..], ", ").into();
+                            let args = if rest.is_empty() {
+                                first
+                            } else {
+                                format!("{first}, {rest}")
+                            };
+                            (args, c)
+                        } else {
+                            Translatable::from(cont1).join(&new_vals, ", ").into()
+                        };
                         (format!("{}({})", r_symbol(forced_name), args), current_cont)
                     }
                 })
@@ -1589,6 +1685,50 @@ impl Lang {
         let var = Var::try_from(exp.clone()).unwrap();
         let name = var.get_name();
         let str_vals = vals.iter().map(|x| x.to_r(cont).0).collect::<Vec<_>>().join(", ");
+        // `f<int>(v)` with `v: [N, Any]`: each element is tested, then handed to
+        // the method the turbofish names.
+        let forced = var.get_type();
+        let over_any = !matches!(forced, Type::Empty(_) | Type::Any(_))
+            && vals.first().is_some_and(
+                |v| matches!(reduce_type(cont, &v.typing(cont).value), Type::Vec(_, _, e, _) if matches!(*e, Type::Any(_))),
+            );
+        if over_any {
+            let (vector, _) = vals[0].to_r(cont);
+            let tested = checked_assertions::turbofish_assertion(
+                cont,
+                ".typr_x".to_string(),
+                &forced,
+                &var.get_help_data(),
+                &name,
+            );
+            let rest: String = vals[1..].iter().map(|v| format!(", {}", v.to_r(cont).0)).collect();
+            let method = r_symbol(format!(
+                "{}.{}",
+                name.replace("__", "."),
+                cont.get_class_unquoted(&forced)
+            ));
+            let fun = format!("function(.typr_x) {method}({tested}{rest})");
+            let returns = var
+                .get_functions_from_name(cont)
+                .iter()
+                .find(|sig| {
+                    sig.get_first_param()
+                        .is_some_and(|p| cont.get_class_unquoted(&p) == cont.get_class_unquoted(&forced))
+                })
+                .map(|sig| reduce_type(cont, &sig.get_return_type()));
+            let fun_value = match returns {
+                Some(Type::Boolean(..)) => Some("logical(1)"),
+                Some(Type::Integer(..)) => Some("integer(1)"),
+                Some(Type::Number(..)) => Some("numeric(1)"),
+                Some(Type::Char(..)) => Some("character(1)"),
+                _ => None,
+            };
+            let code = match fun_value {
+                Some(fv) => format!("vapply(typr_unwrap({vector}), {fun}, {fv}, USE.NAMES = FALSE)"),
+                None => format!("do.call(typed_vec, lapply(typr_unwrap({vector}), {fun}))"),
+            };
+            return (code, cont.clone());
+        }
         // Step ③ (unification_arrays.md): primitive-element arrays
         // share the bare-atomic-vector representation with `Vec`, so
         // a lifted call over them takes the same vapply/direct-call
@@ -2029,6 +2169,21 @@ impl Lang {
                                 );
                             }
                         }
+                        if let Some(base) = new_name.trim_matches('`').strip_suffix(&format!(".{}", suffix)) {
+                            for class in union_member_classes(cont, base, &related_type) {
+                                let member_method = match cont.get_environment() {
+                                    Environment::Project => format!("#' @method {} {}\n", base, class),
+                                    _ => "".to_string(),
+                                };
+                                code = format!(
+                                    "{}\n{}{} <- {}",
+                                    code,
+                                    member_method,
+                                    format_backtick(format!("{}.{}", base, class)),
+                                    new_name
+                                );
+                            }
+                        }
                         (code, new_name.clone())
                     }
                 }
@@ -2200,7 +2355,12 @@ impl Lang {
         else {
             unreachable!("to_r_assign: called on a non-matching expression")
         };
-        Translatable::from(cont.clone()).to_r(var).add(" <- ").to_r(exp).into()
+        let target = assign_target(var, cont);
+        Translatable::from(cont.clone())
+            .add(&target)
+            .add(" <- ")
+            .to_r(exp)
+            .into()
     }
 
     #[inline(never)]
@@ -3132,6 +3292,11 @@ impl Lang {
                         {
                             exports.push(format!("{}${}.default <- {}.default", name_str, raw_name, raw_name));
                             generic_exports.push(format!("{}.default <- {}${}.default", raw_name, name_str, raw_name));
+                        }
+                        for class in union_member_classes(&inner_cont, &raw_name, &var_type) {
+                            let method = r_symbol(format!("{}.{}", raw_name.trim_matches('`'), class));
+                            exports.push(format!("{}${} <- {}", name_str, method, method));
+                            generic_exports.push(format!("{} <- {}${}", method, name_str, method));
                         }
                     }
                 }
