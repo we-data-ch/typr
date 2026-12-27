@@ -1,6 +1,10 @@
 //! `typr upgrade` end to end, against a local HTTP server standing in for
 //! GitHub (no network). Each scenario runs a hard link (or copy) of the test
 //! binary placed in a fake home, never the real `CARGO_BIN_EXE_typr`.
+//!
+//! Each scenario holds the debug binary (about 290 MB) in memory several times:
+//! in parallel they would take more than 4 GB. `Fixture` therefore holds a lock
+//! (`SERIAL`), so they run one at a time whatever `--test-threads` says.
 #![cfg(unix)]
 
 use std::collections::HashMap;
@@ -9,7 +13,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use typr_cli::download::sha256_file;
 use typr_cli::upgrade::release::{asset_name, current_triple};
 
@@ -56,15 +60,22 @@ fn serve(routes: Routes) -> String {
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
+/// One live `Fixture` at a time: see the memory note at the top of the file.
+static SERIAL: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     root: PathBuf,
     exe: PathBuf,
     original: Vec<u8>,
+    /// Last field, so it is released after `original` is freed.
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     /// A fake home with the test binary at `<home>/<rel>`.
     fn new(rel: &str) -> Fixture {
+        // A failed test poisons the lock; that must not fail the others.
+        let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "upgrade-{}-{}",
             std::process::id(),
@@ -78,7 +89,12 @@ impl Fixture {
             std::fs::copy(src, &exe).unwrap();
         }
         let original = std::fs::read(&exe).unwrap();
-        Fixture { root, exe, original }
+        Fixture {
+            root,
+            exe,
+            original,
+            _serial: serial,
+        }
     }
 
     fn run(&self, base: &str, args: &[&str]) -> Output {

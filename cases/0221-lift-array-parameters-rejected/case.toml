@@ -1,0 +1,8 @@
+title = "Lifting removes one level: deeper arrays and different lengths are refused"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-27"
+origin = "perso"
+checked = false
+test = false

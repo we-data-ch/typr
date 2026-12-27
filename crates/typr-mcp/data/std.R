@@ -432,6 +432,27 @@ Ops.Integer <- function(e1, e2) {
 
 # --- Classe typed_vec ---
 
+# TRUE when the `typed_vec`s in `x` are the rows of a nested array, which must be
+# kept. A `typed_vec` of length 1 may also be a wrapped value (`reduce`): it is
+# a row only when `dim` has several dimensions.
+typr_holds_rows <- function(x, dim) {
+  length(dim) > 1 ||
+    (dim[1] == length(x) && any(vapply(x, function(el) length(el$data), integer(1)) != 1L))
+}
+
+# The innermost elements of a nested array, row by row.
+typr_cells <- function(x) {
+  cells <- x$data
+  for (d in attr(x, "typed_dim")[-1]) {
+    cells <- unlist(lapply(cells, function(el) {
+      if (inherits(el, "typed_vec")) el$data
+      else if (is.atomic(el)) as.list(unclass(el))
+      else list(el)
+    }), recursive = FALSE)
+  }
+  as.list(cells)
+}
+
 typed_vec <- function(..., dim = 0) {
   x <- list(...)
 
@@ -446,7 +467,7 @@ typed_vec <- function(..., dim = 0) {
   # Vérification si tous les éléments sont déjà des typed_vec
   all_typed <- vapply(x, inherits, logical(1), what = "typed_vec")
 
-  if (all(all_typed)) {
+  if (all(all_typed) && !typr_holds_rows(x, dim)) {
     combined_data <- unlist(lapply(x, `[[`, "data"), recursive = FALSE)
     return(structure(
       list(data = combined_data),
@@ -533,7 +554,7 @@ vec_apply <- function(f, ...) {
   # Si tous les résultats sont des typed_vec, on les combine
   all_typed <- vapply(results, inherits, logical(1), what = "typed_vec")
   
-  if (all(all_typed) && length(results) > 0) {
+  if (all(all_typed) && length(results) > 0 && !typr_holds_rows(results, n)) {
     combined_data <- unlist(lapply(results, `[[`, "data"), recursive = FALSE)
     return(structure(
       list(data = combined_data),
@@ -577,7 +598,7 @@ vec_apply_fun <- function(fun_vec, ...) {
 
   all_typed <- vapply(results, inherits, logical(1), what = "typed_vec")
   
-  if (all(all_typed) && length(results) > 0) {
+  if (all(all_typed) && length(results) > 0 && !typr_holds_rows(results, n)) {
     combined_data <- unlist(lapply(results, `[[`, "data"), recursive = FALSE)
     return(structure(
       list(data = combined_data),
@@ -638,6 +659,7 @@ reduce.default <- function(vec, f, init = NULL) {
 }
 
 sum.typed_vec <- function(x, ...) {
+  if (length(attr(x, "typed_dim")) > 1) x <- do.call(typed_vec, typr_cells(x))
   reduce(x, `+`)
 }
 
@@ -659,7 +681,7 @@ extend.typed_vec <- function(vec, x) {
   structure(
     list(data = c(vec$data, list(x))),
     class = "typed_vec",
-    typed_dim = length(vec) + 1L
+    typed_dim = c(length(vec) + 1L, attr(vec, "typed_dim")[-1])
   )
 }
 
@@ -693,6 +715,16 @@ print.typed_vec <- function(x, ...) {
   }
 
   # --- Affichage Multidimensionnel ---
+  data <- typr_cells(x)
+  n <- length(data)
+  if (n == 0) {
+    cat("typed_vec(0)\n")
+    return(invisible(x))
+  }
+  if (n != prod(dims)) {
+    attr(x, "typed_dim") <- length(x)
+    return(print.typed_vec(x, ...))
+  }
   
   # Helper pour formater un élément individuel
   format_el <- function(el) {
@@ -875,7 +907,8 @@ typr_collect <- function(results, dim = NULL) {
 # map composite -> primitif : le type statique du résultat est un tableau
 # atomique, la valeur doit suivre (étape ③).
 map.typed_vec <- function(a, f, ...) {
-  typr_collect(lapply(a$data, f), dim = attr(a, "typed_dim"))
+  dims <- attr(a, "typed_dim")
+  typr_collect(lapply(a$data, f), dim = if (length(dims) > 1) length(a) else dims)
 }
 
 map.default <- function(a, f, ...) {
@@ -885,10 +918,12 @@ map.default <- function(a, f, ...) {
 map.State <- function(s, f, ...) state(f(s$value))
 
 filter.typed_vec <- function(a, f, ...) {
+  kept <- Filter(f, a$data)
+  dims <- attr(a, "typed_dim")
   structure(
-    list(data = Filter(f, a$data)),
+    list(data = kept),
     class = "typed_vec",
-    typed_dim = attr(a, "typed_dim")
+    typed_dim = if (length(dims) > 1) c(length(kept), dims[-1]) else dims
   )
 }
 

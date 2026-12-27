@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "'k' has 3 elements and 'v' has 2: arguments lifted together need the"
+[[rule]]
+file = "@run"
+must_contain = "lifted over 2 elements, 'n' would receive [2, char], but it expects"
+[[rule]]
+file = "@run"
+must_contain = "lifted over 2 elements, 'v' would receive [3, int], but it expects [2,"

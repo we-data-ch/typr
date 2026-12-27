@@ -1,0 +1,47 @@
+type Position <- list {
+    position: [2, int]
+};
+
+let move <- fn(self: Position, vec: [2, int]): Position {
+    self$position <- self$position + vec;
+    self
+};
+let total <- fn(v: [2, int]): int { sum(v) };
+let weigh <- fn(k: int, v: [2, int]): int { k + sum(v) };
+let scale <- fn(v: [2, int], k: int): [2, int] { v * k };
+let unsized <- fn(v: [int]): int { sum(v) };
+let times <- fn(v: [2, int], k: int = 1): int { sum(v) * k };
+let less <- fn(x: int, y: int): bool { if (x < y) { true } else { false } };
+
+let pos <- Position:{ position: [0, 4] };
+let u <- [3, 4];
+let v <- [5, 6];
+let m <- [[3, 4], [5, 6]];
+
+# one vector for each position
+let a: [2, Position] <- [pos, pos].move([[3, 4], [5, 6]]);
+print("each"); print(a[1]$position); print(a[2]$position);
+# three positions, a vector of two
+let b: [3, Position] <- [pos, pos, pos].move([3, 4]);
+print("held"); print(length(b)); print(b[3]$position);
+# one position, two moves
+let c1: [2, Position] <- pos.move(m);
+print("moves"); print(length(c1)); print(c1[2]$position);
+# both ways to build a nested array
+let d: [2, int] <- total([u, v]);
+print("variables"); print(d);
+let e: [2, int] <- total(m);
+print("literal"); print(e);
+let f: [3, int] <- weigh([1, 2, 3], [3, 4]);
+print("constant"); print(f);
+let g: [2, int] <- weigh([1, 2], m);
+print("pairs"); print(g);
+# an array result gains one level
+let s: [2, [2, int]] <- scale(m, [10, 100]);
+print("rows"); print(s[1]); print(s[2]);
+print("unsized"); print(unsized(m));
+print("default"); print(times(m)); print(times(m, 2));
+let inside <- fn(rows: [2, [2, int]]): [2, int] { total(rows) };
+print("body"); print(inside(m));
+# a single element goes with every step
+print("single"); print(weigh([1, 2, 3], [[3, 4]])); print(less([5], [1, 7, 9]));

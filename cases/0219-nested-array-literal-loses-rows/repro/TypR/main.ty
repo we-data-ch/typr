@@ -1,0 +1,45 @@
+type Pos <- list { x: int };
+type Mat <- [2, [2, int]];
+type Grid <- list { cells: [2, [2, int]] };
+
+let p <- Pos:{ x: 1 };
+let q <- Pos:{ x: 2 };
+
+# A literal has the same rows as an array built from variables
+let m <- [[3, 4], [5, 6]];
+let a <- [3, 4];
+let b <- [5, 6];
+let n <- [a, b];
+let row: [2, int] <- m[1];
+print(row);
+print(length(m));
+print(m.map(\(r) sum(r)));
+print(m);
+print(n);
+print(sum(m));
+print(extend(m, [7, 8]));
+
+# Three levels
+let cube <- [[[1, 2], [3, 4]], [[5, 6], [7, 8]]];
+let face <- cube[2];
+print(face[1]);
+
+# Rows of records, written as literals or as variables
+let grid <- [[p, q], [q, p]];
+let line <- grid[1];
+let cell <- line[2];
+print(cell$x);
+let r1 <- [p, q];
+let r2 <- [q, p];
+let both <- [r1, r2];
+let second <- both[2];
+let first_cell <- second[1];
+print(first_cell$x);
+
+# Declared lengths count rows
+let k <- Mat:[[1, 2], [3, 4]];
+print(length(k));
+let g <- Grid:{ cells: [[1, 2], [3, 4]] };
+let cells <- g$cells;
+print(cells[2]);
+print([[], []]);

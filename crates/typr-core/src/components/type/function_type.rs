@@ -7,10 +7,9 @@ use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::components::r#type::VecType;
 use crate::processes::type_checking::function_application::function_arguments_accept;
+use crate::processes::type_checking::lifting::{lift_call, Lifting};
 use crate::processes::type_checking::unification_map::UnificationMap;
 use crate::utils::builder;
-use crate::utils::standard_library::validate_vectorization;
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionType {
@@ -26,8 +25,10 @@ pub struct FunctionType {
     min_arity: usize,
 }
 
-fn lift(max_index: &(VecType, i32), types: &[Type]) -> Vec<Type> {
-    types.iter().map(|typ| typ.clone().lift(max_index)).collect()
+/// A lifted call the arguments fit, with the generics one step binds.
+struct LiftedMatch {
+    lifting: Lifting,
+    bindings: UnificationMap,
 }
 
 //main
@@ -99,86 +100,68 @@ impl FunctionType {
             .flatten()
     }
 
-    fn lift_and_unification(context: &Context, types: &[Type], param_types: &[Type]) -> Option<UnificationMap> {
-        // A non-opaque alias hiding an array (`type Numbers <- [int]`) must
-        // vectorize like the array itself, so alias arguments whose reduction
-        // is a Vec are replaced by that Vec before size detection and lifting
-        // (an opaque alias reduces to itself and stays scalar, matching the
-        // representation rule in `Context::atomic_array_elem`).
-        let types: Vec<Type> = types
+    fn lift_and_unification(context: &Context, types: &[Type], param_types: &[Type]) -> Option<LiftedMatch> {
+        let lifting = lift_call(context, types, param_types).ok()?;
+        let bindings = context.get_unification_map(&lifting.step_types(), param_types)?;
+        Some(LiftedMatch { lifting, bindings })
+    }
+
+    /// The signature a lifted call sees: mapped parameters and the result gain
+    /// one level, held parameters keep their type.
+    fn apply_lifting(self, context: &Context, matched: LiftedMatch) -> FunctionType {
+        let LiftedMatch { lifting, bindings } = matched;
+        let widen = |typ: &Type| {
+            let length = builder::integer_type(lifting.length);
+            Type::vec(lifting.kind.clone(), length, typ.clone(), typ.get_help_data())
+        };
+        let arguments = self
+            .arguments
             .iter()
-            .map(|typ| match typ {
-                Type::Alias(_, _, _, _) => match typ.reduce(context) {
-                    reduced @ Type::Vec(_, _, _, _) => reduced,
-                    _ => typ.clone(),
-                },
-                _ => typ.clone(),
-            })
+            .zip(&lifting.arguments)
+            .map(|(param, arg)| if arg.mapped { widen(param) } else { param.clone() })
             .collect();
-        // A data frame is a table, not a vector of rows: it is never lifted.
-        let lifts_dataframe = types.iter().zip(param_types).any(|(typ, param)| {
-            matches!(typ, Type::Vec(VecType::DataFrame, ..))
-                && !matches!(
-                    param.reduce(context),
-                    Type::Vec(..) | Type::Any(_) | Type::Generic(..) | Type::Empty(_)
-                )
-        });
-        if lifts_dataframe {
-            return None;
+        let return_type = widen(&self.return_type);
+        Self {
+            arguments,
+            return_type,
+            vec_type: lifting.kind.clone(),
+            ..self
         }
-        // The callback of a vectorized call receives the elements.
-        let elements: Vec<Type> = types
-            .iter()
-            .zip(param_types)
-            .map(|(typ, param)| match (typ.vec_elem(), param) {
-                (Some(elem), param) if !matches!(param, Type::Vec(..)) => elem.clone(),
-                _ => typ.clone(),
-            })
-            .collect();
-        if !function_arguments_accept(&elements, param_types, context) {
-            return None;
+        .apply_unification_to_return_type(context, bindings)
+    }
+
+    fn match_direct_or_lifted(self, types: &[Type], context: &Context) -> Option<Self> {
+        let param_types = self.get_param_types();
+        match Self::unification(context, types, &param_types) {
+            Some(um) => Some(self.apply_unification_to_return_type(context, um)),
+            None => Self::lift_and_unification(context, types, &param_types)
+                .map(|matched| self.apply_lifting(context, matched)),
         }
-        let unique_types = types.iter().map(|x| x.get_size_type()).collect::<HashSet<_>>();
-        validate_vectorization(unique_types)
-            // The lift target must be an actual array entry, never a scalar:
-            // an unknown-size array carries index 0, which would otherwise
-            // lose the max_by_key against a scalar's rank of 1.
-            .and_then(|hash: HashSet<(i32, VecType, Type)>| {
-                hash.iter().cloned().max_by_key(|x| (x.1 != VecType::Empty, x.0))
-            })
-            .map(|(index, vectyp, _)| (vectyp, index))
-            .and_then(|max_index| {
-                context
-                    .get_unification_map(&lift(&max_index, &types), &lift(&max_index, param_types))
-                    .map(|um| um.set_vectorized(max_index.0.clone(), max_index.1))
-            })
+    }
+
+    /// The parameters a call with `count` arguments fills: the variadic one is
+    /// repeated, trailing defaults may be left out. `None` for a wrong arity.
+    pub fn params_for_call(&self, count: usize) -> Option<Vec<Type>> {
+        if self.is_variadic {
+            let fixed = self.arguments.len().saturating_sub(1);
+            let variadic = self.arguments.last()?;
+            return (count >= fixed).then(|| {
+                let mut params = self.arguments[..fixed].to_vec();
+                params.resize(count, variadic.clone());
+                params
+            });
+        }
+        (self.min_arity..=self.arguments.len())
+            .contains(&count)
+            .then(|| self.arguments[..count].to_vec())
     }
 
     pub fn infer_return_type(self, types: &[Type], context: &Context) -> Option<Self> {
         if self.is_variadic {
-            return self.infer_return_type_variadic_fn(types, context);
+            let params = self.params_for_call(types.len())?;
+            return self.set_params(params).match_direct_or_lifted(types, context);
         }
-        let param_types = self.get_param_types();
-        Self::unification(context, types, &param_types)
-            .or(Self::lift_and_unification(context, types, &param_types))
-            .map(|um| self.apply_unification_to_return_type(context, um))
-    }
-
-    fn infer_return_type_variadic_fn(self, types: &[Type], context: &Context) -> Option<Self> {
-        let fixed_count = self.arguments.len().saturating_sub(1);
-        if types.len() < fixed_count {
-            return None;
-        }
-        let variadic_type = self.arguments.last()?.clone();
-        // Expand params to match number of args passed
-        let mut expanded_params = self.arguments[..fixed_count].to_vec();
-        for _ in fixed_count..types.len() {
-            expanded_params.push(variadic_type.clone());
-        }
-        let expanded_self = self.clone().set_params(expanded_params.clone());
-        Self::unification(context, types, &expanded_params)
-            .or(Self::lift_and_unification(context, types, &expanded_params))
-            .map(|um| expanded_self.apply_unification_to_return_type(context, um))
+        self.match_direct_or_lifted(types, context)
     }
 
     pub fn infer_return_type_direct(self, types: &[Type], context: &Context) -> Option<Self> {
@@ -198,8 +181,7 @@ impl FunctionType {
         if types.len() != param_types.len() {
             return None;
         }
-        Self::lift_and_unification(context, types, &param_types)
-            .map(|um| self.apply_unification_to_return_type(context, um))
+        Self::lift_and_unification(context, types, &param_types).map(|matched| self.apply_lifting(context, matched))
     }
 
     /// Matches a call with fewer arguments than declared, when the missing
@@ -210,40 +192,21 @@ impl FunctionType {
     /// default syntax, so the caller-supplied argument count is all that
     /// needs to round-trip through here.
     pub fn infer_return_type_partial(self, types: &[Type], context: &Context) -> Option<Self> {
-        if !self.has_defaults() || self.is_variadic {
+        if !self.has_defaults() || self.is_variadic || types.len() >= self.arguments.len() {
             return None;
         }
-        if types.len() < self.min_arity || types.len() >= self.arguments.len() {
-            return None;
-        }
-        let truncated_params = self.arguments[..types.len()].to_vec();
-        let truncated_self = self.clone().set_params(truncated_params.clone());
-        Self::unification(context, types, &truncated_params)
-            .or(Self::lift_and_unification(context, types, &truncated_params))
-            .map(|um| truncated_self.apply_unification_to_return_type(context, um))
-    }
-
-    fn lift(self, index: (VecType, i32)) -> Self {
-        Self {
-            arguments: self.arguments.iter().map(|typ| typ.clone().lift(&index)).collect(),
-            return_type: self.return_type.lift(&index),
-            vec_type: index.0,
-            ..self
-        }
+        let params = self.params_for_call(types.len())?;
+        self.set_params(params).match_direct_or_lifted(types, context)
     }
 
     fn apply_unification_to_return_type(self, context: &Context, um: UnificationMap) -> FunctionType {
-        let fun_typ = um
-            .get_vectorization()
-            .map_or(self.clone(), |(vec_type, index)| self.lift((vec_type, index)));
-        let new_return_type = um.apply_unification_type(context, &fun_typ.get_return_type()).0;
-        let new_args: Vec<Type> = fun_typ
+        let new_return_type = um.apply_unification_type(context, &self.get_return_type()).0;
+        let new_args: Vec<Type> = self
             .get_param_types()
             .iter()
             .map(|arg| um.apply_unification_type(context, arg).0)
             .collect();
-        fun_typ
-            .set_infered_return_type(new_return_type.clone())
+        self.set_infered_return_type(new_return_type.clone())
             .set_params(new_args)
             .set_return_type(new_return_type)
     }

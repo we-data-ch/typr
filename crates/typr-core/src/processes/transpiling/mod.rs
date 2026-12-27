@@ -25,6 +25,7 @@ use crate::components::r#type::Type;
 use crate::processes::transpiling::translatable::Translatable;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
+use crate::processes::type_checking::lifting::lifted_signature;
 use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::state_lift;
 use crate::processes::type_checking::type_comparison::reduce_type;
@@ -233,16 +234,23 @@ fn array_literal_raw(array: &Lang, cont: &Context) -> String {
         .get_shape()
         .map(|sha| format!("c({})", sha))
         .unwrap_or_else(|| "c(0)".to_string());
-    let lin_array = array
-        .linearize_array()
+    let Lang::Array { value, .. } = array else {
+        unreachable!("array_literal_raw: called on a non-array expression")
+    };
+    // One entry per element, as for `[a, b]` with array variables: a nested
+    // literal keeps its rows, so that `m[1]` is a row and `length(m)` counts them.
+    let elements = value
         .iter()
-        .map(|lang| lang.to_r(cont).0)
+        .map(|element| match element {
+            Lang::Array { .. } => array_literal_raw(element, cont),
+            _ => element.to_r(cont).0,
+        })
         .collect::<Vec<_>>()
         .join(", ");
-    if lin_array.is_empty() {
+    if elements.is_empty() {
         format!("typed_vec(dim = {})", dimension)
     } else {
-        format!("typed_vec({}, dim = {})", lin_array, dimension)
+        format!("typed_vec({}, dim = {})", elements, dimension)
     }
 }
 
@@ -902,25 +910,9 @@ fn pattern_to_condition(pattern: &Lang, match_var: &str, _context: &Context) -> 
     }
 }
 
-/// The declared signature of `name` that a lifted call resolved to: each
-/// argument, or its element when it is an array, fits the parameter.
-fn lifted_signature(cont: &Context, name: &str, arg_types: &[Type]) -> Option<FunctionType> {
-    cont.get_types_from_name(name)
-        .into_iter()
-        .filter_map(|t| FunctionType::try_from(t).ok())
-        .find(|sig| {
-            let params = sig.get_param_types();
-            params.len() == arg_types.len()
-                && arg_types.iter().zip(params.iter()).all(|(arg, param)| {
-                    arg.is_subtype(param, cont).0 || arg.vec_elem().is_some_and(|elem| elem.is_subtype(param, cont).0)
-                })
-        })
-}
-
-/// The arguments a lifted call maps over: the arrays given to a parameter that
-/// is not one. A parameter declared as an array (`[2, int]`) takes its argument
-/// whole at every step, as `Type::lift` leaves it unchanged.
-fn lifted_positions(cont: &Context, signature: Option<&FunctionType>, arg_types: &[Type]) -> Vec<usize> {
+/// The arguments a lifted call maps over when no declared signature tells
+/// (an interface method, say): every array given to a parameter that is not one.
+fn arrays_given_to_scalars(cont: &Context, signature: Option<&FunctionType>, arg_types: &[Type]) -> Vec<usize> {
     let params = signature.map(|sig| sig.get_param_types()).unwrap_or_default();
     arg_types
         .iter()
@@ -1737,7 +1729,13 @@ impl Lang {
         let has_atomic_array_arg = vals
             .iter()
             .any(|val| cont.atomic_array_elem(&val.typing(cont).value).is_some());
-        if *vector_type == VecType::Vector || has_atomic_array_arg {
+        // One step per row: neither a direct call on the whole array nor R's
+        // own vectorization gives that.
+        let maps_rows = {
+            let arg_types = vals.iter().map(|val| val.typing(cont).value).collect::<Vec<_>>();
+            lifted_signature(cont, &name, &arg_types).is_some_and(|(_, lifting)| lifting.maps_rows())
+        };
+        if *vector_type == VecType::Vector || has_atomic_array_arg || maps_rows {
             // `Vec[N, T]` values transpile to plain R atomic vectors (see
             // vectors.md). Base-R/stdlib callees (no user declaration in
             // scope — NB `is_an_untyped_function` returns *false* for
@@ -1756,9 +1754,10 @@ impl Lang {
             // `type_checking::vectorizability`) is called directly —
             // R runs the body once over the whole vector at native
             // speed, with identical element-wise semantics.
-            if cont.is_an_untyped_function(&name)
-                && !cont.is_vectorizable_fn(&name)
-                && !crate::processes::type_checking::vectorizability::is_natively_vectorized_callee(&name)
+            if maps_rows
+                || (cont.is_an_untyped_function(&name)
+                    && !cont.is_vectorizable_fn(&name)
+                    && !crate::processes::type_checking::vectorizability::is_natively_vectorized_callee(&name))
             {
                 let (_, cont1) = exp.to_r(cont);
                 let fn_t_opt = cont1
@@ -1797,11 +1796,13 @@ impl Lang {
                     .iter()
                     .map(|val| reduce_type(&cont1, &val.typing(&cont1).value))
                     .collect::<Vec<_>>();
-                let signature = lifted_signature(&cont1, &name, &arg_types).or(fn_t_opt);
-                // Which argument positions actually carry the vector
-                // being mapped over (the others are passed through as
-                // constants).
-                let vec_positions = lifted_positions(&cont1, signature.as_ref(), &arg_types);
+                let (signature, vec_positions) = match lifted_signature(&cont1, &name, &arg_types) {
+                    Some((sig, lifting)) => (Some(sig), lifting.mapped_positions()),
+                    None => {
+                        let positions = arrays_given_to_scalars(&cont1, fn_t_opt.as_ref(), &arg_types);
+                        (fn_t_opt, positions)
+                    }
+                };
                 let is_atomic = |i: usize| {
                     matches!(&arg_types[i], Type::Vec(vt, _, _, _) if vt.is_vector())
                         || cont1.atomic_array_elem(&arg_types[i]).is_some()
@@ -1837,17 +1838,21 @@ impl Lang {
                         }
                     }
                     many => {
-                        let first = &arg_strs[many[0]];
+                        // A single element goes with every step.
+                        let is_single =
+                            |i: usize| matches!(&arg_types[i], Type::Vec(_, n, _, _) if n.as_known() == Some(1));
+                        let first = &arg_strs[many.iter().copied().find(|i| !is_single(*i)).unwrap_or(many[0])];
                         let inner_args = arg_strs
                             .iter()
                             .enumerate()
                             .map(|(j, s)| {
                                 if many.contains(&j) {
+                                    let index = if is_single(j) { "1" } else { ".typr_i" };
                                     // `[[` binds tighter than the `|>` of an inline literal
                                     if s.contains("|>") {
-                                        format!("({})[[.typr_i]]", s)
+                                        format!("({s})[[{index}]]")
                                     } else {
-                                        format!("{}[[.typr_i]]", s)
+                                        format!("{s}[[{index}]]")
                                     }
                                 } else {
                                     s.clone()
@@ -1917,8 +1922,10 @@ impl Lang {
                 .iter()
                 .map(|val| reduce_type(cont, &val.typing(cont).value))
                 .collect::<Vec<_>>();
-            let signature = lifted_signature(cont, &var.get_name(), &arg_types);
-            let lifted = lifted_positions(cont, signature.as_ref(), &arg_types);
+            let lifted = match lifted_signature(cont, &var.get_name(), &arg_types) {
+                Some((_, lifting)) => lifting.mapped_positions(),
+                None => arrays_given_to_scalars(cont, None, &arg_types),
+            };
             let vec_count = arg_types.iter().filter(|t| t.vec_elem().is_some()).count();
             let s = if !lifted.is_empty() && lifted.len() < vec_count {
                 // A parameter that is itself an array takes its argument whole.
@@ -3734,23 +3741,7 @@ impl Lang {
                 value: elements.clone(),
                 help_data: h.clone(),
             };
-            let typ = temp_array.typing(cont).value;
-            let dimension = ArrayType::try_from(typ)
-                .expect("array constructor call should have an array type")
-                .get_shape()
-                .map(|sha| format!("c({})", sha))
-                .unwrap_or_else(|| "c(0)".to_string());
-            let lin_array = temp_array
-                .linearize_array()
-                .iter()
-                .map(|lang| lang.to_r(cont).0)
-                .collect::<Vec<_>>()
-                .join(", ");
-            let inner = if lin_array.is_empty() {
-                format!("typed_vec(dim = {})", dimension)
-            } else {
-                format!("typed_vec({}, dim = {})", lin_array, dimension)
-            };
+            let inner = array_literal_raw(&temp_array, cont);
             (format!("{}({})", type_name, inner), cont.clone())
         }
     }
@@ -4108,6 +4099,26 @@ mod tests {
     }
 
     #[test]
+    fn test_nested_array_literal_keeps_its_rows() {
+        // Case 0219: `m[1]` is a row, so a literal must not be flattened.
+        let r_str = FluentParser::new()
+            .push("[[1, 2], [3, 4]]")
+            .run()
+            .get_r_code()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            r_str.contains(
+                "typed_vec(c(1L |> as.Integer(), 2L |> as.Integer()), c(3L |> as.Integer(), 4L |> as.Integer()), dim = c(2, 2))"
+            ),
+            "got: {}",
+            r_str
+        );
+    }
+
+    #[test]
     fn test_validating_cast_in_constructor_field_registers_alias() {
         // The ArrayN alias registered by an `as!` cast inside a constructor
         // call field must survive to transpile time (the ConstructorCall
@@ -4404,6 +4415,49 @@ mod tests {
         assert!(
             r_code.contains("vec_apply(function(.typr_x1) move(.typr_x1, v), ps)"),
             "only the record array must be mapped over: {}",
+            r_code
+        );
+    }
+
+    /// The R of a function body, where the lift is derived again.
+    fn lifted_body(declaration: &str, body: &str) -> String {
+        FluentParser::new()
+            .set_context(Context::default())
+            .push(declaration)
+            .run()
+            .push(body)
+            .run()
+            .get_r_code()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_array_parameter_given_rows_maps_over_them() {
+        // Case 0220: one step per row, and the scalar result is a plain vector.
+        let r_code = lifted_body(
+            "let total <- fn(v: [2, int]): int { sum(v) };",
+            "let go <- fn(m: [3, [2, int]]): [3, int] { total(m) };",
+        );
+        assert!(
+            r_code.contains("vapply(seq_along(m), function(.typr_i) total(m[[.typr_i]]), integer(1)"),
+            "got: {}",
+            r_code
+        );
+    }
+
+    #[test]
+    fn test_single_element_goes_with_every_step() {
+        // Case 0220: `[1, int]` next to `[3, int]` must not be read past its end.
+        let r_code = lifted_body(
+            "let less <- fn(x: int, y: int): bool { if (x < y) { true } else { false } };",
+            "let go <- fn(a: [1, int], b: [3, int]): [3, bool] { less(a, b) };",
+        );
+        assert!(
+            r_code.contains("vapply(seq_along(b), function(.typr_i) less(a[[1]], b[[.typr_i]]), logical(1)"),
+            "got: {}",
             r_code
         );
     }

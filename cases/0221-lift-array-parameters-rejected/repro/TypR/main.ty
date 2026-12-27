@@ -1,0 +1,10 @@
+let weigh <- fn(k: int, v: [2, int]): int { k + sum(v) };
+let twice <- fn(n: int): int { n * 2 };
+let total <- fn(v: [2, int]): int { sum(v) };
+
+# three elements, two rows
+let r1 <- weigh([1, 2, 3], [[3, 4], [5, 6]]);
+# two levels
+let r2 <- twice([["a", "b"], ["c", "d"]]);
+# rows of three
+let r3 <- total([[1, 2, 3], [4, 5, 6]]);

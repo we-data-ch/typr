@@ -1299,15 +1299,23 @@ impl Emitter {
             }
         };
         // A scalar function applied to vectors is lifted element-wise, with recycling.
-        let is_vec = |t: &IrType| matches!(t, IrType::Vector(_));
+        // An array parameter takes a vector of its own depth whole, and the rows of a deeper one.
+        fn depth(t: &IrType) -> (usize, &IrType) {
+            match t {
+                IrType::Vector(elem) => {
+                    let (inner, cell) = depth(elem);
+                    (inner + 1, cell)
+                }
+                _ => (0, t),
+            }
+        }
         let lifted: Vec<bool> = args
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                is_vec(&self.ty_of(a))
-                    && params
-                        .get(i)
-                        .is_some_and(|p| !is_vec(p) && !matches!(p, IrType::Any | IrType::Param(_)))
+                params.get(i).map(depth).is_some_and(|(declared, cell)| {
+                    depth(&self.ty_of(a)).0 > declared && !matches!(cell, IrType::Any | IrType::Param(_))
+                })
             })
             .collect();
         if lifted.iter().any(|l| *l) {

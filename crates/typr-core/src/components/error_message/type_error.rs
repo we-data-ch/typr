@@ -209,7 +209,7 @@ pub enum TypeError {
     /// 1-parameter function reads as an argument mismatch instead of the
     /// misleading "not defined in this scope" —
     /// `(function_name, call_arg_types, available_signatures_pretty, position)`.
-    NoMatchingSignature(String, Vec<Type>, Vec<String>, HelpData),
+    NoMatchingSignature(String, Vec<Type>, Vec<String>, Option<String>, HelpData),
     /// `name<Type>` (turbofish-style forced S3 dispatch) names a type with no
     /// registered implementation of `name` — the compile-time counterpart of
     /// what would otherwise be a runtime "could not find function
@@ -416,7 +416,7 @@ impl TypeError {
             TypeError::TagFieldConstructorNotSupported(_, _, h) => Some(h.clone()),
             TypeError::UnknownUnionVariant(_, _, h) => Some(h.clone()),
             TypeError::DataFrameColumnLengthMismatch(_, _, _, _, h) => Some(h.clone()),
-            TypeError::NoMatchingSignature(_, _, _, h) => Some(h.clone()),
+            TypeError::NoMatchingSignature(_, _, _, _, h) => Some(h.clone()),
             TypeError::NoDispatchImplementation(_, _, _, h) => Some(h.clone()),
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
             TypeError::PartialUnknownParameter(_, _, h) => Some(h.clone()),
@@ -796,7 +796,7 @@ impl TypeError {
             TypeError::UnknownUnionVariant(variant_name, union_name, _) => {
                 format!("'{}' is not a variant of union '{}'", variant_name, union_name)
             }
-            TypeError::NoMatchingSignature(name, arg_types, signatures, _) => {
+            TypeError::NoMatchingSignature(name, arg_types, signatures, _, _) => {
                 format!(
                     "No signature of '{}' matches this call with ({}); available: {}",
                     name,
@@ -1576,7 +1576,7 @@ impl ErrorMsg for TypeError {
                     .help(format!("Check the variants declared by `type {} <- ...;`.", union_name))
                     .build()
             }
-            TypeError::NoMatchingSignature(name, arg_types, signatures, help_data) => {
+            TypeError::NoMatchingSignature(name, arg_types, signatures, lifting, help_data) => {
                 let (file_data, pos) = safe_file_pos(&help_data, name.len());
                 let args_pretty = arg_types.iter().map(|t| t.pretty()).collect::<Vec<_>>().join(", ");
                 SingleBuilder::new(file_data.0, file_data.1)
@@ -1588,9 +1588,10 @@ impl ErrorMsg for TypeError {
                         args_pretty
                     ))
                     .help(format!(
-                        "'{}' exists but none of its signature(s) accepts these arguments:\n    {}",
+                        "'{}' exists but none of its signature(s) accepts these arguments:\n    {}{}",
                         name,
-                        signatures.join("\n    ")
+                        signatures.join("\n    "),
+                        lifting.map(|help| format!("\n{help}")).unwrap_or_default()
                     ))
                     .build()
             }

@@ -1,4 +1,4 @@
-- **Status:** draft
+- **Status:** accepted
 - **RFC PR:** we-data-ch/typr#0000
 - **Tracking issue:** —
 - **Implemented in:** not yet
@@ -101,6 +101,9 @@ At least one argument must be mapped. The result is `Kind[N, R]`, where `R` is t
 - **Order of 1 and 2.** Holding first keeps the meaning of calls accepted today. It applies to array
   parameters only. A parameter of type `T` or `Any` keeps today's rule, an array given to it is mapped.
 - **Unsized parameters.** `[2, [2, int]]` is not a subtype of `[int]`, but `[2, int]` is: it is mapped.
+- **Shared type variables.** In `extend: ([#N, T], T)`, `T` is an element of the held array. Such a call
+  keeps today's rule: it is lifted only when both arrays have the same length. `extend([1, 2, 3], [4])`
+  stays an error, as `rfcs/0000-extend-changes-vector-length.md` requires (case 0196).
 - **Fixed lengths.** A parameter `[2, int]` is never widened. `[2, [3, int]]` does not fit it.
 
 ### Interaction with what already exists
@@ -115,32 +118,9 @@ At least one argument must be mapped. The result is `Kind[N, R]`, where `R` is t
 
 ### Reading one row at run time
 
-One type has two representations today:
-
-| Source | Emitted R | `x$data` |
-|---|---|---|
-| `[a, b]`, with `a` and `b` arrays | `typed_vec(a, b, dim = c(2, 2))` | two vectors |
-| `[[3, 4], [5, 6]]` | `typed_vec(3L, 4L, 5L, 6L, dim = c(2, 2))` | four scalars, row by row |
-
-`vec_apply` iterates over `x$data`, so the second form would give four steps. A helper in `std.R` returns
-one entry per row for both, by comparing the length of `data` with `typed_dim`:
-
-```r
-typr_elements <- function(x) {
-  dims <- attr(x, "typed_dim")
-  if (length(dims) < 2 || length(x$data) != prod(dims)) return(x)
-  rows <- unname(split(x$data, rep(seq_len(dims[1]), each = prod(dims[-1]))))
-  rows <- lapply(rows, function(row) {
-    if (length(dims) == 2 && all(vapply(row, is.atomic, logical(1)))) do.call(c, row)
-    else do.call(typed_vec, c(row, dim = list(dims[-1])))
-  })
-  structure(list(data = rows), class = "typed_vec", typed_dim = dims[1])
-}
-```
-
-The flat form also makes indexing wrong, independently of this RFC: `let x: [2, int] <- m[1]` type-checks
-for `m <- [[3, 4], [5, 6]]` and `x` is `3`. That is a bug, to be recorded in `cases/`. If its fix gives
-literals the first representation, the helper is no longer needed.
+A nested literal used to be flattened, `typed_vec(3L, 4L, 5L, 6L, dim = c(2, 2))`, while `[a, b]` with array
+variables gave one entry per row. Case 0219 fixes the literal: both forms now hold one entry per row, so
+`vec_apply` and `[[` read a row directly and no helper is needed.
 
 ### Emitted R
 
@@ -150,7 +130,7 @@ literals the first representation, the helper is no longer needed.
 vec_apply(
   function(.typr_x1, .typr_x2) move(.typr_x1, .typr_x2),
   typed_vec(pos, pos, dim = c(2)) |> as.Array0(),
-  typr_elements(m)
+  m
 )
 ```
 
@@ -167,12 +147,13 @@ vec_apply(
 `total(m)` returns a scalar per row, so the result is a plain vector:
 
 ```r
-vapply(typr_elements(m)$data, function(.typr_x) total(.typr_x), integer(1), USE.NAMES = FALSE)
+vapply(seq_along(m), function(.typr_i) total(m[[.typr_i]]), integer(1), USE.NAMES = FALSE)
 ```
 
-The transpiler recomputes which arguments are mapped (`lifted_signature`, `lifted_positions` in
-`processes/transpiling/mod.rs`), and treats every array parameter as held. The checker and the transpiler
-must share one function that classifies the arguments, or they will disagree.
+An argument of known length 1 is read with `[[1]]` at every step.
+
+The checker and the transpiler share one function that classifies the arguments, `lift_call` in
+`processes/type_checking/lifting.rs`, so they cannot disagree.
 
 ### Error messages
 
@@ -259,9 +240,7 @@ does not apply to it.
 
 ## Unresolved questions
 
-To settle before acceptance:
-
-- Should the flat representation of nested literals be fixed first, instead of adding `typr_elements`?
+Settled: the flat representation of nested literals was fixed first (case 0219), instead of adding a helper.
 
 Out of scope:
 
@@ -276,10 +255,10 @@ An explicit form for lifting over several levels.
 
 ## Implementation checklist
 
-- [ ] One classification of arguments (held, mapped) shared by the checker and the transpiler
-- [ ] `typr_elements` in `std.R`, or the representation fix
-- [ ] Help lines of T042
-- [ ] `cases/NNNN-lift-array-parameters/`, run in R, with both representations of a nested array
-- [ ] Rust target: same results, or an explicit refusal
+- [x] One classification of arguments (held, mapped) shared by the checker and the transpiler
+- [x] The representation fix (case 0219)
+- [x] Help lines of T042
+- [x] `cases/0220-lift-array-parameters/`, run in R, and `cases/0221-lift-array-parameters-rejected/`
+- [x] Rust target: same results (at most two arguments, as for any lifted call)
 - [ ] Documentation site: `philosophy/vectorization_by_design.md`, in the same release
 - [ ] `Implemented in:` filled in above

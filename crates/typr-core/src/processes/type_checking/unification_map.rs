@@ -89,7 +89,6 @@ impl SafeHashMap {
 #[derive(Debug)]
 pub struct UnificationMap {
     pub mapping: Vec<(Type, Type)>,
-    pub vectorized: Option<(VecType, i32)>,
 }
 
 impl UnificationMap {
@@ -104,23 +103,7 @@ impl UnificationMap {
         }
         Some(UnificationMap {
             mapping: safe_map.to_vec(),
-            vectorized: None,
         })
-    }
-
-    pub fn set_vectorized(self, vec_type: VecType, index: i32) -> Self {
-        Self {
-            vectorized: Some((vec_type, index)),
-            ..self
-        }
-    }
-
-    pub fn is_vectorized(&self) -> bool {
-        self.vectorized.is_some()
-    }
-
-    pub fn get_vectorization(&self) -> Option<(VecType, i32)> {
-        self.vectorized.clone()
     }
 
     pub fn superficial_substitution(&self, ret_ty: &Type) -> Type {
@@ -185,7 +168,6 @@ impl UnificationMap {
                 .chain(other.mapping.iter())
                 .cloned()
                 .collect::<Vec<_>>(),
-            vectorized: self.vectorized.or(other.vectorized),
         }
     }
 }
@@ -194,7 +176,6 @@ impl std::iter::FromIterator<(Type, Type)> for UnificationMap {
     fn from_iter<I: IntoIterator<Item = (Type, Type)>>(iter: I) -> Self {
         UnificationMap {
             mapping: iter.into_iter().collect(),
-            vectorized: None,
         }
     }
 }
@@ -211,10 +192,7 @@ impl From<HashSet<(i32, Type)>> for UnificationMap {
             .iter()
             .map(|(i, typ)| (typ.clone(), builder::array_type2(*i, typ.clone())))
             .collect::<Vec<_>>();
-        UnificationMap {
-            mapping: res,
-            vectorized: None,
-        }
+        UnificationMap { mapping: res }
     }
 }
 
@@ -232,10 +210,7 @@ impl fmt::Display for UnificationMap {
 #[allow(clippy::derivable_impls)]
 impl Default for UnificationMap {
     fn default() -> Self {
-        Self {
-            mapping: vec![],
-            vectorized: None,
-        }
+        Self { mapping: vec![] }
     }
 }
 

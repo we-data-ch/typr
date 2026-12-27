@@ -1,0 +1,8 @@
+title = "A nested array literal keeps its rows: `m[1]` is a row, `length(m)` counts rows"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-27"
+origin = "perso"
+checked = false
+test = false

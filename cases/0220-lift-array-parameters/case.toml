@@ -1,0 +1,8 @@
+title = "A call is lifted over the rows given to an array parameter"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-27"
+origin = "perso"
+checked = false
+test = false

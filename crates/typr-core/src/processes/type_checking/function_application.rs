@@ -10,6 +10,7 @@ use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::interface_satisfaction;
+use crate::processes::type_checking::lifting::failure_help;
 use crate::processes::type_checking::match_types_to_generic;
 use crate::processes::type_checking::overload_overlap::{
     ambiguous_receiver, most_specific_first, strictly_more_specific,
@@ -1839,6 +1840,7 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
                 var.get_name(),
                 types.clone(),
                 signatures,
+                failure_help(context, &var.get_name(), &types),
                 h.clone(),
             )));
         }
@@ -3073,8 +3075,7 @@ mod tests {
                 crate::components::error_message::typr_error::TypRError::Type(TypeError::NoMatchingSignature(
                     name,
                     args,
-                    _,
-                    _
+                    ..
                 )) if name == "ident" && args.is_empty()
             )),
             "expected NoMatchingSignature for zero-arg call on a 1-param lambda, got: {:?}",
