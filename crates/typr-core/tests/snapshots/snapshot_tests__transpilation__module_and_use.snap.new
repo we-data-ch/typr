@@ -1,0 +1,13 @@
+---
+source: crates/typr-core/tests/snapshot_tests.rs
+assertion_line: 180
+expression: r
+---
+Math <- new.env(parent = emptyenv())
+local({
+#' @export
+`pi` <- 3.14159 |> as.Number()
+
+Math$pi <- pi
+})
+pi <- Math$pi

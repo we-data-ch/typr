@@ -1,0 +1,39 @@
+type Position <- list {
+    position: [2, int]
+};
+
+let move <- fn(self: Position, vec: [2, int]): Position {
+    self$position <- self$position + vec;
+    self
+};
+
+let shift <- fn(self: Position, k: int): Position {
+    self$position <- self$position + k;
+    self
+};
+
+let score <- fn(self: Position, k: int): int {
+    sum(self$position) + k
+};
+
+let weigh <- fn(k: int, v: [2, int]): int {
+    k + sum(v)
+};
+
+let pos <- Position:{ position: [0, 4] };
+
+# `vec` is an array parameter: the same [3, 4] goes to every Position
+let moved <- [pos, pos].move([3, 4]);
+print(moved[1]$position);
+print(moved[2]$position);
+
+# `k` is a scalar parameter: one element per Position
+let shifted <- shift([pos, pos], [30, 40]);
+print(shifted[1]$position);
+print(shifted[2]$position);
+
+# scalar constant, scalar result, atomic receiver
+let same <- shift([pos, pos], 50);
+print(same[2]$position);
+print(score([pos, pos], [60, 70]));
+print(weigh([100, 200], [3, 4]));

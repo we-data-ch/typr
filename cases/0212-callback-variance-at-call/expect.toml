@@ -1,0 +1,18 @@
+[[rule]]
+file = "@run"
+must_contain = "function 'on_animal' matches this call"
+[[rule]]
+file = "@run"
+must_contain = "function 'on_int' matches this call"
+[[rule]]
+file = "@run"
+must_contain = "function 'gen_bad' matches this call"
+[[rule]]
+file = "@run"
+must_not_contain = "function 'on_dog'"
+[[rule]]
+file = "@run"
+must_not_contain = "function 'gen_ok'"
+[[rule]]
+file = "@run"
+must_not_contain = "type U"

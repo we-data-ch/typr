@@ -1,0 +1,8 @@
+title = "match accepts any expression as its target"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+test = false

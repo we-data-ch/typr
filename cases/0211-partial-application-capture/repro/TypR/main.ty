@@ -1,0 +1,4 @@
+let sub <- fn(a: int, b: int): int { a - b };
+let b <- 10;
+let f <- \sub(a = b);
+f(1);

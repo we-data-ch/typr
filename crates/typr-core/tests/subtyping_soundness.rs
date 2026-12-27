@@ -40,3 +40,55 @@ fn b03_function_return_uses_record_width() {
         "let f <- fn(): list{a: int} { :{a = 1} };\nlet g: () -> list{a: int, b: char} <- f;"
     ));
 }
+
+// Decision 0051: the same rule holds for a function passed to a call.
+
+const ANIMALS: &str = r#"
+type Animal <- list { name: char };
+type Dog <- list { name: char, age: int };
+let fa <- fn(a: Animal): Dog { :{ name = a$name, age = 1 } };
+let fd <- fn(d: Dog): Animal { :{ name = d$name } };
+let animal: Animal <- :{ name = "r" };
+let dog: Dog <- :{ name = "r", age = 2 };
+let gen <- fn(x: T, f: (T) -> U): U { f(x) };
+let gen_first <- fn(f: (T) -> U, x: T): U { f(x) };
+"#;
+
+fn animals_ok(source: &str) -> bool {
+    ok(&format!("{ANIMALS}{source}"))
+}
+
+#[test]
+fn callback_parameters_are_contravariant_at_a_call() {
+    let on_dog = "let ap <- fn(d: Dog, f: (Dog) -> Animal): Animal { f(d) };";
+    assert!(animals_ok(&format!("{on_dog}\nlet r <- ap(dog, fa);")));
+    assert!(animals_ok(&format!("{on_dog}\nlet r <- ap(dog, fd);")));
+    let on_animal = "let ap <- fn(a: Animal, f: (Animal) -> Animal): Animal { f(a) };";
+    assert!(!animals_ok(&format!("{on_animal}\nlet r <- ap(animal, fd);")));
+}
+
+#[test]
+fn callback_return_is_covariant_at_a_call() {
+    let ap = "let ap <- fn(x: int, f: (int) -> int): int { f(x) };";
+    assert!(!ok(&format!(
+        "{ap}\nlet g <- fn(x: int): num {{ 1.0 }};\nlet r <- ap(1, g);"
+    )));
+    let narrow = "let ap <- fn(d: Dog, f: (Dog) -> Animal): Animal { f(d) };\nlet g <- fn(d: Dog): Dog { d };";
+    assert!(animals_ok(&format!("{narrow}\nlet r <- ap(dog, g);")));
+}
+
+#[test]
+fn callback_arity_is_checked_at_a_call() {
+    let ap = "let ap <- fn(x: int, f: (int) -> int): int { f(x) };";
+    assert!(!ok(&format!(
+        "{ap}\nlet g <- fn(a: int, b: int): int {{ a }};\nlet r <- ap(1, g);"
+    )));
+}
+
+#[test]
+fn callback_generics_follow_the_other_arguments() {
+    assert!(animals_ok("let r: Dog <- gen(dog, fa);"));
+    assert!(animals_ok("let r: Dog <- gen_first(fa, dog);"));
+    assert!(!animals_ok("let r <- gen(animal, fd);"));
+    assert!(!animals_ok("let r <- gen_first(fd, animal);"));
+}

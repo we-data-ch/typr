@@ -1564,7 +1564,7 @@ fn match_exp(s: Span) -> IResult<Span, Lang> {
 fn match_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("match"), multispace1),
-        terminated(alt((scope, variable2)), multispace0),
+        terminated(parse_elements, multispace0),
         terminated(tag("{"), multispace0),
         many1(pattern_branch),
         terminated(tag("}"), multispace0),

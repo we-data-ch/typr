@@ -49,30 +49,67 @@ pub fn partial_application(
     let forced_type = var.get_type();
     let is_forced = !matches!(forced_type, Type::Empty(_));
 
-    let candidate = context
-        .get_types_from_name(&var.get_name())
-        .into_iter()
-        .find_map(|t| match t {
-            Type::Function(params, ret, _) => {
-                if is_forced {
-                    match params.first() {
-                        Some(p) if p.get_type() != forced_type => return None,
-                        None => return None,
-                        _ => {}
-                    }
-                }
-                let names: Vec<String> = params.iter().map(|p| p.get_argument_str()).collect();
-                fixed.iter().all(|(k, _)| names.contains(k)).then_some((params, *ret))
-            }
+    let signatures = context.get_types_from_name(&var.get_name());
+    // First parameter type of every function signature bound to this name.
+    let receivers: Vec<Type> = signatures
+        .iter()
+        .filter_map(|t| match t {
+            Type::Function(params, _, _) => Some(params.first().map(|p| p.get_type())),
             _ => None,
-        });
+        })
+        .flatten()
+        .collect();
+    let has_signature = signatures.iter().any(|t| matches!(t, Type::Function(..)));
+
+    let candidate = signatures.into_iter().find_map(|t| match t {
+        Type::Function(params, ret, _) => {
+            if is_forced {
+                match params.first() {
+                    Some(p) if p.get_type() != forced_type => return None,
+                    None => return None,
+                    _ => {}
+                }
+            }
+            let names: Vec<String> = params.iter().map(|p| p.get_argument_str()).collect();
+            fixed.iter().all(|(k, _)| names.contains(k)).then_some((params, *ret))
+        }
+        _ => None,
+    });
 
     let Some((params, ret_ty)) = candidate else {
         return record_constructor_partial_application(context, expr, &var, &fixed, h).unwrap_or_else(|| {
+            let error = if !has_signature {
+                TypeError::FunctionNotFound(var)
+            } else if is_forced && !receivers.contains(&forced_type) {
+                TypeError::NoDispatchImplementation(var.get_name(), forced_type, receivers, h.clone())
+            } else {
+                let names = fixed.iter().map(|(k, _)| k.clone()).collect();
+                TypeError::PartialUnknownParameter(var.get_name(), names, h.clone())
+            };
             TypeContext::new(builder::any_type(), expr.clone(), context.clone())
-                .with_errors(vec![TypRError::Type(TypeError::FunctionNotFound(var))])
+                .with_errors(vec![TypRError::Type(error)])
         });
     };
+
+    // A fixed value is evaluated inside the generated closure, so a name it
+    // reads must not also be one of the closure's parameters.
+    let holes: Vec<String> = params
+        .iter()
+        .map(|p| p.get_argument_str())
+        .filter(|name| !fixed.iter().any(|(k, _)| k == name))
+        .collect();
+    let captured = fixed.iter().find_map(|(key, value)| {
+        let value = serde_json::to_value(value).ok()?;
+        holes
+            .iter()
+            .find(|hole| reads_variable(&value, hole))
+            .map(|hole| (key.clone(), hole.clone()))
+    });
+    if let Some((argument, hole)) = captured {
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
+            TypRError::Type(TypeError::PartialCapture(argument, hole, h.clone())),
+        ]);
+    }
 
     let mut hole_params: Vec<ArgumentType> = Vec::new();
     let mut call_args: Vec<Lang> = Vec::new();
@@ -115,6 +152,27 @@ pub fn partial_application(
     };
 
     typing(context, &desugared)
+}
+
+/// Whether the serialized expression contains a `Lang::Variable` called `name`.
+fn reads_variable(value: &serde_json::Value, name: &str) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let is_it = map
+                .get("Variable")
+                .and_then(|v| v.get("name"))
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.trim() == name);
+            // In `object$field` the field (`lhs`) is not a variable read.
+            if let Some(access) = map.get("Operator").filter(|op| op["operator"].get("Dollar").is_some()) {
+                return reads_variable(&access["rhs"], name);
+            }
+            is_it || map.values().any(|v| reads_variable(v, name))
+        }
+        Value::Array(items) => items.iter().any(|v| reads_variable(v, name)),
+        _ => false,
+    }
 }
 
 /// Fallback for `\TypeName:{ field = val, ... }` (records-only — see the
@@ -322,5 +380,41 @@ mod tests {
             "expected a single-hole closure calling compute<num>(...), got: {}",
             r_str
         );
+    }
+
+    fn error_codes(definitions: &str, expression: &str) -> Vec<String> {
+        use crate::components::context::Context;
+        use crate::processes::parsing::parse_from_string;
+        let code = format!("{definitions}\n{expression}");
+        let ast = parse_from_string(&code, "test");
+        crate::typing_with_errors(&Context::default(), &ast)
+            .errors
+            .iter()
+            .filter_map(|e| match e {
+                crate::TypRError::Type(e) => Some(e.code().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const SCALE: &str = "let scale <- fn(x: int, val: int): int { x * val };";
+
+    #[test]
+    fn test_partial_application_unknown_forced_type() {
+        assert!(error_codes(SCALE, "\\scale<char>(val = 3);").contains(&"T043".to_string()));
+    }
+
+    #[test]
+    fn test_partial_application_unknown_parameter() {
+        assert!(error_codes(SCALE, "\\scale<int>(zzz = 3);").contains(&"T075".to_string()));
+    }
+
+    #[test]
+    fn test_partial_application_rejects_captured_value() {
+        let definitions = format!("{SCALE}\nlet x <- 10;");
+        assert!(error_codes(&definitions, "\\scale(val = x + 1);").contains(&"T076".to_string()));
+        assert!(error_codes(SCALE, "let val <- 3;\n\\scale(val = val);").is_empty());
+        let record = format!("{SCALE}\ntype Pt <- list {{ x: int }};\nlet p <- Pt:{{ x = 1 }};");
+        assert!(error_codes(&record, "\\scale(val = p$x);").is_empty());
     }
 }

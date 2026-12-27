@@ -1,0 +1,2 @@
+Before the fix: `typr check` succeeded and the emitted R was
+`f <- function(b) sub(b, b)`.

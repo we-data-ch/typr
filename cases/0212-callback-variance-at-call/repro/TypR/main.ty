@@ -1,0 +1,23 @@
+type Animal <- list { name: char };
+type Dog <- list { name: char, age: int };
+
+let fa <- fn(a: Animal): Dog { :{ name = a$name, age = 1 } };
+let fd <- fn(d: Dog): Animal { :{ name = d$name } };
+let to_num <- fn(x: int): num { 1.0 };
+let animal: Animal <- :{ name = "rex" };
+let dog: Dog <- :{ name = "rex", age = 2 };
+
+let on_dog <- fn(d: Dog, f: (Dog) -> Animal): Animal { f(d) };
+let on_animal <- fn(a: Animal, f: (Animal) -> Animal): Animal { f(a) };
+let on_int <- fn(x: int, f: (int) -> int): int { f(x) };
+let gen_ok <- fn(x: T, f: (T) -> U): U { f(x) };
+let gen_bad <- fn(x: T, f: (T) -> U): U { f(x) };
+
+# Accepted: wider parameter, narrower return.
+let ok1 <- on_dog(dog, fa);
+let ok2: Dog <- gen_ok(dog, fa);
+
+# Refused.
+let bad1 <- on_animal(animal, fd);
+let bad2 <- on_int(1, to_num);
+let bad3 <- gen_bad(animal, fd);

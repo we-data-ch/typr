@@ -1,9 +1,10 @@
 +++
 title = "Function subtyping is deliberately weak"
-status = "accepted"
+status = "superseded"
 date = "2026-11-05"
 tags = ["type-system", "subtyping"]
 docs = ["crates/typr-core/src/components/type/mod.rs"]
+superseded_by = "0051"
 +++
 
 ## Context
@@ -21,3 +22,7 @@ Not recorded in the session notes of 2026-11-05.
 ## Consequences
 
 A wider record, a union, a refinement or a satisfied interface in a parameter or return makes function subtyping fail, even though `is_subtype_raw` would accept it at the top level. Parameters are compared **covariantly** (`p1 <: p2`), not contravariantly. See `bugs.md` **B-02** and **B-03**: the two are linked, and a policy must be decided before strengthening either one.
+
+## Revisions
+
+- 2026-12-26: Superseded by 0051: Function subtyping is contravariant in parameters and covariant in the return

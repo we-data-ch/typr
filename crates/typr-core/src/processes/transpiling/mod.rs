@@ -832,6 +832,75 @@ fn pattern_to_condition(pattern: &Lang, match_var: &str, _context: &Context) -> 
     }
 }
 
+/// The declared signature of `name` that a lifted call resolved to: each
+/// argument, or its element when it is an array, fits the parameter.
+fn lifted_signature(cont: &Context, name: &str, arg_types: &[Type]) -> Option<FunctionType> {
+    cont.get_types_from_name(name)
+        .into_iter()
+        .filter_map(|t| FunctionType::try_from(t).ok())
+        .find(|sig| {
+            let params = sig.get_param_types();
+            params.len() == arg_types.len()
+                && arg_types.iter().zip(params.iter()).all(|(arg, param)| {
+                    arg.is_subtype(param, cont).0 || arg.vec_elem().is_some_and(|elem| elem.is_subtype(param, cont).0)
+                })
+        })
+}
+
+/// The arguments a lifted call maps over: the arrays given to a parameter that
+/// is not one. A parameter declared as an array (`[2, int]`) takes its argument
+/// whole at every step, as `Type::lift` leaves it unchanged.
+fn lifted_positions(cont: &Context, signature: Option<&FunctionType>, arg_types: &[Type]) -> Vec<usize> {
+    let params = signature.map(|sig| sig.get_param_types()).unwrap_or_default();
+    arg_types
+        .iter()
+        .enumerate()
+        .filter(|(i, arg)| {
+            let is_array = matches!(arg, Type::Vec(kind, _, _, _) if kind.is_vector() || kind.is_array());
+            let held = params
+                .get(*i)
+                .is_some_and(|param| matches!(reduce_type(cont, param), Type::Vec(_, _, _, _)));
+            is_array && !held
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// `vec_apply` over the `lifted` arguments only; the others are captured by the
+/// closure. An atomic vector is split into a `typed_vec` of its elements, since
+/// `vec_apply` would otherwise recycle it as a single one.
+fn vec_apply_over(name: &str, args: &[String], lifted: &[usize], is_atomic: &dyn Fn(usize) -> bool) -> String {
+    let formals = lifted.iter().map(|i| format!(".typr_x{}", i + 1)).collect::<Vec<_>>();
+    let inner = args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            if lifted.contains(&i) {
+                format!(".typr_x{}", i + 1)
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let mapped = lifted
+        .iter()
+        .map(|i| {
+            if is_atomic(*i) {
+                format!("do.call(typed_vec, as.list(unname({})))", args[*i])
+            } else {
+                args[*i].clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "vec_apply(function({}) {}({}), {})",
+        formals.join(", "),
+        name,
+        inner.join(", "),
+        mapped.join(", ")
+    )
+}
+
 impl RTranslatable<(String, Context)> for Lang {
     /// Dispatches on the variant; each arm is a single call. A body written
     /// inline here grows the frame of every nested expression in a debug
@@ -1584,19 +1653,21 @@ impl Lang {
                 } else {
                     r_symbol(dotted)
                 };
+                let arg_types = new_vals
+                    .iter()
+                    .map(|val| reduce_type(&cont1, &val.typing(&cont1).value))
+                    .collect::<Vec<_>>();
+                let signature = lifted_signature(&cont1, &name, &arg_types).or(fn_t_opt);
                 // Which argument positions actually carry the vector
                 // being mapped over (the others are passed through as
-                // scalar constants).
-                let vec_positions: Vec<usize> = new_vals
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, val)| {
-                        let t = reduce_type(&cont1, &val.typing(&cont1).value);
-                        matches!(&t, Type::Vec(vt, _, _, _) if vt.is_vector()) || cont1.atomic_array_elem(&t).is_some()
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                let fun_value = fn_t_opt
+                // constants).
+                let vec_positions = lifted_positions(&cont1, signature.as_ref(), &arg_types);
+                let is_atomic = |i: usize| {
+                    matches!(&arg_types[i], Type::Vec(vt, _, _, _) if vt.is_vector())
+                        || cont1.atomic_array_elem(&arg_types[i]).is_some()
+                };
+                let has_composite = vec_positions.iter().any(|i| !is_atomic(*i));
+                let fun_value = signature
                     .as_ref()
                     .map(|fn_t| reduce_type(&cont1, &fn_t.get_return_type()))
                     .and_then(|ret| match ret {
@@ -1608,7 +1679,11 @@ impl Lang {
                     });
                 let code = match vec_positions.as_slice() {
                     [] => format!("{}({})", new_name, arg_strs.join(", ")),
-                    [i] => {
+                    // Elements and results are composite: `typed_vec` in, `typed_vec` out.
+                    many if has_composite && fun_value.is_none() => {
+                        vec_apply_over(&new_name, &arg_strs, many, &is_atomic)
+                    }
+                    [i] if !has_composite => {
                         let inner_args = arg_strs
                             .iter()
                             .enumerate()
@@ -1628,7 +1703,12 @@ impl Lang {
                             .enumerate()
                             .map(|(j, s)| {
                                 if many.contains(&j) {
-                                    format!("{}[[.typr_i]]", s)
+                                    // `[[` binds tighter than the `|>` of an inline literal
+                                    if s.contains("|>") {
+                                        format!("({})[[.typr_i]]", s)
+                                    } else {
+                                        format!("{}[[.typr_i]]", s)
+                                    }
                                 } else {
                                     s.clone()
                                 }
@@ -1693,7 +1773,20 @@ impl Lang {
             } else {
                 name.to_string()
             };
-            let s = format!("vec_apply({}, {})", new_name, str_vals);
+            let arg_types = vals
+                .iter()
+                .map(|val| reduce_type(cont, &val.typing(cont).value))
+                .collect::<Vec<_>>();
+            let signature = lifted_signature(cont, &var.get_name(), &arg_types);
+            let lifted = lifted_positions(cont, signature.as_ref(), &arg_types);
+            let vec_count = arg_types.iter().filter(|t| t.vec_elem().is_some()).count();
+            let s = if !lifted.is_empty() && lifted.len() < vec_count {
+                // A parameter that is itself an array takes its argument whole.
+                let arg_strs = vals.iter().map(|x| x.to_r(cont).0).collect::<Vec<_>>();
+                vec_apply_over(&new_name, &arg_strs, &lifted, &|_| false)
+            } else {
+                format!("vec_apply({}, {})", new_name, str_vals)
+            };
             (s, cont.clone())
         } else {
             let (exp_str, cont1) = exp.to_r(cont);
@@ -4122,6 +4215,30 @@ mod tests {
         assert!(
             r_code.contains("vec_apply(check_if_name, self, name)"),
             "fn-body lifted call over a record-array alias must vec_apply: {}",
+            r_code
+        );
+    }
+
+    #[test]
+    fn test_lifted_call_holds_an_array_parameter() {
+        // `vec` is declared `[2, int]`: the lift maps over the records only,
+        // even though the argument has the same length.
+        let r_code = FluentParser::new()
+            .set_context(Context::default())
+            .push("type Position <- list { position: [2, int] };")
+            .run()
+            .push("let move <- fn(self: Position, vec: [2, int]): Position { self };")
+            .run()
+            .push("let go <- fn(ps: [2, Position], v: [2, int]): [2, Position] { move(ps, v) };")
+            .run()
+            .get_r_code()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            r_code.contains("vec_apply(function(.typr_x1) move(.typr_x1, v), ps)"),
+            "only the record array must be mapped over: {}",
             r_code
         );
     }

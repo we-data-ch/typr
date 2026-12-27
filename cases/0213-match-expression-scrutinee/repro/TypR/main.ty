@@ -1,0 +1,12 @@
+type Color <- .Red | .Green;
+let pick <- fn(n: int): Color { if (n > 0) { .Red } else { .Green } };
+let a <- fn(n: int): int { match pick(n) { .Red => 1, .Green => 2 } };
+let b <- fn(n: int): char { match n + 1 { 1 => "un", _ => "autre" } };
+type Pt <- list { c: Color };
+let e <- fn(p: Pt): int { match p$c { .Red => 1, .Green => 2 } };
+let f <- fn(n: int): int { match n.pick() { .Red => 1, .Green => 2 } };
+let g <- fn(n: int): int { match n |> pick() { .Red => 1, .Green => 2 } };
+let h <- fn(n: int): int { match (n) { 1 => 1, _ => 0 } };
+let i <- fn(n: int): int { match if (n > 0) { 1 } else { 0 } { 1 => 1, _ => 0 } };
+let j <- fn(n: int): int { match match n { 0 => 1, _ => 0 } { 1 => 10, _ => 20 } };
+print(a(1)); print(b(0)); print(e(Pt:{c: pick(0)})); print(f(0)); print(g(1)); print(h(1)); print(i(-1)); print(j(0));

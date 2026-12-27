@@ -755,7 +755,7 @@ fn eval_unknown_function(context: &Context, expr: &Lang) -> TypeContext {
     (builder::unknown_function_type(), expr.clone(), context.clone()).into()
 }
 
-fn get_gen_type(type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
+fn get_gen_type(ctx: &Context, type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
     match (type1, type2) {
         (_, Type::Any(_)) => Some(vec![]),
         (Type::Integer(i, _), Type::Integer(j, _)) => (j.gen_of(i) || i == j).then_some(vec![]),
@@ -765,7 +765,7 @@ fn get_gen_type(type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
                 let res = params1
                     .iter()
                     .zip(params2.iter())
-                    .flat_map(|(p1, p2)| get_gen_type(p1, p2))
+                    .flat_map(|(p1, p2)| get_gen_type(ctx, p1, p2))
                     .flatten()
                     .collect::<Vec<_>>();
                 Some(res)
@@ -784,29 +784,41 @@ fn get_gen_type(type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
         | (_, Type::KindedGen(_, _, _))
         | (_, Type::Interface(_, _)) => Some(vec![(type1.clone(), type2.clone())]),
         (Type::Function(args1, ret_typ1, _), Type::Function(args2, ret_typ2, _)) => {
-            let args1_types: Vec<Type> = args1.iter().map(|arg| arg.get_type()).collect();
-            let args2_types: Vec<Type> = args2.iter().map(|arg| arg.get_type()).collect();
-            let ret1 = (**ret_typ1).clone();
-            let ret2 = (**ret_typ2).clone();
+            if args1.len() != args2.len() {
+                return None;
+            }
             let mut res = Vec::new();
-            for (t1, t2) in args1_types.iter().zip(args2_types.iter()) {
-                if let Some(gen) = get_gen_type(t1, t2) {
-                    res.extend(gen);
+            for (arg1, arg2) in args1.iter().zip(args2.iter()) {
+                let (t1, t2) = (arg1.get_type(), arg2.get_type());
+                if t1.has_generic() || t2.has_generic() {
+                    // Still open: collect the bindings, their consistency is
+                    // checked when they are merged.
+                    if let Some(gen) = get_gen_type(ctx, &t1, &t2) {
+                        res.extend(gen);
+                    }
+                } else if !t2.is_subtype_raw(&t1, ctx) {
+                    // Parameters are contravariant (decision 0051).
+                    return None;
                 }
             }
-            if let Some(gen) = get_gen_type(&ret1, &ret2) {
-                res.extend(gen);
+            if ret_typ1.has_generic() || ret_typ2.has_generic() {
+                if let Some(gen) = get_gen_type(ctx, ret_typ1, ret_typ2) {
+                    res.extend(gen);
+                }
+            } else if !matches!(**ret_typ1, Type::Any(_)) && !ret_typ1.is_subtype_raw(ret_typ2, ctx) {
+                // `Any` is what a lambda body yields before specialization.
+                return None;
             }
             Some(res)
         }
         // `[#N, T] & length(> 0)`: generics live in the base, the refinements
         // are decided at the boundary (`coerce_to`).
-        (Type::Refined(b1, _, _), Type::Refined(b2, _, _)) => get_gen_type(b1, b2),
-        (Type::Refined(b1, _, _), t2) => get_gen_type(b1, t2),
-        (t1, Type::Refined(b2, _, _)) => get_gen_type(t1, b2),
+        (Type::Refined(b1, _, _), Type::Refined(b2, _, _)) => get_gen_type(ctx, b1, b2),
+        (Type::Refined(b1, _, _), t2) => get_gen_type(ctx, b1, t2),
+        (t1, Type::Refined(b2, _, _)) => get_gen_type(ctx, t1, b2),
         (Type::Vec(_, _, typ1, _), Type::Vec(_, _, typ2, _)) => {
-            let gen1 = get_gen_type(&type1.vec_length()?, &type2.vec_length()?);
-            let gen2 = get_gen_type(typ1, typ2);
+            let gen1 = get_gen_type(ctx, &type1.vec_length()?, &type2.vec_length()?);
+            let gen2 = get_gen_type(ctx, typ1, typ2);
             match (gen1, gen2) {
                 (None, _) | (_, None) => None,
                 (Some(g1), Some(g2)) => Some(g1.iter().chain(g2.iter()).cloned().collect()),
@@ -824,12 +836,12 @@ fn get_gen_type(type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
                     .find(|argt1| argt1.get_argument_str() == argt2.get_argument_str())
                 {
                     Some(argt1) => {
-                        let gen1 = get_gen_type(&argt1.get_argument(), &argt2.get_argument()).unwrap_or(vec![]);
+                        let gen1 = get_gen_type(ctx, &argt1.get_argument(), &argt2.get_argument()).unwrap_or(vec![]);
                         // A shared field whose types cannot be matched makes
                         // the whole record a mismatch — it used to be
                         // silently ignored, so any record was accepted for
                         // any other record parameter.
-                        let gen2 = get_gen_type(&argt1.get_type(), &argt2.get_type())?;
+                        let gen2 = get_gen_type(ctx, &argt1.get_type(), &argt2.get_type())?;
                         res.extend(gen1);
                         res.extend(gen2);
                     }
@@ -849,12 +861,12 @@ fn get_gen_type(type1: &Type, type2: &Type) -> Option<Vec<(Type, Type)>> {
                 let inner_type: Type = (**inner2).clone();
                 Some(vec![(type1.clone(), inner_type)])
             } else {
-                get_gen_type(inner1, inner2)
+                get_gen_type(ctx, inner1, inner2)
             }
         }
         (Type::Tag(tag_name, inner, _), Type::Alias(alias_name, params, _, _)) => {
             if params.len() == 1 {
-                get_gen_type(inner, &params[0])
+                get_gen_type(ctx, inner, &params[0])
             } else {
                 None
             }
@@ -902,14 +914,14 @@ pub fn match_types_to_generic(ctx: &Context, type1: &Type, type2: &Type) -> Opti
         }
         Some(result)
     };
-    if let Some(result) = get_gen_type(type1, type2).and_then(collect) {
+    if let Some(result) = get_gen_type(ctx, type1, type2).and_then(collect) {
         return Some(result);
     }
     // Fall back to reduced types (handles cases where aliases must be expanded
     // to discover compatibility, e.g. opaque aliases vs primitives).
     let type1 = reduce_type(ctx, type1);
     let type2 = reduce_type(ctx, type2);
-    get_gen_type(&type1, &type2).and_then(collect)
+    get_gen_type(ctx, &type1, &type2).and_then(collect)
 }
 
 fn are_homogenous_types(types: &[Type]) -> bool {

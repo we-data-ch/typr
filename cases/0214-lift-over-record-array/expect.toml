@@ -1,0 +1,15 @@
+# Règles oracle (grep). Décommente et adapte :
+#[[rule]]
+#file = "R/main.R"
+#must_contain = "motif attendu"
+#[[rule]]
+#file = "R/main.R"
+#must_not_contain = "motif interdit"
+# Cas layer="r-run" (cmd="run") : file = "@run" grep le stdout+stderr de
+# l'exécution R réelle plutôt qu'un fichier généré, ex. :
+#[[rule]]
+#file = "@run"
+#must_not_contain = "no applicable method"
+#[[rule]]
+#file = "@run"
+#must_contain = "42"

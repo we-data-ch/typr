@@ -481,10 +481,11 @@ fn verify_named_generics(
         }
         Type::Function(params_p, ret_p, _) => {
             if let Type::Function(params_c, ret_c, _) = concrete {
-                params_c
-                    .iter()
-                    .zip(params_p.iter())
-                    .all(|(pc, pp)| verify_named_generics(&pc.get_type(), &pp.get_type(), subs, context))
+                params_c.len() == params_p.len()
+                    && params_c
+                        .iter()
+                        .zip(params_p.iter())
+                        .all(|(pc, pp)| verify_function_param(&pc.get_type(), &pp.get_type(), subs, context))
                     && verify_named_generics(ret_c, ret_p, subs, context)
             } else {
                 false
@@ -510,6 +511,51 @@ fn verify_named_generics(
         // the interface-satisfaction check.
         concrete_param => concrete.is_subtype_raw(&reduce_type(context, concrete_param), context),
     }
+}
+
+/// A parameter of a function argument, against the same parameter of the
+/// expected function type. Contravariant (decision 0051): the argument must
+/// accept everything the callee may hand it, so `expected <: concrete`. While
+/// either side is still open, only the bindings can be compared.
+fn verify_function_param(
+    concrete: &Type,
+    expected: &Type,
+    subs: &std::collections::HashMap<String, Type>,
+    context: &Context,
+) -> bool {
+    let instantiated = apply_named_generics(expected, subs);
+    if concrete.has_generic() || instantiated.has_generic() {
+        return verify_named_generics(concrete, expected, subs, context);
+    }
+    instantiated.is_subtype_raw(concrete, context)
+}
+
+/// Whether every function argument accepts what the callee may hand it, once
+/// the generics are read from the other arguments: `f: (T) -> U` next to
+/// `x: T` given an `Animal` refuses a function that needs a `Dog`. Unification
+/// cannot see this, an alias argument binds no generic there.
+pub fn function_arguments_accept(types: &[Type], params: &[Type], context: &Context) -> bool {
+    let is_function = |t: &Type| matches!(t, Type::Function(..));
+    if !types.iter().any(is_function) {
+        return true;
+    }
+    let mut subs = std::collections::HashMap::new();
+    for (arg, param) in types.iter().zip(params).filter(|(arg, _)| !is_function(arg)) {
+        collect_named_generics(arg, param, &mut subs);
+    }
+    types
+        .iter()
+        .zip(params)
+        .all(|(arg, param)| match (arg, reduce_type(context, param)) {
+            (Type::Function(params_c, _, _), Type::Function(params_p, _, _)) => {
+                params_c.len() == params_p.len()
+                    && params_c.iter().zip(params_p.iter()).all(|(pc, pp)| {
+                        let (concrete, expected) = (pc.get_type(), apply_named_generics(&pp.get_type(), &subs));
+                        concrete.has_generic() || expected.has_generic() || expected.is_subtype_raw(&concrete, context)
+                    })
+            }
+            _ => true,
+        })
 }
 
 fn resolve_named_generic_chain(

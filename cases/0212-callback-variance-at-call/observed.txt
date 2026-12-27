@@ -1,0 +1,13 @@
+  Parsing... done (62 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: type Dog doesn't match type U
+    ╭─[TypR/main.ty:18:11]
+ 17 │ let ok1 <- on_dog(dog, fa);
+ 18 │ let ok2: Dog <- gen_ok(dog, fa);
+    ·           ▲     ┬
+    ·           │     ╰── Received U
+    ·           ╰── Expected Dog
+ 19 │ 
+    ╰────
+

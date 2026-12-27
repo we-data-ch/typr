@@ -1,0 +1,9 @@
+title = "A callback passed to a call ignored the function subtyping rule"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+test = false
+tags = ["types", "subtyping"]

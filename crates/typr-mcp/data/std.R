@@ -496,6 +496,9 @@ apply.typed_vec <- function(X, FUN, ...) {
 }
 
 vec_apply <- function(f, ...) {
+  # `f` is called from the caller's environment: S3 dispatch looks for the
+  # methods there, and std.R does not see the project's.
+  caller <- parent.frame()
   args <- list(...)
   
   # Normalisation en typed_vec
@@ -503,7 +506,9 @@ vec_apply <- function(f, ...) {
     if (!inherits(x, "typed_vec")) typed_vec(x) else x
   })
 
-  lengths <- vapply(args, length, integer(1))
+  # not `vapply(args, length, ...)`: called from base, it would miss
+  # `length.typed_vec` and always answer 1
+  lengths <- vapply(args, function(x) length(x$data), integer(1))
   n <- max(lengths)
 
   if (any(lengths == 0)) {
@@ -522,7 +527,7 @@ vec_apply <- function(f, ...) {
   results <- vector("list", n)
   for (i in seq_len(n)) {
     elements <- lapply(recycled, `[[`, i)
-    results[[i]] <- do.call(f, elements)
+    results[[i]] <- do.call(f, elements, envir = caller)
   }
 
   # Si tous les résultats sont des typed_vec, on les combine
@@ -545,13 +550,14 @@ vec_apply <- function(f, ...) {
 }
 
 vec_apply_fun <- function(fun_vec, ...) {
+  caller <- parent.frame()
   if (!inherits(fun_vec, "typed_vec")) fun_vec <- typed_vec(fun_vec)
   
   args <- lapply(list(...), function(x) {
     if (!inherits(x, "typed_vec")) typed_vec(x) else x
   })
 
-  lengths <- c(length(fun_vec), vapply(args, length, integer(1)))
+  lengths <- c(length(fun_vec), vapply(args, function(x) length(x$data), integer(1)))
   n <- max(lengths)
 
   if (any(lengths == 0)) return(typed_vec(dim = 0))
@@ -566,7 +572,7 @@ vec_apply_fun <- function(fun_vec, ...) {
   for (i in seq_len(n)) {
     f <- funs[[i]]
     params <- lapply(recycled_args, `[[`, i)
-    results[[i]] <- do.call(f, params)
+    results[[i]] <- do.call(f, params, envir = caller)
   }
 
   all_typed <- vapply(results, inherits, logical(1), what = "typed_vec")

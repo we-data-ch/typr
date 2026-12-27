@@ -1,0 +1,9 @@
+title = "Partial application: a fixed value is captured by an open parameter of the same name"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-26"
+origin = "perso"
+checked = false
+test = false
+tags = ["types", "partial-application"]

@@ -6,6 +6,7 @@ use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::components::r#type::VecType;
+use crate::processes::type_checking::function_application::function_arguments_accept;
 use crate::processes::type_checking::unification_map::UnificationMap;
 use crate::utils::builder;
 use crate::utils::standard_library::validate_vectorization;
@@ -92,6 +93,12 @@ impl FunctionType {
         self.vec_type.clone()
     }
 
+    fn unification(context: &Context, types: &[Type], param_types: &[Type]) -> Option<UnificationMap> {
+        function_arguments_accept(types, param_types, context)
+            .then(|| context.get_unification_map(types, param_types))
+            .flatten()
+    }
+
     fn lift_and_unification(context: &Context, types: &[Type], param_types: &[Type]) -> Option<UnificationMap> {
         // A non-opaque alias hiding an array (`type Numbers <- [int]`) must
         // vectorize like the array itself, so alias arguments whose reduction
@@ -108,6 +115,18 @@ impl FunctionType {
                 _ => typ.clone(),
             })
             .collect();
+        // The callback of a vectorized call receives the elements.
+        let elements: Vec<Type> = types
+            .iter()
+            .zip(param_types)
+            .map(|(typ, param)| match (typ.vec_elem(), param) {
+                (Some(elem), param) if !matches!(param, Type::Vec(..)) => elem.clone(),
+                _ => typ.clone(),
+            })
+            .collect();
+        if !function_arguments_accept(&elements, param_types, context) {
+            return None;
+        }
         let unique_types = types.iter().map(|x| x.get_size_type()).collect::<HashSet<_>>();
         validate_vectorization(unique_types)
             // The lift target must be an actual array entry, never a scalar:
@@ -129,8 +148,7 @@ impl FunctionType {
             return self.infer_return_type_variadic_fn(types, context);
         }
         let param_types = self.get_param_types();
-        context
-            .get_unification_map(types, &param_types)
+        Self::unification(context, types, &param_types)
             .or(Self::lift_and_unification(context, types, &param_types))
             .map(|um| self.apply_unification_to_return_type(context, um))
     }
@@ -147,8 +165,7 @@ impl FunctionType {
             expanded_params.push(variadic_type.clone());
         }
         let expanded_self = self.clone().set_params(expanded_params.clone());
-        context
-            .get_unification_map(types, &expanded_params)
+        Self::unification(context, types, &expanded_params)
             .or(Self::lift_and_unification(context, types, &expanded_params))
             .map(|um| expanded_self.apply_unification_to_return_type(context, um))
     }
@@ -162,9 +179,7 @@ impl FunctionType {
         if types.len() != param_types.len() {
             return None;
         }
-        context
-            .get_unification_map(types, &param_types)
-            .map(|um| self.apply_unification_to_return_type(context, um))
+        Self::unification(context, types, &param_types).map(|um| self.apply_unification_to_return_type(context, um))
     }
 
     pub fn infer_return_type_vectorized(self, types: &[Type], context: &Context) -> Option<Self> {
@@ -192,8 +207,7 @@ impl FunctionType {
         }
         let truncated_params = self.arguments[..types.len()].to_vec();
         let truncated_self = self.clone().set_params(truncated_params.clone());
-        context
-            .get_unification_map(types, &truncated_params)
+        Self::unification(context, types, &truncated_params)
             .or(Self::lift_and_unification(context, types, &truncated_params))
             .map(|um| truncated_self.apply_unification_to_return_type(context, um))
     }

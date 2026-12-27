@@ -189,6 +189,12 @@ pub enum TypeError {
     /// `name.Suffix`" error in the generated R —
     /// `(function_name, forced_type, available_types, position)`.
     NoDispatchImplementation(String, Type, Vec<Type>, HelpData),
+    /// `\f(name = v)` where no signature of `f` has every named parameter —
+    /// `(function_name, named_arguments, position)`.
+    PartialUnknownParameter(String, Vec<String>, HelpData),
+    /// `\f(a = b)` where `b` is also a parameter left open, so the value would
+    /// read the closure's own argument — `(argument, hole, position)`.
+    PartialCapture(String, String, HelpData),
     /// A call to an untyped R function (`Lang::RFunction`, RFC 0028) supplied
     /// the wrong number of arguments. Distinguished from `NoMatchingSignature`
     /// because the callee has exactly one signature and no argument types to
@@ -370,6 +376,8 @@ impl TypeError {
             TypeError::NoMatchingSignature(_, _, _, h) => Some(h.clone()),
             TypeError::NoDispatchImplementation(_, _, _, h) => Some(h.clone()),
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
+            TypeError::PartialUnknownParameter(_, _, h) => Some(h.clone()),
+            TypeError::PartialCapture(_, _, h) => Some(h.clone()),
             TypeError::InvalidRefinement(_, h) => Some(h.clone()),
             TypeError::UnsatisfiableRefinement(_, h) => Some(h.clone()),
             TypeError::ConflictingBound(_, _, _, h) => Some(h.clone()),
@@ -437,6 +445,8 @@ impl TypeError {
             TypeError::NoMatchingSignature(..) => "T042",
             TypeError::NoDispatchImplementation(..) => "T043",
             TypeError::UntypedFunctionArity(..) => "T044",
+            TypeError::PartialUnknownParameter(..) => "T075",
+            TypeError::PartialCapture(..) => "T076",
             TypeError::InvalidRefinement(..) => "T045",
             TypeError::UnsatisfiableRefinement(..) => "T046",
             TypeError::ConflictingBound(..) => "T047",
@@ -741,6 +751,15 @@ impl TypeError {
                     name,
                     forced_type.pretty(),
                     available.iter().map(|t| t.pretty()).collect::<Vec<_>>().join(", ")
+                )
+            }
+            TypeError::PartialUnknownParameter(name, args, _) => {
+                format!("No signature of '{}' has the parameter(s): {}", name, args.join(", "))
+            }
+            TypeError::PartialCapture(argument, hole, _) => {
+                format!(
+                    "The value of '{argument}' reads '{hole}', which is also a parameter left open; \
+                     bind it to another name first."
                 )
             }
             TypeError::UntypedFunctionArity(name, expected, got, _) => {
@@ -1518,6 +1537,32 @@ impl ErrorMsg for TypeError {
                     ))
                     .pos_text(format!("Called with {} argument(s) here", got))
                     .help("Its body is not type-checked; only the number of arguments is.")
+                    .build()
+            }
+            TypeError::PartialUnknownParameter(name, args, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, 1);
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(format!(
+                        "No signature of '{}' has the parameter(s): {}",
+                        name,
+                        args.join(", ")
+                    ))
+                    .pos_text("In this partial application")
+                    .help("Each fixed argument must name a parameter of the function.")
+                    .build()
+            }
+            TypeError::PartialCapture(argument, hole, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, 1);
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(format!(
+                        "The value of '{argument}' reads '{hole}', which is also a parameter left open."
+                    ))
+                    .pos_text("In this partial application")
+                    .help(format!(
+                        "Bind the outer value to another name first, e.g. `let {hole}_value <- {hole};`."
+                    ))
                     .build()
             }
             TypeError::InvalidRefinement(msg, help_data) => {
