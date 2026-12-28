@@ -143,6 +143,16 @@
 
 #! pkg: base
 #! tier: T1
+#! param s: string to split
+#! param sep: literal separator (not a regular expression)
+#! ret: the parts of s, in order
+#! note: compiles to `strsplit(s, sep, fixed = TRUE)[[1]]`; vectorized calls lift element-wise
+#! example: "Jean;Marie".split(";")   # -> c("Jean", "Marie")
+#! targets: r, rust
+@split: (s: char, sep: char) -> [#N, char];
+
+#! pkg: base
+#! tier: T1
 #! param a: string to check
 #! param b: prefix to test
 #! ret: TRUE if a starts with b

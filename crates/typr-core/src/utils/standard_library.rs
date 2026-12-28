@@ -8,7 +8,7 @@ use crate::components::r#type::Type;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-const BLACKLIST: [&str; 55] = [
+const BLACKLIST: [&str; 56] = [
     "test_that",
     "expect_true",
     "expect_false",
@@ -64,6 +64,10 @@ const BLACKLIST: [&str; 55] = [
     "exists",
     "vector",
     "tags",
+    // `split` is a compiler intrinsic that emits `strsplit(..., fixed = TRUE)[[1]]`
+    // directly. Emitting a `UseMethod` stub would shadow `base::split`, which
+    // dispatches on a factor (e.g. `split(df, df$group)`).
+    "split",
 ];
 
 /// Check if a function name is not in the blacklist of reserved/special functions.

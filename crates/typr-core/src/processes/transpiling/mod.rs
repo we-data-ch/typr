@@ -963,6 +963,52 @@ fn vec_apply_over(name: &str, args: &[String], lifted: &[usize], is_atomic: &dyn
     )
 }
 
+/// `split(s, sep)` is a compiler intrinsic: it emits
+/// `strsplit(s, sep, fixed = TRUE)[[1]]` (literal separator, never a regex)
+/// rather than a `split` function in generated R, which would shadow
+/// `base::split` (splitting by a factor). Vectorized calls lift the same
+/// scalar expression element-wise, matching the type checker's lifting.
+fn to_r_split_app(cont: &Context, vals: &[Lang]) -> (String, Context) {
+    let [s, sep] = vals else {
+        return (String::new(), cont.clone());
+    };
+    let vec_positions = vals
+        .iter()
+        .map(|v| reduce_type(cont, &v.typing(cont).value))
+        .enumerate()
+        .filter(|(_, t)| matches!(t, Type::Vec(_, _, _, _)))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let (s_r, c) = s.to_r(cont);
+    let (sep_r, c) = sep.to_r(&c);
+    let cell = |arg: &str, i: &str| {
+        if arg.contains("|>") {
+            format!("({arg})[[{i}]]")
+        } else {
+            format!("{arg}[[{i}]]")
+        }
+    };
+    match vec_positions.as_slice() {
+        [] => (format!("strsplit({s_r}, {sep_r}, fixed = TRUE)[[1]]"), c),
+        [0] => (
+            format!("lapply({s_r}, function(.typr_x) strsplit(.typr_x, {sep_r}, fixed = TRUE)[[1]])"),
+            c,
+        ),
+        [1] => (
+            format!("lapply({sep_r}, function(.typr_x) strsplit({s_r}, .typr_x, fixed = TRUE)[[1]])"),
+            c,
+        ),
+        _ => (
+            format!(
+                "lapply(seq_along({s_r}), function(.typr_i) strsplit({}, {}, fixed = TRUE)[[1]])",
+                cell(&s_r, ".typr_i"),
+                cell(&sep_r, ".typr_i")
+            ),
+            c,
+        ),
+    }
+}
+
 impl RTranslatable<(String, Context)> for Lang {
     /// Dispatches on the variant; each arm is a single call. A body written
     /// inline here grows the frame of every nested expression in a debug
@@ -1563,6 +1609,9 @@ impl Lang {
             Var::from_language(*exp.clone())
                 .map(|var| {
                     let name = var.get_name();
+                    if name == "split" && cont1.is_an_untyped_function(&name) {
+                        return to_r_split_app(&cont1, &new_vals);
+                    }
                     if let Some((package, member)) = name.split_once("::") {
                         let r_member = member.replace("__", ".");
                         let (args, current_cont): (String, Context) =
@@ -1676,6 +1725,9 @@ impl Lang {
         };
         let var = Var::try_from(exp.clone()).unwrap();
         let name = var.get_name();
+        if name == "split" && cont.is_an_untyped_function(&name) {
+            return to_r_split_app(cont, &vals);
+        }
         let str_vals = vals.iter().map(|x| x.to_r(cont).0).collect::<Vec<_>>().join(", ");
         // `f<int>(v)` with `v: [N, Any]`: each element is tested, then handed to
         // the method the turbofish names.
@@ -3848,6 +3900,21 @@ mod tests {
         assert_eq!(escape_r_string(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(escape_r_string(r"a\b"), r#""a\\b""#);
         assert_eq!(escape_r_string("line1\nline2"), r#""line1\nline2""#);
+    }
+
+    #[test]
+    fn test_split_intrinsic_is_fixed_and_lifts_element_wise() {
+        let r = transpile_program(&[
+            "let parts: [char] = \"Jean;Marie\".split(\";\");",
+            "let names: [char] = c(\"Jean;Marie\", \"Luc;Paul\");",
+            "let all = names.split(\";\");",
+        ]);
+        assert!(r.contains("strsplit("), "{r}");
+        assert!(r.contains("fixed = TRUE"), "{r}");
+        assert!(r.contains("[[1]]"), "{r}");
+        assert!(r.contains("lapply(names"), "{r}");
+        assert!(!r.contains("<- split("), "{r}");
+        assert!(!Context::default().has_dispatch_stub("split"));
     }
 
     /// Interfaces-as-classes + `.default` fallback (hybrid dispatch model).

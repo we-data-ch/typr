@@ -54,6 +54,7 @@ pub const INTRINSICS: &[&str] = &[
     "stop",
     "join",
     "contains",
+    "split",
 ];
 
 const RUNTIME: &str = include_str!("runtime.rs");
@@ -1242,6 +1243,34 @@ impl Emitter {
                 );
                 format!("typr_rt::join({v}, {s})")
             }
+            // `split` is scalar, so a vector argument lifts element-wise (with
+            // `zip_with`'s recycling when both arguments are vectors), mirroring
+            // the R target's `lapply` lift.
+            ("split", [IrType::Char, IrType::Char]) => {
+                let a: Vec<String> = args.iter().map(|a| self.expr(a, &IrType::Char)).collect();
+                format!("typr_rt::split({})", a.join(", "))
+            }
+            ("split", [IrType::Vector(t), IrType::Char]) if **t == IrType::Char => {
+                let (v, sep) = (
+                    self.expr(&args[0], &IrType::Unknown),
+                    self.expr(&args[1], &IrType::Char),
+                );
+                format!("{v}.map(|a| typr_rt::split(a, {sep}))")
+            }
+            ("split", [IrType::Char, IrType::Vector(t)]) if **t == IrType::Char => {
+                let (s, seps) = (
+                    self.expr(&args[0], &IrType::Char),
+                    self.expr(&args[1], &IrType::Unknown),
+                );
+                format!("{seps}.map(|b| typr_rt::split({s}, b))")
+            }
+            ("split", [IrType::Vector(t1), IrType::Vector(t2)]) if **t1 == IrType::Char && **t2 == IrType::Char => {
+                let (v, seps) = (
+                    self.expr(&args[0], &IrType::Unknown),
+                    self.expr(&args[1], &IrType::Unknown),
+                );
+                format!("typr_rt::zip_with(&{v}, &{seps}, |a, b| typr_rt::split(a, b))")
+            }
             ("stop", [IrType::Char]) => format!("typr_rt::stop({})", self.expr(&args[0], &IrType::Char)),
             _ => {
                 self.err(
@@ -2211,6 +2240,18 @@ mod runtime_tests {
         assert_eq!(seq(1, 3, 1).to_vec(), [1, 2, 3]);
         assert_eq!(seq(3, 1, -1).to_vec(), [3, 2, 1]);
         assert!(seq(3, 1, 1).len() == 0);
+    }
+
+    #[test]
+    fn split_matches_r_strsplit_fixed() {
+        let s = |x: &str, sep: &str| split(x.to_string(), sep.to_string()).to_vec();
+        assert_eq!(s("Jean;Marie", ";"), ["Jean", "Marie"]);
+        assert_eq!(s("a.b.c", "."), ["a", "b", "c"]);
+        assert_eq!(s("a;b;", ";"), ["a", "b"]);
+        assert_eq!(s(";a", ";"), ["", "a"]);
+        assert_eq!(s(";;", ";"), ["", ""]);
+        assert_eq!(s("", ";"), Vec::<String>::new());
+        assert_eq!(s("éà", ""), ["é", "à"]);
     }
 }
 

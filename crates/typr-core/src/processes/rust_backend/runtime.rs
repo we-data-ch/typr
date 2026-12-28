@@ -393,6 +393,26 @@ pub fn join(v: Vector<String>, sep: String) -> String {
     v.to_vec().join(sep.as_str())
 }
 
+/// `split(s, sep)`: R's `strsplit(s, sep, fixed = TRUE)[[1]]` — literal separator
+/// (never a regex), splitting into characters when `sep` is empty. Like R, `""`
+/// yields an empty vector and a trailing separator does not produce a trailing
+/// empty part.
+pub fn split(s: String, sep: String) -> Vector<String> {
+    if s.is_empty() {
+        return Vector::new(Vec::new());
+    }
+    let parts = if sep.is_empty() {
+        s.chars().map(|c| c.to_string()).collect()
+    } else {
+        let mut v: Vec<String> = s.split(sep.as_str()).map(str::to_string).collect();
+        if s.ends_with(sep.as_str()) && v.last().is_some_and(|p| p.is_empty()) {
+            v.pop();
+        }
+        v
+    };
+    Vector::new(parts)
+}
+
 /// `a:b`, `seq(a, b, 1)`.
 pub fn seq(from: i32, to: i32, by: i32) -> Vector<i32> {
     assert!(by != 0, "invalid '(to - from)/by' in seq(.)");

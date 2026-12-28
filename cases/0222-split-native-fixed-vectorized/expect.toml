@@ -1,0 +1,31 @@
+# Scalar split emits strsplit(..., fixed = TRUE)[[1]], never a `split` R function
+# (which would shadow base::split).
+[[rule]]
+file = "R/main.R"
+must_contain = "strsplit("
+[[rule]]
+file = "R/main.R"
+must_contain = "fixed = TRUE"
+[[rule]]
+file = "R/main.R"
+must_contain = "[[1]]"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "split <- function(x, ...) UseMethod"
+
+# Real R execution: scalar result, element-wise vectorized result, literal "."
+[[rule]]
+file = "@run"
+must_contain = "[1] \"Jean\"  \"Marie\""
+[[rule]]
+file = "@run"
+must_contain = "[[1]]"
+[[rule]]
+file = "@run"
+must_contain = "[[2]]"
+[[rule]]
+file = "@run"
+must_contain = "[1] \"a\" \"b\" \"c\""
+[[rule]]
+file = "@run"
+must_not_contain = "Error"

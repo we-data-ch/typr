@@ -1,0 +1,9 @@
+let parts: [char] = "Jean;Marie".split(";");
+print(parts);
+
+let names: [char] = c("Jean;Marie", "Luc;Paul");
+let all = names.split(";");
+print(all);
+
+let dotted: [char] = "a.b.c".split(".");
+print(dotted);

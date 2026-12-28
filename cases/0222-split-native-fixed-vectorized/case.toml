@@ -1,0 +1,9 @@
+title = "Native split(): literal separator, [[1]] scalar unwrap and element-wise lifting"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-28"
+origin = "perso"
+checked = false
+test = false
+tags = ["stdlib", "vectorization"]
