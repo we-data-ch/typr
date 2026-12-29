@@ -538,6 +538,15 @@ impl SyntaxManifest {
             Rule::new("operators.bind", "keyword.operator.assignment.typr", symbols(&["<-"]))
                 .with_note("Ahead of comparison, whose `<` would otherwise split `<-`."),
             Rule::new(
+                "operators.symbolic",
+                "keyword.operator.custom.typr",
+                matches(
+                    "(?!(?:==|<=|>=|&&|\\|\\||\\|>|=>)(?![<>=&|+*/^~?])|//|/\\*)[<>=&|+*/^~?]{2,}",
+                    "\\%(\\%(==\\|<=\\|>=\\|&&\\|||\\||>\\|=>\\)[<>=&|+*/^~?]\\@!\\|//\\|/\\*\\)\\@![<>=&|+*/^~?]\\{2,}",
+                ),
+            )
+            .with_note("Custom operator used bare, `a >> b` (`operators.rs::symbolic_op`). Ahead of comparison."),
+            Rule::new(
                 "operators.comparison",
                 "keyword.operator.comparison.typr",
                 symbols(&["==", "!=", "<=", ">=", "<", ">"]),

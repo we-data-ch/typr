@@ -1,5 +1,6 @@
 use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
+use crate::components::language::operators::symbolic_operator_of;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::overload_overlap::{overlap_error, undispatchable_union_error};
@@ -226,6 +227,15 @@ pub fn let_expression(
         ) => {
             let typ = Type::Function(parameters.to_vec(), Box::new(return_type.clone()), help_data.clone());
             let fn_name = var.get_name();
+            if let Some(written) = symbolic_operator_of(&fn_name) {
+                if parameters.len() != 2 || parameters.iter().any(|p| p.4.is_some()) {
+                    alias_errors.push(TypRError::type_error(TypeError::OperatorArity(
+                        written.to_string(),
+                        parameters.len(),
+                        h.clone(),
+                    )));
+                }
+            }
             alias_errors.extend(overlap_error(context, &fn_name, &typ, h));
             alias_errors.extend(
                 parameters
@@ -316,6 +326,27 @@ mod tests {
     use crate::components::error_message::typr_error::TypRError;
     use crate::utils::builder;
     use crate::utils::fluent_parser::FluentParser;
+
+    #[test]
+    fn custom_operators_are_checked_like_functions() {
+        use crate::components::context::Context;
+        use crate::processes::parsing::parse_from_string;
+        use crate::processes::type_checking::typing_with_errors;
+
+        let codes = |src: &str| -> Vec<&'static str> {
+            typing_with_errors(&Context::default(), &parse_from_string(src, "test.ty"))
+                .get_errors()
+                .iter()
+                .map(|e| e.code())
+                .collect()
+        };
+        let minus = "let `<+>` <- fn(a: int, b: int): int { a - b };";
+        assert!(codes(&format!("{minus} let x: int <- 1 + 2 <+> 3 * 4;")).is_empty());
+        assert!(codes(&format!("{minus} let x: int <- 1 %<+>% 2;")).is_empty());
+        assert_eq!(codes("let x <- 1 >> 2;"), ["T085"]);
+        assert_eq!(codes("let `>>` <- fn(a: int): int { a };"), ["T086"]);
+        assert_eq!(codes("let `>>` <- fn(a: int, b: int = 1): int { a };"), ["T086"]);
+    }
 
     #[test]
     fn test_let_expression0() {

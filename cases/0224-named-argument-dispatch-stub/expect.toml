@@ -1,0 +1,18 @@
+[[rule]]
+file = "@run"
+must_contain = "1_last"
+[[rule]]
+file = "@run"
+must_contain = "1_named"
+[[rule]]
+file = "@run"
+must_contain = "9"
+[[rule]]
+file = "@run"
+must_contain = "1 q y"
+[[rule]]
+file = "@run"
+must_contain = "2 q z"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod"

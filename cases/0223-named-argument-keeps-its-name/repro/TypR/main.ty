@@ -1,0 +1,13 @@
+"The greatest victory is that which requires no battle"
+    .split(" ")
+    .rev()
+    .paste(collapse = " ")
+    .print();
+let joined <- paste("a", "b", sep = "-");
+print(joined);
+# Declared parameter names that R does not know stay positional.
+print(startsWith(a = "abc", b = "ab"));
+print(split("c d", sep = " "));
+# A TypR function goes through a `function(x, ...)` stub.
+let glue <- fn(p: int, x: char): char { paste(p, x, sep = "_") };
+print(glue(p = 1, x = "y"));

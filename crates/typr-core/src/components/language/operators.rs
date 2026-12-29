@@ -9,11 +9,13 @@ use crate::utils::builder;
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::bytes::complete::take_until;
+use nom::bytes::complete::take_while1;
 use nom::character::complete::alphanumeric1;
 use nom::character::complete::char;
 use nom::character::complete::multispace0;
 use nom::combinator::not;
 use nom::combinator::recognize;
+use nom::combinator::verify;
 use nom::sequence::terminated;
 use nom::IResult;
 use nom::Parser;
@@ -176,6 +178,17 @@ impl Op {
                 help_data: left.get_help_data(),
             };
         }
+        // `x |> (f)`: the parentheses only group the function name (case 0230).
+        let right = match (&self, right) {
+            (Op::Pipe(_), Lang::Scope { body, help_data }) if matches!(body.as_slice(), [Lang::Variable { .. }]) => {
+                Lang::FunctionApp {
+                    identifier: Box::new(body[0].clone()),
+                    arguments: Vec::new(),
+                    help_data,
+                }
+            }
+            (_, right) => right,
+        };
         Lang::Operator {
             operator: self,
             rhs: Box::new(left.clone()),
@@ -273,6 +286,65 @@ fn get_op(ls: LocatedSpan<&str, String>) -> Op {
 
 pub fn custom_op(s: Span) -> IResult<Span, Span> {
     recognize((char('%'), take_until("%"), char('%'))).parse(s)
+}
+
+/// Characters an operator name is made of (rfcs/0000-custom-operators.md). `-` and `!` are
+/// also prefixes, so leaving them out keeps `x>-1` and `a&&!b` unchanged.
+pub const OPERATOR_CHARS: &str = "<>=&|+*/^~?";
+
+/// A run of operator characters that keeps a meaning of its own and can't name a new operator.
+/// `//` and `/*` stay reserved for the "comments start with `#`" diagnostic.
+pub fn is_reserved_operator(run: &str) -> bool {
+    matches!(run, "=>" | "|>") || run.starts_with("//") || run.starts_with("/*")
+}
+
+/// Whether `name` is a custom operator: two or more operator characters, not reserved and not
+/// a built-in comparison or logical operator.
+pub fn is_symbolic_operator(name: &str) -> bool {
+    name.len() >= 2
+        && name.chars().all(|c| OPERATOR_CHARS.contains(c))
+        && !is_reserved_operator(name)
+        && !matches!(name, "==" | "<=" | ">=" | "&&" | "||")
+}
+
+/// The operator written by the user when `name` is its stored form, `` `%>>%` `` or `%>>%`.
+pub fn symbolic_operator_of(name: &str) -> Option<&str> {
+    let inner = name.trim_matches('`').strip_prefix('%')?.strip_suffix('%')?;
+    is_symbolic_operator(inner).then_some(inner)
+}
+
+/// `message` with every stored operator name (`%>>%`) replaced by what the user wrote (`>>`).
+pub fn as_written(message: &str) -> String {
+    let parts: Vec<&str> = message.split('%').collect();
+    let mut out = parts[0].to_string();
+    let mut i = 1;
+    while i < parts.len() {
+        if i + 1 < parts.len() && is_symbolic_operator(parts[i]) {
+            out.push_str(parts[i]);
+            out.push_str(parts[i + 1]);
+            i += 2;
+        } else {
+            out.push('%');
+            out.push_str(parts[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A custom operator used bare, `a >> b`. The longest run wins, and a run that is not a custom
+/// operator is left to `op()`. Only the expression tokenizer calls this: the type grammar also
+/// uses `op()`, and `Option<Option<int>>` ends in `>>`.
+pub fn symbolic_op(s: Span) -> IResult<Span, Op> {
+    let (rest, run) = terminated(
+        verify(take_while1(|c: char| OPERATOR_CHARS.contains(c)), |run: &Span| {
+            is_symbolic_operator(run.fragment())
+        }),
+        multispace0,
+    )
+    .parse(s)?;
+    let name = format!("%{}%", run.fragment());
+    Ok((rest, Op::Custom(name, run.into())))
 }
 
 fn pipe_op(s: Span) -> IResult<Span, Span> {
@@ -389,6 +461,22 @@ mod tests {
 
     fn span(s: &str) -> Span<'_> {
         LocatedSpan::new_extra(s, "test".to_string())
+    }
+
+    #[test]
+    fn symbolic_operators_are_told_apart_from_the_built_in_ones() {
+        for name in [">>", ">=>", "<+>", "<<", "**", "??"] {
+            assert!(is_symbolic_operator(name), "{name}");
+        }
+        for name in [">", "==", "<=", ">=", "&&", "||", "|>", "=>", "//", "/*", "->", "!!"] {
+            assert!(!is_symbolic_operator(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn stored_names_are_shown_as_written() {
+        assert_eq!(as_written("'`%>>%`' and %>=>%"), "'`>>`' and >=>");
+        assert_eq!(as_written("`%in%`, `%%`, 50% or 60%"), "`%in%`, `%%`, 50% or 60%");
     }
 
     #[test]

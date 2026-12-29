@@ -1,6 +1,7 @@
 use crate::components::error_message::help_message::ErrorMsg;
 use crate::components::error_message::syntax_error::SyntaxError;
 use crate::components::error_message::type_error::TypeError;
+use crate::components::language::operators::as_written;
 use std::fmt;
 
 /// Enum unifie pour toutes les erreurs TypR
@@ -19,13 +20,14 @@ pub enum TypRError {
 /// keeps it in step with the `code()` functions.
 pub const CODES: &[&str] = &[
     "S001", "S002", "S003", "S004", "S005", "S006", "S007", "S008", "S009", "S010", "S011", "S012", "S013", "S014",
-    "S015", "S016", "S017", "S018", "S019", "S020", "S021", "S022", "S023", "S024", "S025", "S026", "S027", "T001",
-    "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009", "T010", "T011", "T012", "T013", "T014", "T015",
-    "T016", "T017", "T018", "T019", "T020", "T021", "T022", "T023", "T024", "T025", "T026", "T027", "T028", "T029",
-    "T030", "T031", "T032", "T033", "T034", "T035", "T036", "T037", "T038", "T039", "T040", "T041", "T042", "T043",
-    "T044", "T045", "T046", "T047", "T048", "T049", "T050", "T051", "T052", "T053", "T054", "T055", "T056", "T057",
-    "T058", "T059", "T060", "T061", "T062", "T063", "T064", "T065", "T066", "T067", "T068", "T069", "T070", "T071",
-    "T072", "T073", "T074", "T075", "T076", "T077", "T078", "T079", "T080", "T081", "T082", "T083", "T084",
+    "S015", "S016", "S017", "S018", "S019", "S020", "S021", "S022", "S023", "S024", "S025", "S026", "S027", "S028",
+    "T001", "T002", "T003", "T004", "T005", "T006", "T007", "T008", "T009", "T010", "T011", "T012", "T013", "T014",
+    "T015", "T016", "T017", "T018", "T019", "T020", "T021", "T022", "T023", "T024", "T025", "T026", "T027", "T028",
+    "T029", "T030", "T031", "T032", "T033", "T034", "T035", "T036", "T037", "T038", "T039", "T040", "T041", "T042",
+    "T043", "T044", "T045", "T046", "T047", "T048", "T049", "T050", "T051", "T052", "T053", "T054", "T055", "T056",
+    "T057", "T058", "T059", "T060", "T061", "T062", "T063", "T064", "T065", "T066", "T067", "T068", "T069", "T070",
+    "T071", "T072", "T073", "T074", "T075", "T076", "T077", "T078", "T079", "T080", "T081", "T082", "T083", "T084",
+    "T085", "T086",
 ];
 
 /// Whether `code` is one the compiler declares (case-insensitive).
@@ -60,10 +62,10 @@ impl TypRError {
 
     /// Get a simple error message without file access (for LSP use).
     pub fn simple_message(&self) -> String {
-        match self {
+        as_written(&match self {
             TypRError::Type(te) => te.simple_message(),
             TypRError::Syntax(se) => se.simple_message(),
-        }
+        })
     }
 
     /// Stable identifier for this error's variant (`T0xx` for type errors,

@@ -1,0 +1,4 @@
+type Fun <- (int) -> int;
+let twice <- fn(f: Fun): int { f(f(1)) };
+let inc <- fn(x: int): int { x + 1 };
+print(twice(inc));

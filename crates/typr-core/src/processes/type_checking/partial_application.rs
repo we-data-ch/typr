@@ -260,7 +260,7 @@ pub fn with_receiver(expr: &Lang, receiver: &Type) -> Option<Lang> {
     };
     let var = Var::from_language((**function).clone())?;
     Some(Lang::PartialApp {
-        function: Box::new(var.set_type(receiver.clone()).to_language()),
+        function: Box::new(var.set_type_raw(receiver.clone()).to_language()),
         arguments: arguments.clone(),
         help_data: help_data.clone(),
     })

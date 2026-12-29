@@ -208,7 +208,7 @@ fn union_member_classes(cont: &Context, name: &str, first: &Type) -> Vec<String>
             Type::Null(_) => Some("NULL".to_string()),
             Type::Vec(..) if cont.atomic_array_elem(member).is_some() => Some(cont.get_class_unquoted(member)),
             Type::Alias(..) if matches!(member.reduce(cont), Type::Record(..)) => Some(cont.get_class_unquoted(member)),
-            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) => {
+            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) | Type::Function(..) => {
                 Some(cont.get_class_unquoted(member))
             }
             _ => None,
@@ -557,15 +557,23 @@ fn native_argument(
     lower: bool,
     cont: &Context,
 ) -> (String, Context) {
-    if let Some(wrapper) = wrap_callback_for_native(original, cont) {
-        return (wrapper, cont.clone());
-    }
     // A named argument (`envir = x`) keeps its name outside the boundary
     // wrappers: `envir = erase(to_native(x))`, never `to_native(envir = x)`.
     let (name, inner) = match prepared {
         Lang::KeyValue { key, value, .. } => (Some(key.clone()), value.as_ref()),
         _ => (None, prepared),
     };
+    let original = match original {
+        Lang::KeyValue { value, .. } => value.as_ref(),
+        _ => original,
+    };
+    if let Some(wrapper) = wrap_callback_for_native(original, cont) {
+        let code = match name {
+            Some(n) => format!("{} = {}", n, wrapper),
+            None => wrapper,
+        };
+        return (code, cont.clone());
+    }
     let (code, c2) = inner.to_r(cont);
     let code = refinement_checks::wrap_obligation(cont, code, &original.get_help_data());
     let code = if let Some(declared) = declared {
@@ -670,29 +678,58 @@ fn array_supertype_class_str(name: &str, typ: &Type, cont: &Context) -> String {
     }
 }
 
-/// Find the name of a union alias that declares a tag variant called
-/// `tag_name`. Used by the `Lang::Tag` literal to enrich its runtime class
-/// with the union name (canonical representation, see
-/// `validation_variant_d_union.md` §2). Returns `None` for standalone tags
-/// (no declared union).
-fn find_union_for_tag(tag_name: &str, cont: &Context) -> Option<String> {
-    cont.aliases().find_map(|(var, typ)| {
-        let is_union = matches!(
-            typ,
-            Type::Operator(crate::components::r#type::type_operator::TypeOperator::Union, _, _, _)
-        );
-        if !is_union {
-            return None;
+/// The names of the union aliases a tag literal belongs to, used by the
+/// `Lang::Tag` literal to enrich its runtime class (canonical representation,
+/// see `validation_variant_d_union.md` §2). Several unions can declare the
+/// same tag (`Option<int>` and `Option<Option<int>>`), and a method is
+/// registered on one of them: the value carries every union whose payload it
+/// fits (case 0232). Empty for standalone tags (no declared union).
+fn unions_for_tag(tag_name: &str, payload: &Type, cont: &Context) -> Vec<String> {
+    let declaring: Vec<(String, Type)> = cont
+        .aliases()
+        .filter(|(_, typ)| matches!(typ, Type::Operator(TypeOperator::Union, _, _, _)))
+        .filter_map(|(var, typ)| {
+            flatten_operator_union(typ).into_iter().find_map(|member| match member {
+                Type::Tag(name, inner, _) if name == tag_name => Some((var.get_name(), *inner)),
+                _ => None,
+            })
+        })
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for (name, declared) in &declaring {
+        if (declared.has_generic() || payload.is_subtype(declared, cont).0) && !names.contains(name) {
+            names.push(name.clone());
         }
-        let declares_tag = flatten_operator_union(typ)
-            .iter()
-            .any(|m| matches!(m, Type::Tag(n, _, _) if n == tag_name));
-        if declares_tag {
-            Some(var.get_name())
-        } else {
-            None
-        }
-    })
+    }
+    // A payload that fits none of them keeps the class of the first one.
+    if names.is_empty() {
+        names.extend(declaring.first().map(|(name, _)| name.clone()));
+    }
+    names
+}
+
+/// `validate_<Union>` for a union made of tags only, empty otherwise. The
+/// variant validators it delegates to come from `tag_variant_pipeline`.
+fn tag_union_validator(name: &str, members: &[Type]) -> String {
+    let tags: Vec<&String> = members
+        .iter()
+        .filter_map(|member| match member {
+            Type::Tag(tag, _, _) => Some(tag),
+            _ => None,
+        })
+        .collect();
+    if tags.is_empty() || tags.len() != members.len() {
+        return String::new();
+    }
+    let quoted = tags.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ");
+    let listed = tags.iter().map(|t| format!(".{t}")).collect::<Vec<_>>().join(", ");
+    let branches: String = tags
+        .iter()
+        .map(|t| format!("  if (x[[1]] == '{t}') return(validate_{t}(x))\n"))
+        .collect();
+    format!(
+        "validate_{name} <- function(x) {{\n  if (!is.list(x) || length(x) == 0 || !isTRUE(x[[1]] %in% c({quoted}))) typr_fail(\"{name}\", \"\", \"wrong_class\", \"one of {listed}\", class(x)[1], \"Validation failed for type {name}: expected one of {listed}\")\n{branches}  x\n}}\n"
+    )
 }
 
 /// Build the structural body-validation block for a tag's payload, shared by
@@ -968,10 +1005,93 @@ fn vec_apply_over(name: &str, args: &[String], lifted: &[usize], is_atomic: &dyn
 /// rather than a `split` function in generated R, which would shadow
 /// `base::split` (splitting by a factor). Vectorized calls lift the same
 /// scalar expression element-wise, matching the type checker's lifting.
+/// Arguments of a call that goes through a `function(x, ...) UseMethod('f', x)`
+/// stub. The stub dispatches on its own `x`: a named first argument leaves it
+/// missing, and an argument named `x` takes the place of the receiver. Such a
+/// call is written by position instead, each argument at the place of the
+/// parameter it names; a skipped default is an empty argument (`f(a, , "y")`).
+fn arguments_for_dispatch(name: &str, vals: &[Lang], cont: &Context) -> Vec<Lang> {
+    let clashes = vals.iter().enumerate().any(|(i, val)| match val {
+        Lang::KeyValue { key, .. } => i == 0 || key.trim() == "x",
+        _ => false,
+    });
+    if !clashes || !cont.has_dispatch_stub(name) {
+        return vals.to_vec();
+    }
+    let placements = cont
+        .get_types_from_name(name)
+        .into_iter()
+        .filter_map(|sig| {
+            let is_variadic = FunctionType::try_from(sig.clone()).is_ok_and(|f| f.is_variadic());
+            match sig {
+                Type::Function(params, _, _) if !is_variadic => {
+                    let names = params.iter().map(|p| p.get_argument_str()).collect::<Vec<_>>();
+                    let slots = place_arguments(&names, vals)?;
+                    let receiver = slots.first()?.as_ref()?;
+                    let fits = typing(cont, receiver)
+                        .value
+                        .is_subtype_raw(&params.first()?.get_type(), cont);
+                    Some((fits, slots))
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    // Overloads may order their parameters differently: the receiver decides.
+    let placed = placements.iter().find(|(fits, _)| *fits).or(placements.first());
+    match placed {
+        Some((_, slots)) => slots
+            .iter()
+            .map(|slot| {
+                slot.clone().unwrap_or_else(|| Lang::Exp {
+                    value: String::new(),
+                    help_data: HelpData::default(),
+                })
+            })
+            .collect(),
+        // Names no signature declares (`...`): only free the stub's `x`.
+        None => vals
+            .iter()
+            .enumerate()
+            .map(|(i, val)| match val {
+                Lang::KeyValue { key, value, .. } if i == 0 || key.trim() == "x" => (**value).clone(),
+                _ => val.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// R's argument matching: named arguments first, the others in the places left.
+/// Stops at the last place filled; `None` when an argument has no place.
+fn place_arguments(names: &[String], vals: &[Lang]) -> Option<Vec<Option<Lang>>> {
+    let mut slots: Vec<Option<Lang>> = vec![None; names.len()];
+    for val in vals {
+        if let Lang::KeyValue { key, value, .. } = val {
+            let place = names.iter().position(|n| n == key.trim())?;
+            if slots[place].replace((**value).clone()).is_some() {
+                return None;
+            }
+        }
+    }
+    for val in vals.iter().filter(|val| !matches!(val, Lang::KeyValue { .. })) {
+        *slots.iter_mut().find(|slot| slot.is_none())? = Some(val.clone());
+    }
+    while slots.last().is_some_and(|slot| slot.is_none()) {
+        slots.pop();
+    }
+    Some(slots)
+}
+
 fn to_r_split_app(cont: &Context, vals: &[Lang]) -> (String, Context) {
     let [s, sep] = vals else {
         return (String::new(), cont.clone());
     };
+    // `sep = " "`: TypR's name, unknown to `strsplit`.
+    let unnamed = |arg: &Lang| match arg {
+        Lang::KeyValue { value, .. } => (**value).clone(),
+        _ => arg.clone(),
+    };
+    let (s, sep) = (unnamed(s), unnamed(sep));
     let vec_positions = vals
         .iter()
         .map(|v| reduce_type(cont, &v.typing(cont).value))
@@ -1573,6 +1693,7 @@ impl Lang {
                 return ControlFlow::Break(retyped.to_r(cont));
             }
             let var = Var::try_from(exp.clone()).unwrap();
+            let vals = &arguments_for_dispatch(&var.get_name(), vals, cont);
 
             let (exp_str, cont1) = exp.to_r(cont);
             // Callee may be resolved purely structurally (e.g. an interface
@@ -2435,10 +2556,12 @@ impl Lang {
         // plus `Tag`/`list`. This makes the literal interchangeable with
         // the value produced by the variant constructor `V(...)`, so
         // `match` and the variant validators apply to both origins.
-        let class = match find_union_for_tag(s, cont) {
-            Some(union_name) => format!("c('{}', '{}', 'Tag', 'list')", s, union_name),
-            None => format!("c('{}', 'Tag', 'list')", s),
-        };
+        let payload = typing(cont, t).value;
+        let unions: String = unions_for_tag(s, &payload, cont)
+            .iter()
+            .map(|union_name| format!("'{}', ", union_name))
+            .collect();
+        let class = format!("c('{}', {}'Tag', 'list')", s, unions);
         let value = if is_empty {
             format!("structure(list('{}'), class = {})", s, class)
         } else {
@@ -2904,14 +3027,21 @@ impl Lang {
                 } else {
                     format!("validate_{name} <- function(x) {{\n{bare_checks}  x\n}}\n")
                 };
+                // Sort for deterministic output
+                let mut members_vec: Vec<Type> = members.into_iter().collect();
+                members_vec.sort_by_key(|t| t.pretty2());
+                // `x as! Union` calls `validate_<Union>`: a union of tags
+                // checks the tag, then the variant it names (case 0231).
+                let scalar_validator = if scalar_validator.is_empty() {
+                    tag_union_validator(&name, &members_vec)
+                } else {
+                    scalar_validator
+                };
                 let scalar_coercer = if has_coerce_annotation(help_data) {
                     format!("coerce_{name} <- function(x) {{\n  validate_{name}(x)\n}}\n")
                 } else {
                     String::new()
                 };
-                // Sort for deterministic output
-                let mut members_vec: Vec<Type> = members.into_iter().collect();
-                members_vec.sort_by_key(|t| t.pretty2());
                 let constructors: Vec<String> = members_vec
                     .iter()
                     .filter_map(|member| match member {

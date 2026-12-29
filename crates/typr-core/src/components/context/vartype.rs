@@ -605,6 +605,9 @@ impl VarType {
             // it equal to the auto-registered `Generic` alias, which no value
             // carries, so only the `default` method is ever reached.
             Type::Generic(_, _) => "default".to_string(),
+            // Every R closure and builtin has the implicit class `function`, whatever
+            // `FunctionN` tag TypR added: it is the only class sure to dispatch.
+            Type::Function(..) => "function".to_string(),
             // Same rationale as `get_class`: atomic arrays only carry R's
             // implicit class (step ③, unification_arrays.md).
             // A data frame is a plain R `data.frame`: no `as.ArrayN` class is

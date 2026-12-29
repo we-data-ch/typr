@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_not_contain = "type-check"
+[[rule]]
+file = "@run"
+must_contain = "6"

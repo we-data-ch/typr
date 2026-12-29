@@ -7,7 +7,8 @@
 //!
 //! Two overloads are also refused when they compile to the same S3 method, since
 //! the second definition would silently replace the first: `f(int)` and
-//! `f([2, int])` are both `f.integer`, two interfaces both register `f.default`.
+//! `f([2, int])` are both `f.integer`, two interfaces both register `f.default`,
+//! and all function types share `f.function`.
 //!
 //! Records are open, so two unrelated records always share values. A *named*
 //! record carries its name as an R class, which is enough to dispatch on: two
@@ -32,6 +33,7 @@ use std::collections::HashSet;
 /// in `context`, if any.
 pub fn overlap_error(context: &Context, name: &str, new: &Type, h: &HelpData) -> Option<TypRError> {
     let new_first = new.get_first_parameter()?;
+    let bare_name = name.trim_matches('`');
     context.overloads_of(name).find_map(|old| {
         let old_first = old.get_first_parameter()?;
         if same_signature(old, new) {
@@ -40,7 +42,7 @@ pub fn overlap_error(context: &Context, name: &str, new: &Type, h: &HelpData) ->
         let shared = shared_method(context, &old_first, &new_first);
         let (label, help) = if let Some(method) = shared {
             (
-                format!("Compiles to the R method `{name}.{method}`, like the previous declaration"),
+                format!("Compiles to the R method `{bare_name}.{method}`, like the previous declaration"),
                 "Only the last of the two would exist at run time. Give one of them another name.".to_string(),
             )
         } else if overlaps(context, &old_first, &new_first) && !one_is_more_specific(context, &old_first, &new_first) {
@@ -58,7 +60,7 @@ pub fn overlap_error(context: &Context, name: &str, new: &Type, h: &HelpData) ->
         };
         Some(TypRError::type_error(TypeError::OverlappingOverloads(Explained::new(
             format!(
-                "'{name}' for `{}` overlaps '{name}' for `{}`",
+                "'{bare_name}' for `{}` overlaps '{bare_name}' for `{}`",
                 new_first.pretty(),
                 old_first.pretty()
             ),
@@ -251,6 +253,14 @@ mod tests {
         let interfaces = "type Aa <- interface { aa: (Self) -> char }; type Bb <- interface { bb: (Self) -> char };";
         let f = "let f <- fn(x: Aa): int { 1 }; let f <- fn(x: Bb): int { 2 };";
         assert_eq!(codes(&format!("{interfaces} {f}")), ["T077"]);
+    }
+
+    #[test]
+    fn two_function_types_share_an_s3_method() {
+        assert_eq!(pair("(int) -> int", "(char) -> char"), ["T077"]);
+        assert_eq!(pair("(A) -> Option<B>", "(A) -> [#N, B]"), ["T077"]);
+        assert!(pair("(int) -> int", "int").is_empty());
+        assert!(pair("(int) -> int", "T").is_empty());
     }
 
     #[test]

@@ -1,0 +1,42 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (5 ms)
+  Type checking... failed
+  × Type error: Function f<1> not defined in this scope.
+   ╭─[TypR/main.ty:2:34]
+ 1 │ type Fun <- (int) -> int;
+ 2 │ let twice <- fn(f: Fun): int { f(f(1)) };
+   ·                                  ▲
+   ·                                  ╰── Not defined in this scope
+ 3 │ let inc <- fn(x: int): int { x + 1 };
+   ╰────
+
+  × Type error: Function f<any> not defined in this scope.
+   ╭─[TypR/main.ty:2:32]
+ 1 │ type Fun <- (int) -> int;
+ 2 │ let twice <- fn(f: Fun): int { f(f(1)) };
+   ·                                ▲
+   ·                                ╰── Not defined in this scope
+ 3 │ let inc <- fn(x: int): int { x + 1 };
+   ╰────
+
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: int
+  │ Found: any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ type Fun <- (int) -> int;
+   · ▲
+   · ╰── Received any
+ 2 │ let twice <- fn(f: Fun): int { f(f(1)) };
+   ·                          ▲
+   ·                          ╰── Expected int
+ 3 │ let inc <- fn(x: int): int { x + 1 };
+   ╰────
+
+
+
+## R généré
+

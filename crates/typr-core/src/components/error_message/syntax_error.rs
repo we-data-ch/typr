@@ -87,6 +87,11 @@ pub enum SyntaxError {
         annotation: String,
         help_data: HelpData,
     },
+    /// `` `=>` ``, `` `|>` ``, `` `//` ``: a reserved run of symbols used as an operator name.
+    ReservedOperator {
+        name: String,
+        help_data: HelpData,
+    },
     WithNode(Box<Lang>, Box<SyntaxError>),
 }
 
@@ -118,6 +123,7 @@ impl SyntaxError {
             SyntaxError::HiddenNameAfterDot(h) => Some(h.clone()),
             SyntaxError::DotFieldAssignment { help_data, .. } => Some(help_data.clone()),
             SyntaxError::NamedArgumentColon { help_data, .. } => Some(help_data.clone()),
+            SyntaxError::ReservedOperator { help_data, .. } => Some(help_data.clone()),
             SyntaxError::UnknownTarget { help_data, .. } => Some(help_data.clone()),
             SyntaxError::ExternRName { help_data, .. } => Some(help_data.clone()),
             SyntaxError::PublicHiddenName { help_data, .. } => Some(help_data.clone()),
@@ -159,6 +165,7 @@ impl SyntaxError {
             SyntaxError::ExactOnNonRecord(..) => "S024",
             SyntaxError::AdjacentTypes(..) => "S025",
             SyntaxError::NamedArgumentColon { .. } => "S027",
+            SyntaxError::ReservedOperator { .. } => "S028",
             SyntaxError::WithNode(_, inner) => inner.code(),
         }
     }
@@ -241,6 +248,9 @@ impl SyntaxError {
             }
             SyntaxError::DotFieldAssignment { field, .. } => {
                 format!("`.` cannot be assigned to; write the field with `$` (field `{field}`)")
+            }
+            SyntaxError::ReservedOperator { name, .. } => {
+                format!("`{name}` is reserved and cannot be defined as an operator.")
             }
             SyntaxError::NamedArgumentColon { name, .. } => {
                 format!("A named argument is written with `=`, not `:`: write `{name} = ...`")
@@ -510,6 +520,16 @@ impl ErrorMsg for SyntaxError {
                     .text("A hidden name can't follow the `.` operator")
                     .pos_text("`..` here reads as the spread token")
                     .help("Spell the hidden name with `__` after a dot (`x.__f()`, `r.__a`), or use the pipe: `x |> .f()`")
+                    .build()
+            }
+            SyntaxError::ReservedOperator { name, help_data } => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Syntax error")
+                    .pos((help_data.get_offset(), name.len()))
+                    .text(format!("`{name}` is reserved and cannot be defined as an operator."))
+                    .pos_text("Reserved")
+                    .help("Pick another run of `< > = & | + * / ^ ~ ?`")
                     .build()
             }
             SyntaxError::NamedArgumentColon { name, help_data } => {

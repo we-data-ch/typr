@@ -1,6 +1,7 @@
 #![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 use crate::components::error_message::help_data::HelpData;
 use crate::components::error_message::MsgTemplate;
+use crate::components::language::operators::as_written;
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
 use crate::components::r#type::type_system::TypeSystem;
@@ -67,12 +68,12 @@ impl<S: SourceCode + 'static + std::fmt::Debug> SingleBuilder<S> {
     }
 
     pub fn text<T: Into<String>>(mut self, text: T) -> Self {
-        self.text = text.into();
+        self.text = as_written(&text.into());
         self
     }
 
     pub fn pos_text<T: Into<String>>(mut self, text: T) -> Self {
-        self.pos_text = text.into();
+        self.pos_text = as_written(&text.into());
         self
     }
 
@@ -82,7 +83,7 @@ impl<S: SourceCode + 'static + std::fmt::Debug> SingleBuilder<S> {
     }
 
     pub fn help<T: Into<String>>(mut self, help: T) -> Self {
-        self.help = Some(help.into());
+        self.help = Some(as_written(&help.into()));
         self
     }
 
@@ -140,12 +141,12 @@ impl<S: SourceCode + 'static + std::fmt::Debug + Clone> DoubleBuilder<S> {
     }
 
     pub fn text<T: Into<String>>(mut self, text: T) -> Self {
-        self.text = text.into();
+        self.text = as_written(&text.into());
         self
     }
 
     pub fn pos_text1<T: Into<String>>(mut self, pos_text1: T) -> Self {
-        self.pos_text1 = pos_text1.into();
+        self.pos_text1 = as_written(&pos_text1.into());
         self
     }
 
@@ -155,7 +156,7 @@ impl<S: SourceCode + 'static + std::fmt::Debug + Clone> DoubleBuilder<S> {
     }
 
     pub fn pos_text2<T: Into<String>>(mut self, pos_text2: T) -> Self {
-        self.pos_text2 = pos_text2.into();
+        self.pos_text2 = as_written(&pos_text2.into());
         self
     }
 
@@ -165,7 +166,7 @@ impl<S: SourceCode + 'static + std::fmt::Debug + Clone> DoubleBuilder<S> {
     }
 
     pub fn help<T: Into<String>>(mut self, help: T) -> Self {
-        self.help = Some(help.into());
+        self.help = Some(as_written(&help.into()));
         self
     }
 

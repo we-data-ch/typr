@@ -3,6 +3,7 @@ use crate::components::error_message::syntax_error::SyntaxError;
 use crate::components::language::argument_value::ArgumentValue;
 use crate::components::language::operators::op;
 use crate::components::language::operators::Op;
+use crate::components::language::operators::{is_reserved_operator, is_symbolic_operator, symbolic_op, OPERATOR_CHARS};
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
@@ -394,7 +395,22 @@ fn quoted_variable(s: Span) -> IResult<Span, (String, Case, HelpData)> {
     let res = delimited(char('`'), is_not("`"), char('`')).parse(s);
 
     match res {
-        Ok((s, st)) => Ok((s, (format!("`{}`", st.clone()), Case::Min, st.into()))),
+        Ok((s, st)) => {
+            let text = *st.fragment();
+            if is_reserved_operator(text) && text.chars().all(|c| OPERATOR_CHARS.contains(c)) {
+                push_parse_error_once(SyntaxError::ReservedOperator {
+                    name: text.to_string(),
+                    help_data: st.clone().into(),
+                });
+            }
+            // `` `>>` `` and `` `%>>%` `` are one name: the form R needs.
+            let name = if is_symbolic_operator(text) {
+                format!("`%{text}%`")
+            } else {
+                format!("`{text}`")
+            };
+            Ok((s, (name, Case::Min, st.into())))
+        }
         Err(r) => Err(r),
     }
 }
@@ -1711,7 +1727,7 @@ fn dot_variable_impl(s: Span) -> IResult<Span, Lang> {
 
 fn element_operator2(s: Span) -> IResult<Span, (Lang, Op)> {
     let res = (
-        opt(op),
+        opt(alt((symbolic_op, op))),
         alt((
             function_application2,
             null_value,
@@ -2098,6 +2114,11 @@ fn starts_with_hidden_name(s: &Span) -> bool {
     chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
 }
 
+fn symbolic_operator_token(s: Span) -> IResult<Span, LangToken> {
+    let (s, op) = symbolic_op(s)?;
+    Ok((s, LangToken::Operator(op)))
+}
+
 fn element_operator_token(s: Span) -> IResult<Span, LangToken> {
     match op.parse(s) {
         Ok((s, op)) => {
@@ -2179,6 +2200,7 @@ fn single_equals_recovery_token(s: Span) -> IResult<Span, LangToken> {
 fn operator_like_token(s: Span) -> IResult<Span, LangToken> {
     alt((
         as_excl_operator_token,
+        symbolic_operator_token,
         element_operator_token,
         single_equals_recovery_token,
     ))

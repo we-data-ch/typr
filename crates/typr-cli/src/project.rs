@@ -117,6 +117,7 @@ fn report_syntax_errors(errors: Vec<SyntaxError>) -> bool {
                 | SyntaxError::ExactOnNonRecord(..)
                 | SyntaxError::AdjacentTypes(..)
                 | SyntaxError::NamedArgumentColon { .. }
+                | SyntaxError::ReservedOperator { .. }
         )
     });
     if !warnings.is_empty() {

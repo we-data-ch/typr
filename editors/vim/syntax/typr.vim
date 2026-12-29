@@ -34,6 +34,7 @@ syn match   typrOperatorsTypeUnion "\v\|\>@!"
 syn match   typrOperatorsPipe "\v\|\>"
 syn match   typrOperatorsLogical "\v\&\&|\|\||\!|\&"
 syn match   typrOperatorsComparison "\v\!\=|\<\=|\=\=|\>\=|\<|\>"
+syn match   typrOperatorsSymbolic "\v\%(\%(==\|<=\|>=\|&&\|||\||>\|=>\)[<>=&|+*/^~?]\@!\|//\|/\*\)\@![<>=&|+*/^~?]\{2,}"
 syn match   typrOperatorsBind "\v\<\-"
 syn match   typrOperatorsArrow "\v\-\>|\=\>"
 syn match   typrTypesAlias "\v<[A-Z][A-Za-z0-9_]+>"
@@ -90,6 +91,7 @@ hi def link typrTypesGeneric Type
 hi def link typrTypesAlias Type
 hi def link typrOperatorsArrow Operator
 hi def link typrOperatorsBind Operator
+hi def link typrOperatorsSymbolic Operator
 hi def link typrOperatorsComparison Operator
 hi def link typrOperatorsLogical Operator
 hi def link typrOperatorsPipe Operator

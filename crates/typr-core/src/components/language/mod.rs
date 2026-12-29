@@ -997,7 +997,7 @@ impl Lang {
     pub fn infer_var_name(&self, args: &[Lang], context: &Context) -> Var {
         if let Some(first) = args.first() {
             let first = typing(context, first).value;
-            Var::from_language(self.clone()).unwrap().set_type(first.clone())
+            Var::from_language(self.clone()).unwrap().set_type_raw(first.clone())
         } else {
             Var::from_language(self.clone()).unwrap()
         }

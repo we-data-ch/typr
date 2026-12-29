@@ -23,12 +23,10 @@ pub fn signature_expression(
         let new_var = FunctionType::try_from(typ.clone())
             .map(|ft| {
                 var.clone()
-                    .set_type(ft.get_first_param().unwrap_or(builder::unknown_function_type()))
+                    .set_type_raw(ft.get_first_param().unwrap_or(builder::unknown_function_type()))
             })
             .unwrap_or(var.clone());
-        let mut new_context = context
-            .clone()
-            .push_var_type(new_var, typ.to_owned(), context);
+        let mut new_context = context.clone().push_var_type(new_var, typ.to_owned(), context);
         // Recorded for every signature, `@extern` included: the name has no
         // TypR body either way, and the build needs to tell such names apart
         // from ordinary definitions (see `Context::signature_fns`).
@@ -41,9 +39,7 @@ pub fn signature_expression(
         (builder::unknown_function_type(), expr.clone(), new_context).into()
     } else {
         // is alias
-        let mut new_context = context
-            .clone()
-            .push_var_type(var.to_owned(), typ.to_owned(), context);
+        let mut new_context = context.clone().push_var_type(var.to_owned(), typ.to_owned(), context);
         if let Some(extern_r_name) = r_extern.clone() {
             new_context.extern_fns.push((var.get_name(), extern_r_name));
         }

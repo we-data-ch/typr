@@ -91,6 +91,9 @@
       "include": "#operators.bind"
     },
     {
+      "include": "#operators.symbolic"
+    },
+    {
       "include": "#operators.comparison"
     },
     {
@@ -335,6 +338,15 @@
         {
           "match": "\\.\\.\\.|\\.\\.",
           "name": "keyword.operator.spread.typr"
+        }
+      ]
+    },
+    "operators.symbolic": {
+      "comment": "Custom operator used bare, `a >> b` (`operators.rs::symbolic_op`). Ahead of comparison.",
+      "patterns": [
+        {
+          "match": "(?!(?:==|<=|>=|&&|\\|\\||\\|>|=>)(?![<>=&|+*/^~?])|//|/\\*)[<>=&|+*/^~?]{2,}",
+          "name": "keyword.operator.custom.typr"
         }
       ]
     },

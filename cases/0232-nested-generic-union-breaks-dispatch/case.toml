@@ -1,0 +1,8 @@
+title = "A nested generic union annotation keeps dispatch working"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

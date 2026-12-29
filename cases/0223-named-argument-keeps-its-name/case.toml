@@ -1,0 +1,9 @@
+title = "A named argument keeps its name in a top-level call to an R function"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-28"
+origin = "perso"
+checked = false
+test = false
+tags = ["stdlib", "transpiler"]

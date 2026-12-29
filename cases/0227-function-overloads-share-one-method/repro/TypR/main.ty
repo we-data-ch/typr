@@ -1,0 +1,5 @@
+# Two overloads whose first parameters are functions with disjoint return types.
+let pick <- fn(f: (A) -> Option<B>): char { "option version" };
+let pick <- fn(f: (A) -> [#N, B]): char { "array version" };
+let half <- fn(x: int): Option<int> { .Some(x) };
+print(pick(half));

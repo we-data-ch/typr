@@ -1,0 +1,12 @@
+let glue <- fn(p: int, x: char): char { paste(p, x, sep = "_") };
+let minus <- fn(u: int, v: int): int { u - v };
+let opt <- fn(p: int, q: char = "q", x: char = "d"): char { paste(p, q, x) };
+let x_last <- fn(a: int): char { glue(a, x = "last") };
+let all_named <- fn(a: int): char { glue(p = a, x = "named") };
+let swapped <- fn(a: int): int { minus(v = a, u = 10) };
+let skipped <- fn(a: int): char { opt(a, x = "y") };
+print(x_last(1));
+print(all_named(1));
+print(swapped(1));
+print(skipped(1));
+print(opt(2, x = "z"));

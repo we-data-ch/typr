@@ -1753,6 +1753,11 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
                     continue;
                 };
                 let context = &with_obligations(context.clone(), generic_obligations);
+                let final_params = if final_fun_typ.is_vectorized() {
+                    final_params
+                } else {
+                    restore_argument_names(&var, context, parameters, final_params)
+                };
                 return build_success(
                     &var,
                     &final_fun_typ,
@@ -1851,6 +1856,37 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
         }
     }
     TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone()).with_errors(errors)
+}
+
+/// Typing an argument `collapse = " "` yields its value alone. Put the name back:
+/// R needs it to bind the value to the right formal. A name that designates the
+/// parameter declared at that very position is left out: the position already
+/// says it, and TypR's name may not be R's (`startsWith(a, b)` is
+/// `startsWith(x, prefix)`).
+fn restore_argument_names(var: &Var, context: &Context, written: &[Lang], typed: Vec<Lang>) -> Vec<Lang> {
+    if !written.iter().any(|arg| matches!(arg, Lang::KeyValue { .. })) {
+        return typed;
+    }
+    let signatures = context.get_types_from_name(&var.get_name());
+    let is_in_place = |position: usize, key: &str| {
+        signatures.iter().any(|sig| match sig {
+            Type::Function(params, _, _) => params.get(position).is_some_and(|p| p.get_argument_str() == key),
+            _ => false,
+        })
+    };
+    typed
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| match written.get(i) {
+            // The parser keeps the blanks before `=` in the key.
+            Some(Lang::KeyValue { key, help_data, .. }) if !is_in_place(i, key.trim()) => Lang::KeyValue {
+                key: key.trim().to_string(),
+                value: Box::new(value),
+                help_data: help_data.clone(),
+            },
+            _ => value,
+        })
+        .collect()
 }
 
 /// The refinements of a matched signature's parameters against the argument

@@ -1,0 +1,3 @@
+let half <- fn(x: int): Option<int> { if (x > 1) { .Some(x - 1) } else { .None } };
+let show <- fn(o: Option<int>): char { match o { .Some(v) => "some", .None => "none" } };
+print(show(half(8)));

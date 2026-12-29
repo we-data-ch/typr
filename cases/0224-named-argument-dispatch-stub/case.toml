@@ -1,0 +1,9 @@
+title = "Named arguments do not disturb the dispatch of a TypR function"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-28"
+origin = "perso"
+checked = false
+test = false
+tags = ["dispatch", "transpiler"]

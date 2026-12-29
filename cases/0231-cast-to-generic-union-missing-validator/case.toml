@@ -1,0 +1,8 @@
+title = "A cast to a generic union has its validator"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

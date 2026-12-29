@@ -1,0 +1,18 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (5 ms)
+  Type checking... failed
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:2:7]
+ 1 │ let inc <- fn(x: int): int { x + 1 };
+ 2 │ print(5 |> (inc));
+   ·       ─────┬────
+   ·            ╰── Unexpected expression here
+   ╰────
+
+
+
+## R généré
+

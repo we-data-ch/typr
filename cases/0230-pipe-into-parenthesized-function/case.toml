@@ -1,0 +1,8 @@
+title = "A value can be piped into a parenthesized function"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

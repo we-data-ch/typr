@@ -1,0 +1,8 @@
+title = "A parameter typed by a function alias can be called"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

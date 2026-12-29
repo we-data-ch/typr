@@ -1,0 +1,21 @@
+let `>>` <- fn(f: (A) -> B, g: (B) -> C): (A) -> C { fn(x: A): C { g(f(x)) } };
+let `>=>` <- fn(f: (A) -> Option<B>, g: (B) -> Option<C>): (A) -> Option<C> {
+  fn(x: A): Option<C> { match f(x) { .Some(v) => g(v), .None => .None } }
+};
+let `<+>` <- fn(a: int, b: int): int { a - b };
+let inc <- fn(x: int): int { x + 1 };
+let dbl <- fn(x: int): int { x * 2 };
+let half <- fn(x: int): Option<int> { if (x > 1) { .Some(x - 1) } else { .None } };
+let show_it <- fn(o: Option<int>): char { match o { .Some(v) => "some", .None => "none" } };
+let h <- inc >> dbl >> inc;
+print(h(3));
+let q <- half >=> half;
+print(show_it(q(8)));
+print(1 + 2 <+> 3 * 4);
+print(10 <+> 3 %<+>% 2);
+let k <- `>>`(inc, dbl);
+print(k(1));
+let x <- 5;
+print(x>-1);
+print(x*-1);
+print(x<=-1);

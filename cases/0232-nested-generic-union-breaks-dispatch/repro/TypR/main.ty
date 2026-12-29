@@ -1,0 +1,3 @@
+let show_it <- fn(o: Option<int>): char { match o { .Some(v) => "some", .None => "none" } };
+print(show_it(.Some(1)));
+let o: Option<Option<int>> <- .Some(.Some(1));

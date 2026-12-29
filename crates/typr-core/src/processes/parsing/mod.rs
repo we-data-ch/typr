@@ -225,7 +225,7 @@ fn base_let_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
         )) if !params.is_empty() => {
             let newvar = Var::from_language(pat_var[0].clone())
                 .unwrap()
-                .set_type(params[0].1.clone());
+                .set_type_raw(params[0].1.clone());
             if let Lang::Variable { name, help_data, .. } = &pat_var[0] {
                 if name.chars().next().is_some_and(|c| c.is_uppercase()) {
                     push_parse_error(SyntaxError::LetInsteadOfType {

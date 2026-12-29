@@ -797,6 +797,19 @@ print.typed_vec <- function(x, ...) {
 # pipeline. Both variants share the 'Option' class, so a single method
 # dispatching on it (rather than separate .Some/.None methods) covers both.
 
+# `x as! Option<T>`: the tag is checked, and `.Some` must carry a value. `T`
+# has no run-time shape here, as for any generic field.
+validate_Option <- function(x) {
+  if (!is.list(x) || length(x) == 0 || !isTRUE(x[[1]] %in% c('None', 'Some'))) {
+    typr_fail("Option", "", "wrong_class", "one of .None, .Some", class(x)[1],
+              "Validation failed for type Option: expected one of .None, .Some")
+  }
+  if (x[[1]] == 'Some' && is.null(x[["value"]])) {
+    stop("Validation failed for type Some: missing 'value' field")
+  }
+  x
+}
+
 unwrap.Option <- function(value, ...) {
   if (inherits(value, "Some")) value$value else stop("The value is not unwrappable.")
 }

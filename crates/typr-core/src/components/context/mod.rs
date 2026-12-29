@@ -16,6 +16,7 @@ use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::kind::Kind;
 use crate::components::r#type::refinement::{RefinementObligation, RefinementSet};
+use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::ConstructorCategory;
 use crate::components::r#type::Type;
@@ -34,6 +35,15 @@ use std::collections::HashSet;
 use std::ops::Add;
 use std::sync::Arc;
 use tap::Pipe;
+
+/// True for the names `VarType::push_alias_increment` gives to anonymous union
+/// and function types (`Union0`, `Function12`, …).
+fn is_auto_numbered_alias(name: &str) -> bool {
+    ["Union", "Function"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+    })
+}
 
 /// True for the auto-generated names given to anonymous record types
 /// (`Record0`, `Record1`, …), as produced by `VarType::push_alias_increment`
@@ -992,6 +1002,23 @@ impl Context {
                 )
             })
             .collect::<Vec<_>>();
+        // A generic union or function alias (`Option<T>`) has no inline constructor to
+        // define its cast, while annotations call `as.Option()` for any `Option<int>`.
+        // Its name is the only class known here.
+        let mut generic_casts: Vec<String> = self
+            .aliases()
+            .chain(self.module_aliases().iter())
+            .filter(|(var, typ)| {
+                !var.is_opaque()
+                    && typ.has_generic()
+                    && !is_auto_numbered_alias(&var.get_name())
+                    && matches!(typ, Type::Operator(TypeOperator::Union, ..) | Type::Function(..))
+            })
+            .map(|(var, _)| format!("as.{0} <- function(x) x |> struct(c('{0}', 'Any'))", var.get_name()))
+            .collect();
+        generic_casts.sort();
+        generic_casts.dedup();
+        casts.extend(generic_casts);
         let mut tags: std::collections::BTreeSet<String> = Self::typr_tags_of(&casts).into_iter().collect();
         // Inline constructors (records, arrays, unions) also put alias names that have no
         // `as.T` cast here (generic or user-named records, `ArrayN` supertypes) in the class
@@ -1475,6 +1502,15 @@ impl Context {
         self.typing_context
             .entries_named(name)
             .into_iter()
+            // A value typed by a function alias (`f: Fun`) is callable like
+            // the function type it names (case 0228).
+            .map(|(var, typ2)| match typ2 {
+                Type::Alias(..) => match typ2.reduce(self) {
+                    reduced @ Type::Function(..) => (var, reduced),
+                    _ => (var, typ2),
+                },
+                _ => (var, typ2),
+            })
             .filter(|(_, typ2)| typ2.is_function())
             .filter(|(_, typ2)| !(shadowed && typ2.is_unknown_function()))
             .collect()

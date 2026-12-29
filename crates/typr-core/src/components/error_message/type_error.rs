@@ -96,6 +96,11 @@ pub enum TypeError {
     /// `@pub`/`@export` before that `use` will actually work.
     VariableNotImported(String, String, bool, HelpData),
     FunctionNotFound(Var),
+    /// A custom operator used with no definition in scope: `(operator, position)`.
+    OperatorNotDefined(String, HelpData),
+    /// A custom operator that does not take exactly two parameters without a default:
+    /// `(operator, parameter count, position)`.
+    OperatorArity(String, usize, HelpData),
     AliasMissingGenerics(String, Vec<String>, Type),
     InterfaceReturnOnly(Type),
     UnknownTypeConstructor(String, HelpData),
@@ -376,6 +381,8 @@ impl TypeError {
             TypeError::AliasNotImported(_, _, h) => Some(h.clone()),
             TypeError::VariableNotImported(_, _, _, h) => Some(h.clone()),
             TypeError::FunctionNotFound(var) => Some(var.get_help_data()),
+            TypeError::OperatorNotDefined(_, h) => Some(h.clone()),
+            TypeError::OperatorArity(_, _, h) => Some(h.clone()),
             TypeError::AliasMissingGenerics(_, _, typ) => Some(typ.get_help_data()),
             TypeError::InterfaceReturnOnly(typ) => Some(typ.get_help_data()),
             TypeError::UnknownTypeConstructor(_, h) => Some(h.clone()),
@@ -465,6 +472,8 @@ impl TypeError {
             TypeError::AliasNotImported(..) => "T013",
             TypeError::VariableNotImported(..) => "T014",
             TypeError::FunctionNotFound(..) => "T015",
+            TypeError::OperatorNotDefined(..) => "T085",
+            TypeError::OperatorArity(..) => "T086",
             TypeError::AliasMissingGenerics(..) => "T016",
             TypeError::InterfaceReturnOnly(..) => "T017",
             TypeError::UnknownTypeConstructor(..) => "T018",
@@ -591,6 +600,10 @@ impl TypeError {
                         name, module, module, name, module
                     )
                 }
+            }
+            TypeError::OperatorNotDefined(name, _) => format!("Operator `{name}` is not defined."),
+            TypeError::OperatorArity(name, found, _) => {
+                format!("Operator `{name}` must take exactly 2 parameters, found {found}.")
             }
             TypeError::FunctionNotFound(var) => {
                 format!(
@@ -913,6 +926,28 @@ fn node_file_pos(help_data: &HelpData) -> ((String, String), (usize, usize)) {
 impl ErrorMsg for TypeError {
     fn display(self) -> String {
         let msg: Result<()> = match self {
+            TypeError::OperatorNotDefined(name, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!("Operator `{name}` is not defined."))
+                    .pos_text("Not defined in this scope")
+                    .help(format!(
+                        "Define it with: let `{name}` <- fn(a: ..., b: ...): ... {{ ... }};"
+                    ))
+                    .build()
+            }
+            TypeError::OperatorArity(name, found, help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .pos((help_data.get_offset(), 0))
+                    .text(format!(
+                        "Operator `{name}` must take exactly 2 parameters, found {found}."
+                    ))
+                    .pos_text("Defined here")
+                    .help("An operator has a left and a right operand, neither with a default value.")
+                    .build()
+            }
             TypeError::FunctionNotFound(var) => {
                 let (file_name, text) = var
                     .get_file_name_and_text()

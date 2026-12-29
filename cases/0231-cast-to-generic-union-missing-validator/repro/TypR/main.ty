@@ -1,0 +1,3 @@
+let v <- .Some(1);
+let o <- v as! Option<int>;
+print("done");

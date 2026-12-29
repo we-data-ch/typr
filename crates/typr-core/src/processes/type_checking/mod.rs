@@ -35,6 +35,7 @@ use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::argument_value::ArgumentValue;
 use crate::components::language::array_lang::ArrayLang;
+use crate::components::language::operators::symbolic_operator_of;
 use crate::components::language::operators::Op;
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
@@ -1725,6 +1726,18 @@ fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
     else {
         unreachable!("typing_operator_call: called on a non-matching expression")
     };
+    if let Op::Custom(name, _) = op {
+        let stored = format!("`{name}`");
+        if let Some(written) = symbolic_operator_of(name) {
+            let defined = context.variables().any(|(v, _)| v.get_name() == stored)
+                || !context.get_functions_from_name(&stored).is_empty();
+            if !defined {
+                return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
+                    TypRError::type_error(TypeError::OperatorNotDefined(written.to_string(), h.clone())),
+                ]);
+            }
+        }
+    }
     let var_exp = Var::from_name(&format!("`{}`", op))
         .set_help_data(e1.get_help_data())
         .to_language();
@@ -5648,7 +5661,10 @@ p"#;
         // carry `Any` in the *length slot* of `Type::Vec` — that is TypR's
         // "length unknown" marker (`[int]` is `Vec(_, Any, int)`), not a
         // degraded element type.
-        const BASELINE: usize = 24;
+        //
+        // 24 -> 25 (RFC-0000-custom-operators): an undefined operator is typed `Any`,
+        // always with a pushed `OperatorNotDefined` error.
+        const BASELINE: usize = 25;
         let count = production_source().matches("any_type()").count();
         assert!(
             count <= BASELINE,

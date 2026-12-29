@@ -1,0 +1,2 @@
+let inc <- fn(x: int): int { x + 1 };
+print(5 |> (inc));

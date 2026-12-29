@@ -75,7 +75,7 @@ impl Var {
         } else {
             Default::default()
         };
-        self.set_type(typ)
+        self.set_type_raw(typ)
     }
 
     /// Backtick-quote a name R can't take bare: a `%op%`, or one starting
@@ -96,7 +96,7 @@ impl Var {
 
     pub fn set_var_related_type(&self, types: &[Type], context: &Context) -> Var {
         if let Some(first_arg) = types.first() {
-            self.clone().set_type(first_arg.clone())
+            self.clone().set_type_raw(first_arg.clone())
         } else {
             self.clone()
         }
@@ -202,6 +202,10 @@ impl Var {
         }
     }
 
+    /// The type a function variable dispatches on. `typ` is the type of the
+    /// variable itself: a function type is replaced by its first parameter.
+    /// A caller that already holds the first parameter's type must use
+    /// `set_type_raw`, or a function-typed parameter is unwrapped twice.
     pub fn set_type(self, typ: Type) -> Var {
         let typ = match typ {
             Type::Function(params, _, h) => {
