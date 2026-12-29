@@ -43,11 +43,12 @@ type Shape <- .Circle(num) | .Square(num);
 let area <- fn(s: Shape): num {
     match s { .Circle(r) => 3.14159 * r * r, .Square(c) => c * c }
 };
-let safe_div <- fn(a: int, b: int): int | na { if (b == 0) { NA } else { a / b } };
+let safe_div <- fn(a: int, b: int): num | na { if (b == 0) { NA } else { a / b } };
 let fact <- fn(n: int): int { if (n <= 1) { 1 } else { n * fact(n - 1) } };
 print(area(.Circle(2.0)));
 print(area(.Square(3.0)));
 print(safe_div(6, 3));
+print(safe_div(1, 2));
 print(safe_div(6, 0));
 print(fact(5));
 "#,
@@ -56,7 +57,7 @@ print(fact(5));
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
         stdout(&out).lines().filter(|l| l.starts_with('[')).collect::<Vec<_>>(),
-        ["[1] 12.56636", "[1] 9", "[1] 2", "[1] NA", "[1] 120"]
+        ["[1] 12.56636", "[1] 9", "[1] 2", "[1] 0.5", "[1] NA", "[1] 120"]
     );
     assert!(dir.join("target/rust/Cargo.toml").exists());
     let _ = fs::remove_dir_all(&dir);

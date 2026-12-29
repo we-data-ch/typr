@@ -8,8 +8,8 @@ jusqu'à R, pas d'une lecture du code.
 
 1. Lire ce fichier, puis `typr decision show 0056`, `0057` et `0034`.
 2. Rejouer les cas pour vérifier que l'état n'a pas changé :
-   `for n in 0235 0236 0242 0243 0246 0247 0249; do target/debug/typr case run $n; done`
-3. Commencer à l'étape 1.2 (1.1 est faite, non commitée).
+   `for n in 0235 0236 0242 0243 0246 0247 0249 0252 0253; do target/debug/typr case run $n; done`
+3. Commencer à l'étape 1.4. 1.1 est commitée (`7c600e3`) ; 1.2 et 1.3 sont faites, non commitées.
 
 ## Décisions prises
 
@@ -19,6 +19,7 @@ jusqu'à R, pas d'une lecture du code.
   `Semigroup` reste une interface.
 - **0034 (acceptée)** : S3 choisit la méthode par la classe du premier argument. Donc aucune méthode
   d'interface sans `Self` en premier paramètre, ni choisie par son type de retour.
+- **`/` entre deux `int` rend `num`**, comme R (2026-12-29).
 - **`add`, `minus`, `mul`, `div` sont supprimées de la std** (validé le 2026-12-29) : les opérateurs
   existent déjà.
 
@@ -31,10 +32,13 @@ Brouillon, donc pas encore une contrainte : `rfcs/0000-parametrized-interfaces.m
 | Interfaces d'opérateurs (`+`, `-`, `*`, `<`) sur `int`, `num` et les records | `unique` sur un tableau de records littéraux avec un `eq` utilisateur (sans cas) |
 | `Eq` et `Ord` sur `int`, `num`, `char`, `bool` (0236) | |
 | Composition par `&` (`Additive & Multiplicative`, `Eq & Autre`) | Argument de type d'une interface : ignoré, non inféré (0243) |
-| Méthode avec son propre générique (0244) | `[#N, T]` en premier paramètre, à l'exécution (0235) |
+| Méthode avec son propre générique (0244) | |
+| `[#N, T]` en premier paramètre, à l'exécution (0235) | |
 | `Self` dans `Option<Self>` ou `Step<Self>` (0241) | Un tableau brut ne satisfait aucune interface ; un alias, si |
 | Interface sur un alias de data frame, avec une méthode écrite pour cet alias | `nrow` de la std ne rend pas un data frame `Tabular` |
-| Interface `@pub` exportée d'un module puis importée par `use` | `int` satisfait `Fractional`, et `1 / 2` est un `int` qui vaut `0.5` |
+| Interface `@pub` exportée d'un module puis importée par `use` | `int` et `num` mélangés (`1 / 2.0`) sont refusés (sans cas) |
+| `1 / 2` est un `num` ; `int` ne satisfait pas `Fractional` (0252) | |
+| Un retour `-> Self` est vérifié (0253) | |
 
 La checklist `INTERFACE_CASES_CHECKLIST.md` coche 0243, mais ce cas est toujours `OPEN`.
 
@@ -53,19 +57,25 @@ Chaque correctif se termine par `typr case run`, `typr case freeze <id>` et le s
 - `write_header` (`project.rs`) n'émet plus qu'un stub S3 par nom. Golden de 0222 régénéré.
 - À reporter dans la documentation du site.
 
-### 1.2 Tableaux génériques en premier paramètre (0235)
+### 1.2 Tableaux génériques en premier paramètre (0235) — fait le 2026-12-29
 
-- `crates/typr-core/src/processes/transpiling/mod.rs`, bras `Lang::Let` (vers la ligne 2340) : le repli
-  `.default` existe pour `Foreign<T>` et les interfaces pures, pas pour un tableau d'éléments génériques.
-- Appliquer la même condition au code d'export des modules.
+- `needs_default_fallback` (`transpiling/mod.rs`) décide pour le `let` et pour l'export des modules :
+  interface pure, `Foreign<T>`, ou tableau dont les éléments sont génériques, bornés (`Sg@A`), `Any` ou
+  une interface pure. La méthode est alors aussi `name.default`.
+- Une surcharge `f(x: T)` du même nom garde `.default` pour elle.
+- Vérifié à la main dans un module (`@pub` et privé) avec des vecteurs d'`int`, `char`, `bool` et de
+  records. 0235 est `fixed`, golden figé.
+- Correctif de bug seulement : rien à reporter dans la documentation du site.
 
-### 1.3 Division entière
+### 1.3 Division entière (0252, 0253) — fait le 2026-12-29
 
-- Cause : `` @`/`: (int, int) -> int `` dans `crates/typr-cli/configs/std/std_R.ty`, ligne 35.
-- Créer le cas d'abord : `let r: int <- a / b` avec 1 et 2.
-- **À trancher par le mainteneur** : `/` sur deux `int` rend `num` (recommandé, comme R), ou devient une
-  division entière. Les deux changent une règle publiée : demander si un RFC est nécessaire.
-- Vérifier ensuite que `int` ne satisfait plus `Fractional`, et que les cibles `r` et `rust` concordent.
+- `` @`/`: (int, int) -> num `` dans `std_R.ty`. Le R émis ne change pas. La cible `rust` élargit les deux
+  opérandes en `f64`, donc les deux cibles concordent (test `rust_target.rs` adapté).
+- `int` satisfaisait encore `Fractional` : n'importe quel type de retour répondait à `-> Self`, pour toute
+  interface. Corrigé dans `signatures_compatible` (`interface_satisfaction.rs`), cas 0253.
+- RFC en brouillon : `rfcs/0000-int-division-returns-num.md`, à accepter ou amender.
+- Il n'y a pas de division entière (`%/%`) : `as_integer(a / b)` pour l'instant.
+- À reporter dans la documentation du site (rupture : `let q: int <- a / b` est refusé).
 
 ### 1.4 Supprimer `add`, `minus`, `mul`, `div` (0242)
 
@@ -93,7 +103,7 @@ Prérequis : 1.1 et 1.2. Un cas par interface, qui va jusqu'à l'exécution.
 |---|---|
 | `Additive` | `` { `+`: (Self, Self) -> Self, `-`: (Self, Self) -> Self } `` |
 | `Multiplicative` | `` { `*`: (Self, Self) -> Self } `` |
-| `Fractional` (après 1.3) | `` { `/`: (Self, Self) -> Self } `` |
+| `Fractional` | `` { `/`: (Self, Self) -> Self } `` |
 | `Display` | `{ display: (Self) -> char }` |
 | `Semigroup` | `{ combine: (Self, Self) -> Self }` |
 | `Default` | `{ default_of: (Self) -> Self }` |
@@ -153,11 +163,13 @@ Prérequis : 1.1 et 1.2. Un cas par interface, qui va jusqu'à l'exécution.
 
 ## Points annexes
 
+- Vérifié après 1.2 : `typr case run` ne change que pour 0235. `formals_diff_flags_a_missing_export…`
+  (`typr-cli`) échoue parfois dans la suite complète et réussit à la relance : test instable.
+- Vérifié après 1.3 : mêmes échecs de tests et mêmes 41 `REGRESS` qu'avant le correctif de `Self`.
 - Échecs présents avant 1.1 (vérifiés sur `3dda151` sans modification) : 41 cas en `REGRESS` (golden
   périmés) et des tests de `cargo test --workspace` (`standard_library::tests`,
   `a_module_block_checks_alone_through_its_stand_in`, `module_and_use`,
   `wasm_platform_exports_scalar_functions`, ce dernier en échec sur la référence seulement).
-- `typr decision check` échoue : 0053, 0054 et 0055 citent `croisements.md`, supprimé de l'arbre de
-  travail. Restaurer le fichier ou retirer le lien.
+- `typr decision check` passe (57 décisions, 2026-12-29).
 - `/tmp` a atteint son quota le 2026-12-29 (2,5 Go dans `/tmp/claude-1000/s`). Si cela revient, lancer
   les cas avec `TMPDIR` pointant vers un dossier de `target/`.

@@ -1,0 +1,5 @@
+let a <- 1;
+let b <- 2;
+let r: num <- a / b;
+
+if (r == 0.5) { print("int division ok"); };

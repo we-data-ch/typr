@@ -92,7 +92,11 @@ pub fn norm_arithmetic(op: TypeOperator, t1: Type, t2: Type, h: HelpData) -> Typ
                 TypeOperator::Substraction => Type::Integer(Tint::Val(a - b), h),
                 TypeOperator::Multiplication => Type::Integer(Tint::Val(a * b), h),
                 TypeOperator::Division if b == 0 => Type::Failed(format!("division by zero: `{} / {}`", a, b), h),
-                TypeOperator::Division => Type::Integer(Tint::Val(a / b), h),
+                // Type-level division follows the runtime `/` contract: even
+                // two integer literals produce a numeric result.  Keep the
+                // zero check before widening so the existing diagnostic is
+                // preserved.
+                TypeOperator::Division => Type::Number(Tnum::Unknown, h),
                 _ => Type::Operator(op, Box::new(t1), Box::new(t2), h),
             },
             // At least one side is a not-yet-known integer (e.g. an `IndexGen`
@@ -568,10 +572,7 @@ mod tests {
         }
 
         let res = norm_arithmetic(TypeOperator::Division, int(9), int(3), HelpData::default());
-        match res {
-            Type::Integer(Tint::Val(v), _) => assert_eq!(v, 3),
-            other => panic!("expected Integer(3), got {:?}", other),
-        }
+        assert!(matches!(res, Type::Number(Tnum::Unknown, _)));
     }
 
     #[test]

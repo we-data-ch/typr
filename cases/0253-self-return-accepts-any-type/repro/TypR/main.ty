@@ -1,0 +1,5 @@
+type Twice <- interface { twice: (Self) -> Self };
+let twice <- fn(a: int): char { "x" };
+let h <- fn(a: Twice@A): Twice@A { a.twice() };
+
+print(h(2));

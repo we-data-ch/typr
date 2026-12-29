@@ -30,9 +30,9 @@
 #! tier: T1
 #! param a: dividend
 #! param b: divisor
-#! ret: integer quotient
-#! example: 10L / 3L   # -> 3L
-@`/`: (int, int) -> int;
+#! ret: numeric quotient
+#! example: 10L / 3L   # -> 3.333...
+@`/`: (int, int) -> num;
 #! pkg: base
 #! tier: T1
 #! param a: dividend

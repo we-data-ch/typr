@@ -126,9 +126,20 @@ pub(crate) fn signatures_compatible(context: &Context, required: &Type, found: &
                     .iter()
                     .zip(found_args.iter())
                     .all(|(rp, fp)| rp.get_type().is_subtype(&fp.get_type(), context).0)
-                && found_ret.is_subtype(req_ret, context).0
+                && returns_compatible(context, req_ret, found_ret)
         }
         _ => required == found,
+    }
+}
+
+/// `Self` is a generic, and any type is a subtype of a generic: a required
+/// `-> Self` is only answered by `Self` itself (the candidate's own type, once
+/// substituted), by a type still open or by `Any` (cases/0252). The test is on
+/// the name: two flexible generics compare equal.
+fn returns_compatible(context: &Context, required: &Type, found: &Type) -> bool {
+    match required {
+        Type::Generic(name, _) if name == "Self" => matches!(found, Type::Generic(_, _) | Type::Any(_)),
+        _ => found.is_subtype(required, context).0,
     }
 }
 

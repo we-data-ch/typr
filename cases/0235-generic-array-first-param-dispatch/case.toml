@@ -1,7 +1,7 @@
 title = "A function whose first parameter is [#N, T] finds its method at run time"
 cmd = "run"
 layer = "r-run"
-status = "open"
+status = "fixed"
 created = "2026-12-29"
 origin = "perso"
 checked = false

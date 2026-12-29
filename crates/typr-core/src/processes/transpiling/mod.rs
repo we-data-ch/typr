@@ -181,6 +181,38 @@ fn assign_target(target: &Lang, cont: &Context) -> String {
     target.to_r(cont).0.replace(", exact = TRUE]]", "]]")
 }
 
+/// Whether a method on `first` must also be `name.default`, because no value
+/// reaches it through its own class: a pure interface or a `Foreign<T>` alias
+/// names no runtime class, and an array of generic elements is emitted as
+/// `name.Array0`, a class a plain R vector does not have (case 0235).
+fn needs_default_fallback(cont: &Context, name: &str, first: &Type) -> bool {
+    if cont.get_class_unquoted(first) == "default" {
+        return false;
+    }
+    if matches!(first, Type::Alias(alias, _, _, _) if cont.resolves_to_foreign_alias(alias)) {
+        return true;
+    }
+    let is_pure_interface =
+        |t: &Type| facets::interface_facet(cont, t).is_some() && facets::record_facet(cont, t).is_none();
+    if is_pure_interface(first) {
+        return true;
+    }
+    match first {
+        Type::Vec(_, _, element, _) => {
+            (element.has_generic()
+                || matches!(**element, Type::Any(_) | Type::Bounded(..))
+                || is_pure_interface(element))
+                // An overload that is already the fallback (`f(x: T)`) keeps it.
+                && !cont
+                    .overloads_of(&name.replace('.', "__"))
+                    .chain(cont.overloads_of(name))
+                    .filter_map(|t| t.get_first_parameter())
+                    .any(|t| cont.get_class_unquoted(&t) == "default")
+        }
+        _ => false,
+    }
+}
+
 /// A function on `Dog | Car` is compiled to one S3 method named after the union,
 /// a class no value has to carry: a `Dog` is of class `Dog`. These are the
 /// classes of the members, under which the same function is registered too. A
@@ -2313,35 +2345,15 @@ impl Lang {
                         let mut code = format!("{}{} <- {}", method, new_name, body_str);
                         // Interfaces are satisfied structurally at compile
                         // time, but R dispatches nominally on the runtime
-                        // class vector. Constructed records carry the
-                        // interface class (see the record-alias arm), but
-                        // primitives (`integer`, `character`, …) and values
-                        // built outside TypR constructors never do — so a
-                        // method whose dispatch parameter is a *pure*
-                        // interface (interface facet, no record facet) also
-                        // registers itself as the `.default` fallback.
+                        // class vector. Some first parameters name a class no
+                        // value carries (see `needs_default_fallback`), so the
+                        // method also registers itself as `.default`.
                         // `UseMethod` only reaches `.default` when no more
                         // specific method matches, so this never overrides
                         // a concrete-type method.
-                        //
-                        // Same reasoning for a `Foreign<T>`-family dispatch
-                        // parameter (soundness_transpilation.md Phase D):
-                        // the emitted method's suffix is the TypR-side
-                        // alias's own (possibly monomorphized) name (e.g.
-                        // `Foreign0`), but a real foreign value's runtime
-                        // class is whatever R/S4/R6/… gave it (`lm`,
-                        // `Matrix`, a user S4 class, …) — never that
-                        // synthetic name — so a plain `name.Foreign0`
-                        // method is dead code no call can ever reach
-                        // without this `.default` fallback.
                         let suffix = cont.get_class_unquoted(&related_type);
-                        let is_foreign_dispatch =
-                            matches!(&related_type, Type::Alias(name, _, _, _) if cont.resolves_to_foreign_alias(name));
-                        if suffix != "default"
-                            && (is_foreign_dispatch
-                                || (facets::interface_facet(cont, &related_type).is_some()
-                                    && facets::record_facet(cont, &related_type).is_none()))
-                        {
+                        let base_name = new_name.trim_matches('`').strip_suffix(&format!(".{}", suffix));
+                        if base_name.is_some_and(|base| needs_default_fallback(cont, base, &related_type)) {
                             // `new_name` may be backtick-wrapped (dotted
                             // method names always are) — strip them before
                             // splitting off the suffix, re-wrap on emit.
@@ -3483,19 +3495,11 @@ impl Lang {
 
                         // Same gap as above, but for the `.default` fallback (soundness_plan.md
                         // D.2): the `Lang::Let` arm above emits `raw_name.default <-
-                        // typed_name` right next to `typed_name` itself whenever the dispatch
-                        // param is a pure interface or a `Foreign<T>`-family alias (see the
-                        // matching condition there) — that binding is just as local-only as
-                        // `typed_name`, so it needs the identical export + re-expose treatment
-                        // or it's unreachable from outside the module (a real foreign value's
-                        // runtime class never matches `typed_name`'s suffix, so calls from
-                        // outside this module can only ever reach it via `.default`).
-                        let is_foreign_dispatch = matches!(&var_type, Type::Alias(alias_name, _, _, _) if inner_cont.resolves_to_foreign_alias(alias_name));
-                        if class_name != "default"
-                            && (is_foreign_dispatch
-                                || (facets::interface_facet(&inner_cont, &var_type).is_some()
-                                    && facets::record_facet(&inner_cont, &var_type).is_none()))
-                        {
+                        // typed_name` right next to `typed_name` itself, under the same
+                        // condition. That binding is just as local-only as `typed_name`,
+                        // so it needs the identical export + re-expose treatment or it's
+                        // unreachable from outside the module.
+                        if needs_default_fallback(&inner_cont, raw_name.trim_matches('`'), &var_type) {
                             let method = method_symbol(&raw_name, "default");
                             exports.push(format!("{}${} <- {}", name_str, method, method));
                             generic_exports.push(format!("{} <- {}${}", method, name_str, method));
