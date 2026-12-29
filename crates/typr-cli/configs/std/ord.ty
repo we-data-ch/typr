@@ -13,6 +13,86 @@ type Ord <- interface { compare: (Self, Self) -> int };
 
 #! pkg: base
 #! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: TRUE when both values are equal
+#! note: NA and NaN raise an error
+#! example: eq(1, 2)   # -> FALSE
+#! targets: r
+@eq: (int, int) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: -1 when a < b, 0 when equal, 1 when a > b
+#! note: NA and NaN have no total order and raise an error
+#! example: compare(1, 2)   # -> -1
+#! targets: r
+@compare: (int, int) -> int;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: TRUE when both values are equal
+#! note: NA and NaN raise an error
+#! example: eq(1.5, 1.5)   # -> TRUE
+#! targets: r
+@eq: (num, num) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: -1 when a < b, 0 when equal, 1 when a > b
+#! note: NA and NaN have no total order and raise an error
+#! example: compare(2.5, 1.5)   # -> 1
+#! targets: r
+@compare: (num, num) -> int;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: TRUE when both values are equal
+#! note: NA and NaN raise an error
+#! example: eq("a", "b")   # -> FALSE
+#! targets: r
+@eq: (char, char) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: -1 when a < b, 0 when equal, 1 when a > b
+#! note: NA and NaN have no total order and raise an error
+#! example: compare("a", "a")   # -> 0
+#! targets: r
+@compare: (char, char) -> int;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: TRUE when both values are equal
+#! note: NA and NaN raise an error
+#! example: eq(true, true)   # -> TRUE
+#! targets: r
+@eq: (bool, bool) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param a: left value
+#! param b: right value
+#! ret: -1 when a < b, 0 when equal, 1 when a > b
+#! note: NA and NaN have no total order and raise an error
+#! example: compare(false, true)   # -> -1
+#! targets: r
+@compare: (bool, bool) -> int;
+
+#! pkg: base
+#! tier: T1
 #! param a: vector with distinct elements
 #! ret: vector with duplicates removed
 #! note: atomic arrays dispatch to R's unique(); composites use element eq

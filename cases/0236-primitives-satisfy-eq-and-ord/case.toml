@@ -1,7 +1,7 @@
 title = "sort and unique accept arrays of primitives"
 cmd = "run"
 layer = "type"
-status = "open"
+status = "fixed"
 created = "2026-12-29"
 origin = "perso"
 checked = false

@@ -1,10 +1,11 @@
 +++
 title = "Monoid is a record of functions, not an interface"
-status = "proposed"
+status = "accepted"
 date = "2026-12-29"
 tags = ["type-system", "interface", "stdlib"]
 docs = ["crates/typr-cli/configs/std/ord.ty", "rfcs/0000-parametrized-interfaces.md"]
 proposed_by = "agent"
+validated_by = "human:Fabrice"
 +++
 
 ## Context
@@ -47,3 +48,7 @@ Two limits of compiler 0.7.1:
 - `m` comes first. A generic array as first parameter fails at run time (case 0235).
 
 This was checked with the example above. `Monoid` is not in the standard library yet. Reopen this decision if interfaces gain methods selected without a value.
+
+## Revisions
+
+- 2026-12-29: Status proposed -> accepted.

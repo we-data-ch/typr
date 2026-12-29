@@ -598,6 +598,11 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
         .map(|(var, _)| var.get_name())
         .filter(|x| !x.contains("<-"))
         .filter(|x| !crate::r_name_lint::is_internal_generic_primitive(x))
+        // One stub per name, however many signatures the function has.
+        .filter({
+            let mut seen = std::collections::HashSet::new();
+            move |x| seen.insert(x.clone())
+        })
         .map(|fn_name| {
             // A hidden `.name` stays out of the package's NAMESPACE.
             let export = if environment.is_project() && !fn_name.starts_with('.') {

@@ -2,11 +2,7 @@
 #' @export
 add <- function(x, ...) UseMethod('add', x)
 #' @export
-add <- function(x, ...) UseMethod('add', x)
-#' @export
 annotate_factor <- function(x, ...) UseMethod('annotate_factor', x)
-#' @export
-as__character <- function(x, ...) UseMethod('as__character', x)
 #' @export
 as__character <- function(x, ...) UseMethod('as__character', x)
 #' @export
@@ -16,13 +12,11 @@ bsystem2 <- function(x, ...) UseMethod('bsystem2', x)
 #' @export
 colMeans <- function(x, ...) UseMethod('colMeans', x)
 #' @export
-colMeans <- function(x, ...) UseMethod('colMeans', x)
-#' @export
-colSums <- function(x, ...) UseMethod('colSums', x)
-#' @export
 colSums <- function(x, ...) UseMethod('colSums', x)
 #' @export
 colnames <- function(x, ...) UseMethod('colnames', x)
+#' @export
+compare <- function(x, ...) UseMethod('compare', x)
 #' @export
 contains <- function(x, ...) UseMethod('contains', x)
 #' @export
@@ -32,15 +26,13 @@ derive <- function(x, ...) UseMethod('derive', x)
 #' @export
 dir__create <- function(x, ...) UseMethod('dir__create', x)
 #' @export
-dir__create <- function(x, ...) UseMethod('dir__create', x)
-#' @export
-div <- function(x, ...) UseMethod('div', x)
-#' @export
 div <- function(x, ...) UseMethod('div', x)
 #' @export
 dot <- function(x, ...) UseMethod('dot', x)
 #' @export
 endsWith <- function(x, ...) UseMethod('endsWith', x)
+#' @export
+eq <- function(x, ...) UseMethod('eq', x)
 #' @export
 exec <- function(x, ...) UseMethod('exec', x)
 #' @export
@@ -84,25 +76,15 @@ lvec <- function(x, ...) UseMethod('lvec', x)
 #' @export
 map <- function(x, ...) UseMethod('map', x)
 #' @export
-map <- function(x, ...) UseMethod('map', x)
-#' @export
 merge <- function(x, ...) UseMethod('merge', x)
 #' @export
 minus <- function(x, ...) UseMethod('minus', x)
 #' @export
-minus <- function(x, ...) UseMethod('minus', x)
-#' @export
 mul <- function(x, ...) UseMethod('mul', x)
-#' @export
-mul <- function(x, ...) UseMethod('mul', x)
-#' @export
-ncol <- function(x, ...) UseMethod('ncol', x)
 #' @export
 ncol <- function(x, ...) UseMethod('ncol', x)
 #' @export
 nlevels <- function(x, ...) UseMethod('nlevels', x)
-#' @export
-nrow <- function(x, ...) UseMethod('nrow', x)
 #' @export
 nrow <- function(x, ...) UseMethod('nrow', x)
 #' @export
@@ -113,10 +95,6 @@ plot <- function(x, ...) UseMethod('plot', x)
 reduce <- function(x, ...) UseMethod('reduce', x)
 #' @export
 rowMeans <- function(x, ...) UseMethod('rowMeans', x)
-#' @export
-rowMeans <- function(x, ...) UseMethod('rowMeans', x)
-#' @export
-rowSums <- function(x, ...) UseMethod('rowSums', x)
 #' @export
 rowSums <- function(x, ...) UseMethod('rowSums', x)
 #' @export

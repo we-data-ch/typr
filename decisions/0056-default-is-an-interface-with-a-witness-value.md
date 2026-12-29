@@ -1,10 +1,11 @@
 +++
 title = "Default is an interface with a witness value"
-status = "proposed"
+status = "accepted"
 date = "2026-12-29"
 tags = ["type-system", "interface", "stdlib"]
 docs = ["crates/typr-cli/configs/std/ord.ty", "rfcs/0000-parametrized-interfaces.md"]
 proposed_by = "agent"
+validated_by = "human:Fabrice"
 +++
 
 ## Context
@@ -42,3 +43,7 @@ A generic function can reset or pad a value it already holds. It cannot create a
 The same shape applies to `Parse` and `TryFrom`, with `(Self, char) -> Option<Self>`, once case 0241 is fixed.
 
 This was checked on compiler 0.7.1, with a record and with `int`. `Default` is not in the standard library yet. Reopen this decision if TypR gains dispatch on a type argument.
+
+## Revisions
+
+- 2026-12-29: Status proposed -> accepted.

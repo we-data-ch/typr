@@ -969,6 +969,23 @@ filter.default <- function(a, f, ...) {
 # lexical scope) finds our shadowing `unique.default` again and recurses
 # forever (confirmed with a minimal repro: "C stack usage ... too close to
 # the limit"). Call the base *method* directly instead of the generic.
+# eq()/compare() of the primitives. NA and NaN are neither equal to nor
+# ordered against anything, so both functions refuse them instead of returning
+# an NA that would break the declared bool/int result.
+typr_check_ordered <- function(name, a, b) {
+  if (anyNA(a) || anyNA(b)) {
+    stop(name, "(): NA and NaN cannot be compared", call. = FALSE)
+  }
+}
+eq.integer <- eq.numeric <- eq.character <- eq.logical <- function(a, b, ...) {
+  typr_check_ordered("eq", a, b)
+  unclass(a) == unclass(b)
+}
+compare.integer <- compare.numeric <- compare.character <- compare.logical <- function(a, b, ...) {
+  typr_check_ordered("compare", a, b)
+  as.integer((unclass(a) > unclass(b)) - (unclass(a) < unclass(b)))
+}
+
 unique.default <- function(a, ...) base:::unique.default(erase(a), ...)
 sort.default <- function(a, ...) base:::sort.default(a, ...)
 
