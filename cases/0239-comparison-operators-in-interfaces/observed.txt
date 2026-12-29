@@ -1,0 +1,51 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (16 ms)
+  Type checking... failed
+  × Type error: No signature of function 'largest' matches this call.
+   ╭─[TypR/main.ty:5:11]
+ 4 │ let same <- fn(a: Same@A, b: Same@A): bool { a == b };
+ 5 │ let ok <- largest(2, 3) == 3 && same("a", "a");
+   ·           ───┬───
+   ·              ╰── Called with 2 argument(s): (2, 3)
+ 6 │ 
+   ╰────
+  help: 'largest' exists but none of its signature(s) accepts these arguments:
+            (Lt@A, Lt@A) -> Lt@A
+
+  × Type error: No signature of function 'same' matches this call.
+   ╭─[TypR/main.ty:5:33]
+ 4 │ let same <- fn(a: Same@A, b: Same@A): bool { a == b };
+ 5 │ let ok <- largest(2, 3) == 3 && same("a", "a");
+   ·                                 ──┬─
+   ·                                   ╰── Called with 2 argument(s): ("a", "a")
+ 6 │ 
+   ╰────
+  help: 'same' exists but none of its signature(s) accepts these arguments:
+            (Same@A, Same@A) -> bool
+
+  × Type error: No signature of function '`&&`' matches this call.
+   ╭─[TypR/main.ty:5:11]
+ 4 │ let same <- fn(a: Same@A, b: Same@A): bool { a == b };
+ 5 │ let ok <- largest(2, 3) == 3 && same("a", "a");
+   ·           ──┬─
+   ·             ╰── Called with 2 argument(s): (bool, any)
+ 6 │ 
+   ╰────
+  help: '`&&`' exists but none of its signature(s) accepts these arguments:
+            (bool, bool) -> bool
+
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:8:5]
+ 7 │ 
+ 8 │ if (ok) { print("comparison bounds ok"); };
+   ·     ─┬
+   ·      ╰── Unexpected expression here
+   ╰────
+
+
+
+## R généré
+

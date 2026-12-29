@@ -1,0 +1,8 @@
+type Lt <- interface { `<`: (Self, Self) -> bool };
+type Same <- interface { `==`: (Self, Self) -> bool };
+let largest <- fn(a: Lt@A, b: Lt@A): Lt@A { if (a < b) { b } else { a } };
+let same <- fn(a: Same@A, b: Same@A): bool { a == b };
+let ok <- largest(2, 3) == 3 && same("a", "a");
+
+
+if (ok) { print("comparison bounds ok"); };

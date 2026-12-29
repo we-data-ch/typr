@@ -1,0 +1,20 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (15 ms)
+  Type checking... failed
+  × Type error: type int doesn't match type T
+   ╭─[TypR/main.ty:6:8]
+ 5 │ let wrong <- fn(a: Boxy<char>): int { 1 };
+ 6 │ let r: int <- read(Pt:{ x = 1 });
+   ·        ▲      ┬
+   ·        │      ╰── Received T
+   ·        ╰── Expected int
+ 7 │ print(wrong(Pt:{ x = 1 }));
+   ╰────
+
+
+
+## R généré
+

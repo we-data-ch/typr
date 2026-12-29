@@ -1,0 +1,7 @@
+type Sg <- interface { cmb: (Self, Self) -> Self };
+type Pt <- list { x: int };
+let cmb <- fn(a: Pt, b: Pt): Pt { Pt:{ x = a$x + b$x } };
+let count_any <- fn(v: [#N, T]): int { length(v) };
+let count_sg <- fn(v: [#N, Sg@A]): int { length(v) };
+if (count_any([1, 2]) == 2) { print("generic elements ok"); };
+if (count_sg([Pt:{ x = 1 }, Pt:{ x = 2 }]) == 2) { print("bounded elements ok"); };

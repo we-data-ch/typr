@@ -27,6 +27,7 @@ use crate::components::r#type::Type;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::type_comparison::reduce_type;
+use crate::utils::builder;
 use std::collections::HashSet;
 
 /// The error for declaring `name` with type `new` after the overloads already
@@ -69,6 +70,61 @@ pub fn overlap_error(context: &Context, name: &str, new: &Type, h: &HelpData) ->
             h,
         ))))
     })
+}
+
+/// An overload of a built-in operator must not take over the S3 method of the
+/// values R already handles: `*` on `(int, Money)` compiles to `*.integer`,
+/// which would then also receive `2 * 3` (cases/0237).
+pub fn builtin_operator_error(context: &Context, name: &str, new: &Type, h: &HelpData) -> Option<TypRError> {
+    let new_first = new.get_first_parameter()?;
+    let bare_name = name.trim_matches('`');
+    let stored = format!("`{bare_name}`");
+    let builtins = builtin_operator_signatures(context, &stored);
+    if builtins.iter().any(|builtin| same_signature(builtin, new)) {
+        return None; // an explicit redefinition
+    }
+    // A function on a union is bound under the class of each member.
+    let members = flatten_operator_union(&reduce_type(context, &new_first));
+    let method = builtins
+        .iter()
+        .filter_map(Type::get_first_parameter)
+        .find_map(|builtin| members.iter().find_map(|m| shared_method(context, m, &builtin)))?;
+    Some(TypRError::type_error(TypeError::OverlappingOverloads(Explained::new(
+        format!(
+            "'{bare_name}' for `{}` would replace the built-in '{bare_name}'",
+            new_first.pretty()
+        ),
+        format!("Compiles to the R method `{bare_name}.{method}`, which also receives the built-in operands"),
+        "Only the first parameter selects the method. Put your own type first, or use a named function.",
+        h,
+    ))))
+}
+
+/// The signatures `name` has without any definition in the program. Comparisons
+/// have none in the standard library: the type checker knows them by itself.
+fn builtin_operator_signatures(context: &Context, name: &str) -> Vec<Type> {
+    match name {
+        "`==`" | "`!=`" | "`<`" | "`>`" | "`<=`" | "`>=`" => [
+            builder::integer_type_default(),
+            builder::number_type(),
+            builder::character_type_default(),
+            builder::boolean_type(),
+        ]
+        .into_iter()
+        .map(|t| builder::function_type(&[t.clone(), t], builder::boolean_type()))
+        .collect(),
+        "`+`" | "`-`" | "`*`" | "`/`" | "`%%`" => {
+            let declared: Vec<&Type> = context.overloads_of(name).collect();
+            context
+                .variables()
+                .filter(|(var, typ)| var.get_name() == name && typ.is_function())
+                .map(|(_, typ)| typ)
+                .filter(|typ| !declared.iter().any(|d| same_signature(d, typ)))
+                .cloned()
+                .collect()
+        }
+        _ => vec![],
+    }
 }
 
 /// A function dispatches on its first parameter. A union of anonymous records
@@ -261,6 +317,28 @@ mod tests {
         assert_eq!(pair("(A) -> Option<B>", "(A) -> [#N, B]"), ["T077"]);
         assert!(pair("(int) -> int", "int").is_empty());
         assert!(pair("(int) -> int", "T").is_empty());
+    }
+
+    #[test]
+    fn a_built_in_operator_keeps_its_own_operands() {
+        let money = "type Money <- list { c: int };";
+        for op in ["+", "-", "*", "/", "%%", "==", "<", ">="] {
+            for first in ["int", "num", "[#N, int]", "int | Money"] {
+                assert_eq!(
+                    codes(&format!(
+                        "{money} let `{op}` <- fn(k: {first}, a: Money): Money {{ a }};"
+                    )),
+                    ["T077"],
+                    "{op} on {first}"
+                );
+            }
+            assert!(
+                codes(&format!("{money} let `{op}` <- fn(a: Money, k: int): Money {{ a }};")).is_empty(),
+                "{op} on Money"
+            );
+        }
+        // Nothing built in adds two strings.
+        assert!(codes("let `+` <- fn(a: char, b: char): char { a };").is_empty());
     }
 
     #[test]

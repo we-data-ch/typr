@@ -1,0 +1,8 @@
+title = "Comparing two values of an unbounded generic is refused"
+cmd = "run"
+layer = "type"
+status = "open"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

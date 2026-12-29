@@ -17,6 +17,7 @@
 
 use crate::r_name_cache::RNameCache;
 use std::collections::BTreeSet;
+pub use typr_core::utils::standard_library::is_internal_generic_primitive;
 
 const STD_R: &str = include_str!("../configs/src/std.R");
 
@@ -182,60 +183,6 @@ fn emits_default(name: &str, generated_r: &str) -> bool {
 /// fallback mechanism can paper over — tracked separately rather than papered
 /// over with a `.default` that would never actually be reached.
 const ZERO_ARITY_STDLIB_EXEMPT: &[&str] = &["dir", "getwd"];
-
-/// Base R primitives that dispatch *internally* (`?InternalMethods`). The cache
-/// marks them `s3_generic` (they do dispatch), yet no `<name>.default` exists:
-/// the fallback is C code that only runs when the primitive itself is called.
-/// A `UseMethod` stub in front of one therefore strands every object without
-/// a dedicated method — `names(<data.frame>)`, `dim(<matrix>)` — so no stub is
-/// emitted for them at all (see [`is_internal_generic_primitive`]). Emitting
-/// one and restoring `<name> <- base::<name>` afterwards is not an option:
-/// roxygen2 then sees the primitive bound to the documented name and dies on
-/// `class(val) <- c("s3generic", "function")` ("cannot set an attribute on a
-/// 'builtin'").
-///
-/// A generated `<name>.default <- function(...) base::<name>(...)` is no way
-/// out either: for a classed object the primitive dispatches internally again,
-/// finds that `.default` and recurses until the C stack overflows.
-///
-/// The list is R's `.S3PrimitiveGenerics` (R 4.6, replacement forms left out:
-/// they never get a stub), plus `lengths`.
-const INTERNAL_GENERIC_PRIMITIVES: &[&str] = &[
-    "anyNA",
-    "as.call",
-    "as.character",
-    "as.complex",
-    "as.double",
-    "as.environment",
-    "as.integer",
-    "as.logical",
-    "as.numeric",
-    "as.raw",
-    "c",
-    "dim",
-    "dimnames",
-    "is.array",
-    "is.finite",
-    "is.infinite",
-    "is.matrix",
-    "is.na",
-    "is.nan",
-    "is.numeric",
-    "length",
-    "lengths",
-    "log10",
-    "log2",
-    "names",
-    "rep",
-    "seq.int",
-    "xtfrm",
-];
-
-/// Whether `name` is a base primitive that dispatches S3 internally, and so
-/// must never get a `UseMethod` stub in `generic_functions.R`.
-pub fn is_internal_generic_primitive(name: &str) -> bool {
-    INTERNAL_GENERIC_PRIMITIVES.contains(&name.replace('`', "").as_str())
-}
 
 /// Plan the `UseMethod` stubs the build is about to write.
 ///

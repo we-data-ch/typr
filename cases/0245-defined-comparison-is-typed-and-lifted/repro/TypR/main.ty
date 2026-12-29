@@ -1,0 +1,12 @@
+type Pt <- list { x: int };
+type Qt <- list { y: int };
+let `==` <- fn(a: Pt, b: Pt): bool { a$x == b$x };
+let `<` <- fn(a: Qt, k: int): bool { a$y < k };
+let a <- Pt:{ x = 1 };
+let b <- Pt:{ x = 2 };
+let same <- [a, b] == [a, a];
+let to_one <- [a, b] == a;
+let below: bool <- Qt:{ y = 1 } < 2;
+if (same[1] && !same[2]) { print("two arrays ok"); };
+if (to_one[1] && !to_one[2]) { print("array and value ok"); };
+if (below) { print("mixed operands ok"); };

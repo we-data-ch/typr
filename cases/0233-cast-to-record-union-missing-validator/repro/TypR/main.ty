@@ -1,0 +1,6 @@
+type Dog <- list { a: int };
+type Cat <- list { b: int };
+type Pet <- Dog | Cat;
+let v <- list(a = 1);
+let o <- v as! Pet;
+print("done");

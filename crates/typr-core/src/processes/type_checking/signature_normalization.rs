@@ -620,6 +620,31 @@ mod tests {
     }
 
     #[test]
+    fn interface_bound_passes_to_same_and_included_bounds() {
+        let bounds = "type Ea <- interface { ma: (Self) -> int };\n\
+                      type Eb <- interface { mb: (Self) -> int };\n\
+                      type Eab <- Ea & Eb;\n\
+                      type Pt <- list { x: int };\n\
+                      let ma <- fn(a: Pt): int { 1 };\n\
+                      let mb <- fn(a: Pt): int { 2 };\n\
+                      let use_a <- fn(a: Ea@A): int { a.ma() };\n\
+                      let use_b <- fn(a: Eb@B): int { a.mb() };";
+        let ok = "let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };\n\
+                  let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };\n\
+                  let ok <- same_bound(Pt:{ x = 1 }) == 2 && wider_bound(Pt:{ x = 1 }) == 3;";
+        assert!(call_codes(&format!("{bounds}\n{ok}"), "").is_empty());
+
+        // A rigid bounded only by `Ea` does not satisfy `Eb`.
+        let too_narrow = "let bad <- fn(a: Ea@A): int { use_b(a) };";
+        assert!(!call_codes(&format!("{bounds}\n{too_narrow}"), "").is_empty());
+
+        // Two distinct rigids are not interchangeable for a shared id.
+        let two_a = "let two_a <- fn(x: Ea@A, y: Ea@A): int { x.ma() };";
+        let mix_ids = "let mix_ids <- fn(a: Ea@A, b: Ea@B): int { two_a(a, b) };";
+        assert!(!call_codes(&format!("{bounds}\n{two_a}\n{mix_ids}"), "").is_empty());
+    }
+
+    #[test]
     fn id_clash_at_a_call_names_the_id_and_both_types() {
         assert_eq!(call_codes(ONE_ID, "g(cat, dog);"), vec!["T049"]);
     }

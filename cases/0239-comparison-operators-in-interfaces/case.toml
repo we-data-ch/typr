@@ -1,0 +1,8 @@
+title = "A primitive satisfies an interface that requires a comparison operator"
+cmd = "run"
+layer = "type"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

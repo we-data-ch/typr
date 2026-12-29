@@ -1,0 +1,13 @@
+type Ea <- interface { ma: (Self) -> int };
+type Eb <- interface { mb: (Self) -> int };
+type Eab <- Ea & Eb;
+type Pt <- list { x: int };
+let ma <- fn(a: Pt): int { 1 };
+let mb <- fn(a: Pt): int { 2 };
+let use_a <- fn(a: Ea@A): int { a.ma() };
+let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+let ok <- same_bound(Pt:{ x = 1 }) == 2 && wider_bound(Pt:{ x = 1 }) == 3;
+
+
+if (ok) { print("bounds compose"); } else { print("bounds broken"); };

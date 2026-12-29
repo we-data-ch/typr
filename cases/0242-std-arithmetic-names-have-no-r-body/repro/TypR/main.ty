@@ -1,0 +1,4 @@
+let ok <- add(1, 2) == 3 && minus(5, 3) == 2 && mul(3, 4) == 12;
+
+
+if (ok) { print("named arithmetic ok"); };

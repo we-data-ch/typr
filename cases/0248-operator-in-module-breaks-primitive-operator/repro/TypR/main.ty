@@ -1,0 +1,39 @@
+# Public operators and `length`: the primitives stay usable inside and outside.
+module Bank {
+  @pub type Money <- list { c: int };
+  @pub let `*` <- fn(a: Money, b: Money): Money { Money:{ c = a$c * b$c } };
+  @pub let `<` <- fn(a: Money, b: Money): bool { a$c < b$c };
+  @pub let length <- fn(a: Money): int { 99 };
+};
+use Bank::{Money, `*`, `<`};
+let m <- Money:{ c = 4 };
+let k <- m * m;
+if (k$c == 16) { print("record product ok"); };
+if (m < k) { print("record comparison ok"); };
+let n <- 2 * 3;
+if (n == 6) { print("int product ok"); };
+if (1 < 2) { print("int comparison ok"); };
+if (length([1, 2, 3]) == 3) { print("vector length ok"); };
+
+# A private operator stays usable by its module, and so does the primitive.
+module Shop {
+  @pub type Price <- list { p: int };
+  let `*` <- fn(a: Price, b: Price): Price { Price:{ p = a$p * b$p } };
+  @pub let square <- fn(a: Price): Price { a * a };
+  @pub let twice <- fn(a: int): int { a * 2 };
+};
+use Shop::{Price, square, twice};
+let s <- square(Price:{ p = 5 });
+if (s$p == 25) { print("private operator ok"); };
+if (twice(4) == 8) { print("private module int ok"); };
+
+# A union first parameter: one method per member, with a valid R name.
+module Mix {
+  @pub type Left <- list { a: int };
+  @pub type Right <- list { b: int };
+  type Side <- Left | Right;
+  @pub let `+` <- fn(x: Side, y: int): int { y + 1 };
+};
+use Mix::{Left, `+`};
+let l <- Left:{ a = 4 };
+if (l + 2 == 3) { print("union operator ok"); };

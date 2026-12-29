@@ -1,0 +1,36 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (6 ms)
+  Type checking... failed
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:1:12]
+ 1 │ let c1 <- "a" == "b";
+   ·            ─────┬────
+   ·                 ╰── Unexpected expression here
+ 2 │ let c2 <- true == false;
+   ╰────
+
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:2:11]
+ 1 │ let c1 <- "a" == "b";
+ 2 │ let c2 <- true == false;
+   ·           ───────┬──────
+   ·                  ╰── Unexpected expression here
+ 3 │ let c3 <- "a" < "b";
+   ╰────
+
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:3:12]
+ 2 │ let c2 <- true == false;
+ 3 │ let c3 <- "a" < "b";
+   ·            ────┬────
+   ·                ╰── Unexpected expression here
+ 4 │ let c4 <- 1 == 2;
+   ╰────
+
+
+
+## R généré
+

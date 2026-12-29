@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"
+[[rule]]
+file = "@run"
+must_contain = "generic elements ok"
+[[rule]]
+file = "@run"
+must_contain = "bounded elements ok"

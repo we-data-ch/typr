@@ -1,0 +1,21 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"
+[[rule]]
+file = "@run"
+must_not_contain = "Ops.Integer"
+[[rule]]
+file = "@run"
+must_contain = "record times int ok"
+[[rule]]
+file = "@run"
+must_contain = "record below int ok"
+[[rule]]
+file = "@run"
+must_contain = "two overloaded records ok"
+[[rule]]
+file = "@run"
+must_contain = "lifted ok"
+[[rule]]
+file = "@run"
+must_contain = "generic body ok"

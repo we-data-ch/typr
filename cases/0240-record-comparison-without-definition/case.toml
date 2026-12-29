@@ -1,0 +1,8 @@
+title = "Comparing two records without a definition of the operator is refused"
+cmd = "run"
+layer = "type"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

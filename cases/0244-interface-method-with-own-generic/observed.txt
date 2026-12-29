@@ -1,0 +1,37 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (30 ms)
+  Type checking... failed
+  × Type error: No signature of function 'foldit' matches this call.
+   ╭─[TypR/main.ty:4:38]
+ 3 │ let foldit <- fn(s: Bag, z: U, f: (U, int) -> U): U { f(f(z, s$a), s$b) };
+ 4 │ let total <- fn(s: Foldy@A): int { s.foldit(0, fn(acc: int, x: int): int { acc + x }) };
+   ·                                      ───┬──
+   ·                                         ╰── Called with 3 argument(s): (__RIGID_0, 0, fn(acc: int, x: int) -> int)
+ 5 │ let ok <- total(Bag:{ a = 1, b = 2 }) == 3;
+   ╰────
+  help: 'foldit' exists but none of its signature(s) accepts these arguments:
+            (Bag, U, fn(a: U, b: int) -> U) -> U
+
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: int
+  │ Found: any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ type Foldy <- interface { foldit: (Self, U, (U, int) -> U) -> U };
+   · ▲
+   · ╰── Received any
+ 2 │ type Bag <- list { a: int, b: int };
+ 3 │ let foldit <- fn(s: Bag, z: U, f: (U, int) -> U): U { f(f(z, s$a), s$b) };
+ 4 │ let total <- fn(s: Foldy@A): int { s.foldit(0, fn(acc: int, x: int): int { acc + x }) };
+   ·                              ▲
+   ·                              ╰── Expected int
+ 5 │ let ok <- total(Bag:{ a = 1, b = 2 }) == 3;
+   ╰────
+
+
+
+## R généré
+

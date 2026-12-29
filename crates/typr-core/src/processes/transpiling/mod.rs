@@ -30,6 +30,7 @@ use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::state_lift;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
+use crate::utils::standard_library::is_internal_generic_primitive;
 use std::ops::ControlFlow;
 use std::path::Path;
 use translatable::RTranslatable;
@@ -119,6 +120,17 @@ fn r_symbol(name: String) -> String {
         format!("`{}`", name)
     } else {
         name
+    }
+}
+
+/// The S3 method `name.class` as an R symbol: an operator's method keeps the
+/// backticks of its name (`` `+.Money` ``).
+fn method_symbol(name: &str, class: &str) -> String {
+    let method = format!("{}.{}", name.trim_matches('`'), class);
+    if name.starts_with('`') {
+        format_backtick(method)
+    } else {
+        r_symbol(method)
     }
 }
 
@@ -3449,9 +3461,14 @@ impl Lang {
                             raw_name,
                             raw_name.trim_matches('`')
                         );
-                        if !generics.contains(&generic_def) {
+                        // R's primitive already dispatches to the method; a stub
+                        // would hide it from every other type.
+                        if !is_internal_generic_primitive(&raw_name) && !generics.contains(&generic_def) {
                             generics.push(generic_def);
-                            generic_exports.push(format!("{}${} <- {}", name_str, raw_name, raw_name));
+                        }
+                        let generic_export = format!("{}${} <- {}", name_str, raw_name, raw_name);
+                        if !generic_exports.contains(&generic_export) {
+                            generic_exports.push(generic_export);
                         }
 
                         // The method implementation itself (e.g. `do.Object`) is only
@@ -3479,11 +3496,12 @@ impl Lang {
                                 || (facets::interface_facet(&inner_cont, &var_type).is_some()
                                     && facets::record_facet(&inner_cont, &var_type).is_none()))
                         {
-                            exports.push(format!("{}${}.default <- {}.default", name_str, raw_name, raw_name));
-                            generic_exports.push(format!("{}.default <- {}${}.default", raw_name, name_str, raw_name));
+                            let method = method_symbol(&raw_name, "default");
+                            exports.push(format!("{}${} <- {}", name_str, method, method));
+                            generic_exports.push(format!("{} <- {}${}", method, name_str, method));
                         }
                         for class in union_member_classes(&inner_cont, &raw_name, &var_type) {
-                            let method = r_symbol(format!("{}.{}", raw_name.trim_matches('`'), class));
+                            let method = method_symbol(&raw_name, &class);
                             exports.push(format!("{}${} <- {}", name_str, method, method));
                             generic_exports.push(format!("{} <- {}${}", method, name_str, method));
                         }
@@ -3513,7 +3531,10 @@ impl Lang {
                             raw_name,
                             raw_name.trim_matches('`')
                         );
-                        if !generics.contains(&generic_def) && !exports.contains(&generic_def) {
+                        if !is_internal_generic_primitive(&raw_name)
+                            && !generics.contains(&generic_def)
+                            && !exports.contains(&generic_def)
+                        {
                             exports.push(generic_def);
                         }
                         exports.push(format!(
@@ -4717,6 +4738,33 @@ mod tests {
             "private member should not be exported: {}",
             r_code
         );
+    }
+
+    #[test]
+    fn a_module_never_hides_an_r_primitive() {
+        let r_code = FluentParser::new()
+            .push(
+                "module Bank { \
+                 @pub type Money <- list { c: int }; \
+                 @pub let `*` <- fn(a: Money, b: Money): Money { a }; \
+                 @pub let length <- fn(a: Money): int { 1 }; \
+                 let `+` <- fn(a: Money, b: Money): Money { a }; };",
+            )
+            .run()
+            .get_r_code()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!r_code.contains("UseMethod"), "stub over a primitive: {}", r_code);
+        for name in ["*", "length", "+"] {
+            assert!(
+                r_code.contains(&format!("registerS3method(\"{}\", \"Money\"", name)),
+                "missing method for {}: {}",
+                name,
+                r_code
+            );
+        }
     }
 
     #[test]

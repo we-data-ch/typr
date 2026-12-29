@@ -426,6 +426,15 @@ Ops.Integer <- function(e1, e2) {
   r
 }
 
+# An overloaded operator is resolved on its first operand, but R looks for a
+# method on both. When it finds two different ones, such as `*.Money` and
+# `Ops.Integer` for `Money * int`, it asks `chooseOpsMethod` (R >= 4.3), whose
+# base default picks neither. Here the first operand decides. An `Integer` on the
+# left keeps R's own rule: no operator can be overloaded on it (T077).
+chooseOpsMethod.default <- function(x, y, mx, my, cl, reverse) {
+  !reverse && !inherits(x, "Integer")
+}
+
 `%==%.default` <- function(x, y) {
   unclass(x) == unclass(y)
 }

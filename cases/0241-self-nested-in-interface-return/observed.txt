@@ -1,0 +1,63 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (36 ms)
+  Type checking... failed
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: Option<Parse@A>
+  │ Found: Option<SELF>
+   ╭─[TypR/main.ty:6:42]
+ 5 │ let step <- fn(a: Pt): list{ st: Pt, v: int } { :{ st = Pt:{ x = a$x + 1 }, v = a$x } };
+ 6 │ let reparse <- fn(w: Parse@A, s: char): Option<Parse@A> { w.parse_from(s) };
+   ·                                          ▲                  ┬
+   ·                                          │                  ╰── Received Option<SELF>
+   ·                                          ╰── Expected Option<Parse@A>
+ 7 │ let second <- fn(s: Step@A): int { s.step()$st.step()$v };
+   ╰────
+
+  × Type error: No signature of function 'step' matches this call.
+   ╭─[TypR/main.ty:7:48]
+ 6 │ let reparse <- fn(w: Parse@A, s: char): Option<Parse@A> { w.parse_from(s) };
+ 7 │ let second <- fn(s: Step@A): int { s.step()$st.step()$v };
+   ·                                                ──┬─
+   ·                                                  ╰── Called with 1 argument(s): (SELF)
+ 8 │ match reparse(Pt:{ x = 1 }, "4") { .Some(p) => print("nested self ok"), .None => print("none") };
+   ╰────
+  help: 'step' exists but none of its signature(s) accepts these arguments:
+            (Pt) -> list{st: Pt, v: int}
+
+  × Type error: Cannot access field 'v': type any is not a record
+   ╭─[TypR/main.ty:7:55]
+ 6 │ let reparse <- fn(w: Parse@A, s: char): Option<Parse@A> { w.parse_from(s) };
+ 7 │ let second <- fn(s: Step@A): int { s.step()$st.step()$v };
+   ·                                                       ┬
+   ·                                                       ╰── any has no field 'v'
+ 8 │ match reparse(Pt:{ x = 1 }, "4") { .Some(p) => print("nested self ok"), .None => print("none") };
+   ╰────
+  help: `$` reads a field of a record (`list { ... }`), a module or a data
+        frame.
+
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: int
+  │ Found: any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ type Parse <- interface { parse_from: (Self, char) -> Option<Self> };
+   · ▲
+   · ╰── Received any
+ 2 │ type Step <- interface { step: (Self) -> list{ st: Self, v: int } };
+   ╰────
+   ╭─[TypR/main.ty:7:30]
+ 6 │ let reparse <- fn(w: Parse@A, s: char): Option<Parse@A> { w.parse_from(s) };
+ 7 │ let second <- fn(s: Step@A): int { s.step()$st.step()$v };
+   ·                              ▲
+   ·                              ╰── Expected int
+ 8 │ match reparse(Pt:{ x = 1 }, "4") { .Some(p) => print("nested self ok"), .None => print("none") };
+   ╰────
+
+
+
+## R généré
+

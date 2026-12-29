@@ -1,0 +1,7 @@
+type Boxy<T> <- interface { get_it: (Self) -> T };
+type Pt <- list { x: int };
+let get_it <- fn(a: Pt): int { a$x };
+let read <- fn(a: Boxy<T>): T { a.get_it() };
+let wrong <- fn(a: Boxy<char>): int { 1 };
+let r: int <- read(Pt:{ x = 1 });
+print(wrong(Pt:{ x = 1 }));

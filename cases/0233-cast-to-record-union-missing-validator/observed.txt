@@ -1,0 +1,14 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (5 ms)
+  Type checking... done (18 ms)
+  Transpiling... done (44 ms)
+  Writing R files... done (81 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans validate_Pet(v) : 
+  impossible de trouver la fonction "validate_Pet"
+Appels : load_module -> sys.source -> eval -> eval
+Exécution arrêtée

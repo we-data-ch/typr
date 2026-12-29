@@ -1,0 +1,9 @@
+type Parse <- interface { parse_from: (Self, char) -> Option<Self> };
+type Step <- interface { step: (Self) -> list{ st: Self, v: int } };
+type Pt <- list { x: int };
+let parse_from <- fn(a: Pt, s: char): Option<Pt> { .Some(Pt:{ x = 4 }) };
+let step <- fn(a: Pt): list{ st: Pt, v: int } { :{ st = Pt:{ x = a$x + 1 }, v = a$x } };
+let reparse <- fn(w: Parse@A, s: char): Option<Parse@A> { w.parse_from(s) };
+let second <- fn(s: Step@A): int { s.step()$st.step()$v };
+match reparse(Pt:{ x = 1 }, "4") { .Some(p) => print("nested self ok"), .None => print("none") };
+if (second(Pt:{ x = 5 }) == 6) { print("self field ok"); };

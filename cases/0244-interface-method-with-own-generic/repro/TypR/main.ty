@@ -1,0 +1,8 @@
+type Foldy <- interface { foldit: (Self, U, (U, int) -> U) -> U };
+type Bag <- list { a: int, b: int };
+let foldit <- fn(s: Bag, z: U, f: (U, int) -> U): U { f(f(z, s$a), s$b) };
+let total <- fn(s: Foldy@A): int { s.foldit(0, fn(acc: int, x: int): int { acc + x }) };
+let ok <- total(Bag:{ a = 1, b = 2 }) == 3;
+
+
+if (ok) { print("generic method ok"); };

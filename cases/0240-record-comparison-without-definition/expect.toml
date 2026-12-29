@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "Operator `<` is not defined for `Pt`"
+[[rule]]
+file = "@run"
+must_contain = "Operator `==` is not defined for `Pt`"

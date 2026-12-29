@@ -70,6 +70,68 @@ const BLACKLIST: [&str; 56] = [
     "split",
 ];
 
+/// Base R primitives that dispatch *internally* (`?InternalMethods`). The cache
+/// marks them `s3_generic` (they do dispatch), yet no `<name>.default` exists:
+/// the fallback is C code that only runs when the primitive itself is called.
+/// A `UseMethod` stub in front of one therefore strands every object without
+/// a dedicated method — `names(<data.frame>)`, `dim(<matrix>)` — so no stub is
+/// emitted for them at all (see [`is_internal_generic_primitive`]). Emitting
+/// one and restoring `<name> <- base::<name>` afterwards is not an option:
+/// roxygen2 then sees the primitive bound to the documented name and dies on
+/// `class(val) <- c("s3generic", "function")` ("cannot set an attribute on a
+/// 'builtin'").
+///
+/// A generated `<name>.default <- function(...) base::<name>(...)` is no way
+/// out either: for a classed object the primitive dispatches internally again,
+/// finds that `.default` and recurses until the C stack overflows.
+///
+/// The list is R's `.S3PrimitiveGenerics` (R 4.6, replacement forms left out:
+/// they never get a stub), plus `lengths`.
+const INTERNAL_GENERIC_PRIMITIVES: &[&str] = &[
+    "anyNA",
+    "as.call",
+    "as.character",
+    "as.complex",
+    "as.double",
+    "as.environment",
+    "as.integer",
+    "as.logical",
+    "as.numeric",
+    "as.raw",
+    "c",
+    "dim",
+    "dimnames",
+    "is.array",
+    "is.finite",
+    "is.infinite",
+    "is.matrix",
+    "is.na",
+    "is.nan",
+    "is.numeric",
+    "length",
+    "lengths",
+    "log10",
+    "log2",
+    "names",
+    "rep",
+    "seq.int",
+    "xtfrm",
+];
+
+/// Primitive operators. All but `&&` and `||` dispatch internally too; those
+/// two never dispatch, but a stub would hide them just the same.
+const PRIMITIVE_OPERATORS: &[&str] = &[
+    "+", "-", "*", "/", "^", "%%", "%/%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "!", "&&", "||", "[", "[[", "$",
+];
+
+/// Whether `name` is a base primitive that a `UseMethod` stub would hide from
+/// every other type, and so must never get one: neither in
+/// `generic_functions.R` nor around a module (case 0248).
+pub fn is_internal_generic_primitive(name: &str) -> bool {
+    let name = name.trim_matches('`');
+    INTERNAL_GENERIC_PRIMITIVES.contains(&name) || PRIMITIVE_OPERATORS.contains(&name)
+}
+
 /// Check if a function name is not in the blacklist of reserved/special functions.
 /// Backticks are stripped first, so `BLACKLIST` entries are written without them.
 pub fn not_in_blacklist(name: &str) -> bool {

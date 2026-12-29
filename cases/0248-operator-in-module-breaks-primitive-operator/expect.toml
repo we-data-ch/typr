@@ -1,0 +1,27 @@
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod"
+[[rule]]
+file = "@run"
+must_contain = "record product ok"
+[[rule]]
+file = "@run"
+must_contain = "record comparison ok"
+[[rule]]
+file = "@run"
+must_contain = "int product ok"
+[[rule]]
+file = "@run"
+must_contain = "int comparison ok"
+[[rule]]
+file = "@run"
+must_contain = "vector length ok"
+[[rule]]
+file = "@run"
+must_contain = "private operator ok"
+[[rule]]
+file = "@run"
+must_contain = "private module int ok"
+[[rule]]
+file = "@run"
+must_contain = "union operator ok"

@@ -1,0 +1,8 @@
+title = "Overloading * on (int, Money) must not change int * int"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

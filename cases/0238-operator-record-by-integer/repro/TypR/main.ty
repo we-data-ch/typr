@@ -1,0 +1,19 @@
+type Money <- list { c: int };
+type Rate <- list { r: int };
+type Scale <- interface { `*`: (Self, int) -> Self };
+let `*` <- fn(a: Money, k: int): Money { Money:{ c = a$c * k } };
+let `<` <- fn(a: Money, k: int): bool { a$c < k };
+let `+` <- fn(a: Money, b: Rate): Money { Money:{ c = a$c + b$r } };
+let `+` <- fn(a: Rate, k: int): Rate { Rate:{ r = a$r + k } };
+let twice <- fn(a: Scale): Scale { a * 2 };
+
+let m <- Money:{ c = 2 } * 3;
+if (m$c == 6) { print("record times int ok"); };
+let below: bool <- Money:{ c = 5 } < 7;
+if (below) { print("record below int ok"); };
+let s <- Money:{ c = 2 } + Rate:{ r = 5 };
+if (s$c == 7) { print("two overloaded records ok"); };
+let ms <- [Money:{ c = 1 }, Money:{ c = 2 }] * 3;
+if (ms[2]$c == 6) { print("lifted ok"); };
+let t <- twice(Money:{ c = 4 });
+if (t$c == 8) { print("generic body ok"); };

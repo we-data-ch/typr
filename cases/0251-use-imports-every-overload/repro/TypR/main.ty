@@ -1,0 +1,9 @@
+module Bank {
+  @pub type Money <- list { c: int };
+  @pub type Vat <- list { r: int };
+  @pub let amount <- fn(a: Money): int { a$c };
+  @pub let amount <- fn(a: Vat): int { a$r };
+};
+use Bank::{Money, Vat, amount};
+let total <- amount(Money:{ c = 4 }) + amount(Vat:{ r = 3 });
+if (total == 7) { print("overloads ok"); };

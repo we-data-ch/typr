@@ -3,7 +3,9 @@ use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::operators::symbolic_operator_of;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
-use crate::processes::type_checking::overload_overlap::{overlap_error, undispatchable_union_error};
+use crate::processes::type_checking::overload_overlap::{
+    builtin_operator_error, overlap_error, undispatchable_union_error,
+};
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
 use crate::processes::type_checking::state_lift;
@@ -236,7 +238,10 @@ pub fn let_expression(
                     )));
                 }
             }
-            alias_errors.extend(overlap_error(context, &fn_name, &typ, h));
+            alias_errors.extend(
+                overlap_error(context, &fn_name, &typ, h)
+                    .or_else(|| builtin_operator_error(context, &fn_name, &typ, h)),
+            );
             alias_errors.extend(
                 parameters
                     .first()

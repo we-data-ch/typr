@@ -1,0 +1,8 @@
+title = "Self is replaced inside a generic type and in a field that is read"
+cmd = "run"
+layer = "type"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

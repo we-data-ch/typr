@@ -1,0 +1,8 @@
+title = "A comparison defined on records follows its signature and is lifted"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

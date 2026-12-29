@@ -8,6 +8,7 @@ use crate::components::r#type::function_type::FunctionType;
 use crate::components::r#type::refinement::RefinementSet;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
+use crate::components::r#type::is_rigid_name;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::interface_satisfaction;
 use crate::processes::type_checking::lifting::failure_help;
@@ -55,29 +56,28 @@ fn try_constrained_variable_match(var: &Var, types: &[Type], context: &Context) 
         .clone()
         .replace_function_types(builder::self_generic_type(), first_type.clone());
 
-    // Convert to FunctionType and infer return type
-    let mut fun_typ = FunctionType::try_from(substituted).ok()?;
-    let param_types = fun_typ.get_param_types();
-    if param_types.len() != types.len() {
-        return None;
+    // Convert to FunctionType and use the ordinary unification path. Besides
+    // checking the call, this infers method-local generics (for example `U` in
+    // `(Self, U, (U, int) -> U) -> U`) independently at each call site.
+    let fun_typ = FunctionType::try_from(substituted).ok()?;
+    let has_method_generic = fun_typ
+        .get_param_types()
+        .into_iter()
+        .chain(std::iter::once(fun_typ.get_return_type()))
+        .flat_map(|typ| typ.extract_generics())
+        .any(|typ| matches!(typ, Type::Generic(name, _) if name != "Self" && !is_rigid_name(&name)));
+    if has_method_generic {
+        return try_named_generic_match(std::slice::from_ref(&fun_typ), types, context)
+            .or_else(|| fun_typ.infer_return_type_direct(types, context));
     }
 
-    // Verify all arguments match their parameters
-    let all_match = param_types.iter().zip(types.iter()).all(|(param, arg)| {
-        if let Type::Generic(_, _) = param {
-            // Substituted Self or other generic — accept matching types
-            arg.is_subtype_raw(param, context)
-        } else {
-            arg.is_subtype_raw(param, context)
-        }
-    });
-    if !all_match {
-        return None;
-    }
-
+    let all_match = fun_typ
+        .get_param_types()
+        .iter()
+        .zip(types.iter())
+        .all(|(param, arg)| arg.is_subtype_raw(param, context));
     let return_type = fun_typ.get_return_type();
-    fun_typ = fun_typ.set_infered_return_type(return_type);
-    Some(fun_typ)
+    all_match.then(|| fun_typ.set_infered_return_type(return_type))
 }
 
 fn build_success(

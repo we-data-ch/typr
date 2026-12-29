@@ -1,0 +1,7 @@
+module Mix {
+  @pub type Left <- list { a: int };
+  @pub type Right <- list { b: int };
+  @pub type Side <- Left | Right;
+};
+use Mix::{Left};
+print("union alias ok");

@@ -1436,7 +1436,12 @@ fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
             ..
         } => typing_boolean_operator(context, expr),
         Lang::Operator {
-            operator: Op::Eq(_) | Op::LesserOrEqual(_) | Op::GreaterOrEqual(_) | Op::GreaterThan(_) | Op::LesserThan(_),
+            operator: Op::Eq(_)
+            | Op::NotEq(_)
+            | Op::LesserOrEqual(_)
+            | Op::GreaterOrEqual(_)
+            | Op::GreaterThan(_)
+            | Op::LesserThan(_),
             ..
         } => typing_comparison(context, expr),
         Lang::Operator {
@@ -1654,6 +1659,12 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
         ..
     }
     | Lang::Operator {
+        operator: Op::NotEq(_),
+        rhs: e1,
+        lhs: e2,
+        ..
+    }
+    | Lang::Operator {
         operator: Op::LesserOrEqual(_),
         rhs: e1,
         lhs: e2,
@@ -1694,6 +1705,22 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
     // (covers e.g. a record alias vs. its structural literal).
     let reduced1 = reduce_type(context, &tc1.value);
     let reduced2 = reduce_type(context, &tc2.value);
+    // R has no comparison for records, tags and functions: such operands need a
+    // definition of the operator, typed like a call to `+` (cases/0240).
+    // A test against `null` or `NA` stays a plain comparison.
+    let absent = |t: &Type| matches!(t, Type::Null(_) | Type::NA(_));
+    if !absent(&reduced1) && !absent(&reduced2) {
+        let operand = if needs_comparison_definition(context, &reduced1) {
+            Some(&tc1.value)
+        } else if needs_comparison_definition(context, &reduced2) {
+            Some(&tc2.value)
+        } else {
+            None
+        };
+        if let Some(operand) = operand {
+            return typing_defined_comparison(context, expr, operand, errors);
+        }
+    }
     // R compares element-wise: `v > 2` is a vector of booleans as long
     // as `v`, and a vector may be compared to a scalar of its element
     // type (refined_types_plan.md, phase 7 — `v[v > 2]`).
@@ -1715,6 +1742,48 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
     }
 }
 
+/// Whether R refuses to compare values of the (reduced) type `t`, or of its
+/// elements when `t` is a vector. A data frame has its own comparison in R.
+fn needs_comparison_definition(context: &Context, t: &Type) -> bool {
+    match t {
+        Type::Record(..) | Type::Tag(..) | Type::Function(..) => true,
+        Type::Exact(inner, _) | Type::Refined(inner, _, _) => needs_comparison_definition(context, inner),
+        Type::Vec(kind, _, elem, _) if *kind != VecType::DataFrame => {
+            needs_comparison_definition(context, &reduce_type(context, elem))
+        }
+        Type::Operator(TypeOperator::Union, left, right, _) => {
+            needs_comparison_definition(context, &reduce_type(context, left))
+                || needs_comparison_definition(context, &reduce_type(context, right))
+        }
+        _ => false,
+    }
+}
+
+/// Types a comparison through the functions that define its operator.
+/// `operand` is the type that needs a definition; `operand_errors` are the
+/// errors of the operands, already typed.
+#[inline(never)]
+fn typing_defined_comparison(
+    context: &Context,
+    expr: &Lang,
+    operand: &Type,
+    operand_errors: Vec<TypRError>,
+) -> TypeContext {
+    let Lang::Operator { operator, .. } = expr else {
+        unreachable!("typing_defined_comparison: called on a non-matching expression")
+    };
+    if !context.get_functions_from_name(&format!("`{operator}`")).is_empty() {
+        return typing_operator_call(context, expr);
+    }
+    let mut errors = operand_errors;
+    errors.push(TypRError::type_error(TypeError::OperatorNotDefined(
+        operator.to_string(),
+        Some(operand.pretty()),
+        expr.get_help_data(),
+    )));
+    TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
+}
+
 #[inline(never)]
 fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
     let Lang::Operator {
@@ -1733,7 +1802,7 @@ fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
                 || !context.get_functions_from_name(&stored).is_empty();
             if !defined {
                 return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(vec![
-                    TypRError::type_error(TypeError::OperatorNotDefined(written.to_string(), h.clone())),
+                    TypRError::type_error(TypeError::OperatorNotDefined(written.to_string(), None, h.clone())),
                 ]);
             }
         }
@@ -3181,6 +3250,89 @@ mod tests {
     fn check_source(src: &str) -> TypingResult {
         let ast = crate::processes::parsing::parse_from_string(src, "test");
         typing_with_errors(&Context::default(), &ast)
+    }
+
+    const POINTS: &str = "type Pt <- list { x: int };\nlet a <- Pt:{ x = 1 };\nlet b <- Pt:{ x = 2 };\n";
+
+    #[test]
+    fn comparison_without_definition_is_refused() {
+        // cases/0240: R has no comparison for these values.
+        for op in ["==", "<", ">", "<=", ">="] {
+            let result = check_source(&format!("{POINTS}let r <- a {op} b;"));
+            let errors = format!("{:?}", result.get_errors());
+            assert!(errors.contains("OperatorNotDefined"), "{op}: {errors}");
+        }
+        for src in [
+            "let r <- .Some(3); let c <- r == r;".to_string(),
+            "let f <- fn(x: int): int { x }; let c <- f == f;".to_string(),
+            format!("{POINTS}let c <- [a, b] == [a, b];"),
+        ] {
+            assert!(check_source(&src).has_errors(), "accepted: {src}");
+        }
+    }
+
+    #[test]
+    fn comparison_uses_the_definition_and_its_types() {
+        let mixed = "let `==` <- fn(p: Pt, k: int): bool { p$x == k };\n";
+        assert!(!check_source(&format!("{POINTS}{mixed}let r: bool <- a == 1;")).has_errors());
+        // The definition above says nothing about two points.
+        assert!(check_source(&format!("{POINTS}{mixed}let r <- a == b;")).has_errors());
+    }
+
+    #[test]
+    fn plain_comparisons_need_no_definition() {
+        for src in [
+            "let r: bool <- 1 < 2.5;",
+            "let f <- fn(a: char, b: char): bool { a == b };",
+            "let f <- fn(x: int | null): bool { x == null };",
+            "type Pt <- list { x: int }; let f <- fn(x: Pt | null): bool { x == null };",
+            "let f <- fn(a: T, b: T): bool { a < b };",
+        ] {
+            let result = check_source(src);
+            assert!(!result.has_errors(), "{src}: {:?}", result.get_errors());
+        }
+    }
+
+    #[test]
+    fn primitives_satisfy_comparison_operator_interfaces() {
+        // cases/0239: scalar primitives satisfy interfaces requiring comparison operators.
+        let src = "\
+            type Lt <- interface { `<`: (Self, Self) -> bool };\n\
+            type Same <- interface { `==`: (Self, Self) -> bool };\n\
+            let largest <- fn(a: Lt@A, b: Lt@A): Lt@A { if (a < b) { b } else { a } };\n\
+            let same <- fn(a: Same@A, b: Same@A): bool { a == b };\n\
+            let ok: bool <- largest(2, 3) == 3 && largest(1.5, 2.5) == 2.5 && same(\"a\", \"a\") && same(true, true);\n";
+        let result = check_source(src);
+        assert!(!result.has_errors(), "{:?}", result.get_errors());
+
+        for op in ["==", "!=", "<", "<=", ">", ">="] {
+            let op_src = format!(
+                "type Cmp <- interface {{ `{op}`: (Self, Self) -> bool }};\n\
+                 let cmp <- fn(a: Cmp@A, b: Cmp@A): bool {{ a {op} b }};\n\
+                 let r: bool <- cmp(1, 2);\n"
+            );
+            let res = check_source(&op_src);
+            assert!(!res.has_errors(), "{op}: {:?}", res.get_errors());
+        }
+
+        // Non-comparable types, mismatched bound arguments, and wrong return types stay rejected.
+        for bad in [
+            "type Lt <- interface { `<`: (Self, Self) -> bool };\n\
+             type Pt <- list { x: int };\n\
+             let largest <- fn(a: Lt@A, b: Lt@A): Lt@A { if (a < b) { b } else { a } };\n\
+             let r <- largest(Pt:{ x = 1 }, Pt:{ x = 2 });",
+            "type Lt <- interface { `<`: (Self, Self) -> bool };\n\
+             let largest <- fn(a: Lt@A, b: Lt@A): Lt@A { if (a < b) { b } else { a } };\n\
+             let r <- largest(2, \"a\");",
+            "type Same <- interface { `==`: (Self, Self) -> bool };\n\
+             let same <- fn(a: Same@A, b: Same@A): bool { a == b };\n\
+             let r <- same(null, null);",
+            "type Bad <- interface { `<`: (Self, Self) -> int };\n\
+             let f <- fn(a: Bad@A, b: Bad@A): int { a < b };\n\
+             let r <- f(1, 2);",
+        ] {
+            assert!(check_source(bad).has_errors(), "accepted: {bad}");
+        }
     }
 
     #[test]

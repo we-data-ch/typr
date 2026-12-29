@@ -1,0 +1,8 @@
+title = "add, minus, mul and div are callable, or not declared"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

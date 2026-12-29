@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_not_contain = "int product corrupted"
+[[rule]]
+file = "@run"
+must_contain = "would replace the built-in"

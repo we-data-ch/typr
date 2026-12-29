@@ -253,6 +253,105 @@ fn closed_field_names(t: &Type) -> Option<std::collections::BTreeSet<String>> {
     }
 }
 
+/// Structural type equality that compares generic variables (`Generic`,
+/// `IndexGen`, `LabelGen`, `KindedGen`) by exact name instead of `Type`'s
+/// loose `PartialEq`, so substituting `Self` never captures unrelated generic
+/// parameters like `T` or `U`.
+fn exact_same_type(a: &Type, b: &Type) -> bool {
+    let same_args = |xs: &[ArgumentType], ys: &[ArgumentType]| -> bool {
+        xs.len() == ys.len()
+            && xs
+                .iter()
+                .zip(ys.iter())
+                .all(|(x, y)| x.get_argument_str() == y.get_argument_str() && exact_same_type(&x.get_type(), &y.get_type()))
+    };
+    let same_arg_set = |xs: &HashSet<ArgumentType>, ys: &HashSet<ArgumentType>| -> bool {
+        xs.len() == ys.len()
+            && xs.iter().all(|x| {
+                ys.iter()
+                    .any(|y| x.get_argument_str() == y.get_argument_str() && exact_same_type(&x.get_type(), &y.get_type()))
+            })
+    };
+    let same_vec = |xs: &[Type], ys: &[Type]| -> bool {
+        xs.len() == ys.len() && xs.iter().zip(ys.iter()).all(|(x, y)| exact_same_type(x, y))
+    };
+    match (a, b) {
+        (Type::Generic(n1, _), Type::Generic(n2, _))
+        | (Type::IndexGen(n1, _), Type::IndexGen(n2, _))
+        | (Type::LabelGen(n1, _), Type::LabelGen(n2, _)) => n1 == n2,
+        (Type::KindedGen(k1, n1, _), Type::KindedGen(k2, n2, _)) => k1 == k2 && n1 == n2,
+        (Type::Function(a1, r1, _), Type::Function(a2, r2, _)) => same_args(a1, a2) && exact_same_type(r1, r2),
+        (Type::Vec(k1, l1, b1, _), Type::Vec(k2, l2, b2, _)) => {
+            let same_len = match (l1, l2) {
+                (Length::Sym(t1), Length::Sym(t2)) => exact_same_type(t1, t2),
+                (Length::Range(r1), Length::Range(r2)) => r1 == r2,
+                _ => false,
+            };
+            matches!(k1, VecType::DataFrame) == matches!(k2, VecType::DataFrame) && same_len && exact_same_type(b1, b2)
+        }
+        (Type::Record(s1, _), Type::Record(s2, _)) | (Type::Interface(s1, _), Type::Interface(s2, _)) => {
+            same_arg_set(s1, s2)
+        }
+        (Type::Module(a1, _, _), Type::Module(a2, _, _)) => same_args(a1, a2),
+        (Type::Alias(n1, p1, o1, _), Type::Alias(n2, p2, o2, _)) => n1 == n2 && o1 == o2 && same_vec(p1, p2),
+        (Type::Tag(n1, i1, _), Type::Tag(n2, i2, _)) => n1 == n2 && exact_same_type(i1, i2),
+        (Type::Params(v1, _), Type::Params(v2, _)) | (Type::Tuple(v1, _), Type::Tuple(v2, _)) => same_vec(v1, v2),
+        (Type::Multi(i1, _), Type::Multi(i2, _)) | (Type::Exact(i1, _), Type::Exact(i2, _)) => {
+            exact_same_type(i1, i2)
+        }
+        (Type::If(c1, b1, _), Type::If(c2, b2, _)) => exact_same_type(c1, c2) && same_vec(b1, b2),
+        (Type::Condition(c1, t1, e1, _), Type::Condition(c2, t2, e2, _)) => {
+            exact_same_type(c1, c2) && exact_same_type(t1, t2) && exact_same_type(e1, e2)
+        }
+        (Type::Operator(op1, a1, b1, _), Type::Operator(op2, a2, b2, _)) => {
+            op1 == op2 && exact_same_type(a1, a2) && exact_same_type(b1, b2)
+        }
+        (Type::Refined(b1, r1, _), Type::Refined(b2, r2, _)) => r1 == r2 && exact_same_type(b1, b2),
+        (Type::Bounded(i1, b1, _), Type::Bounded(i2, b2, _)) => i1 == i2 && exact_same_type(b1, b2),
+        (
+            Type::Number(..)
+            | Type::Integer(..)
+            | Type::Boolean(..)
+            | Type::Char(..)
+            | Type::Failed(..)
+            | Type::Opaque(..)
+            | Type::In(..)
+            | Type::UnknownFunction(..)
+            | Type::RClass(..)
+            | Type::Empty(..)
+            | Type::Any(..)
+            | Type::Variable(..)
+            | Type::Null(..)
+            | Type::NA(..)
+            | Type::Property(..),
+            Type::Number(..)
+            | Type::Integer(..)
+            | Type::Boolean(..)
+            | Type::Char(..)
+            | Type::Failed(..)
+            | Type::Opaque(..)
+            | Type::In(..)
+            | Type::UnknownFunction(..)
+            | Type::RClass(..)
+            | Type::Empty(..)
+            | Type::Any(..)
+            | Type::Variable(..)
+            | Type::Null(..)
+            | Type::NA(..)
+            | Type::Property(..),
+        ) => a == b,
+        _ => false,
+    }
+}
+
+fn is_natively_comparable_primitive(t: &Type) -> bool {
+    match t {
+        Type::Integer(_, _) | Type::Number(_, _) | Type::Char(_, _) | Type::Boolean(_, _) => true,
+        Type::Refined(inner, _, _) | Type::Exact(inner, _) => is_natively_comparable_primitive(inner),
+        _ => false,
+    }
+}
+
 impl TypeSystem for Type {
     fn pretty(&self) -> String {
         format(self)
@@ -375,6 +474,16 @@ impl TypeSystem for Type {
                     && t1.is_subtype_raw(other, context)
                     && t2.is_subtype_raw(other, context)
             }
+            // A rigid variable (`a: Ea@A` in a body) is bounded by an
+            // interface: it satisfies an interface iff its bound does
+            // (`Context::get_interface_constraint`). `to_interface` below
+            // only looks for free functions on the rigid's name and finds
+            // none, which kept a rigid from being passed to a call asking
+            // for its own bound or one of its super-interfaces (cases/0234).
+            // `is_subtype` never caches queries mentioning a rigid.
+            (Type::Generic(name, _), Type::Interface(_, _)) if is_rigid_name(name) => context
+                .get_interface_constraint(name)
+                .is_some_and(|bound| bound.is_subtype_raw(other, context)),
             (typ, Type::Interface(args2, _)) => match typ.to_interface(context) {
                 Type::Interface(args1, _) => {
                     &args1 == args2
@@ -657,21 +766,85 @@ impl Type {
 
     pub fn replace_function_types(self, t1: Type, t2: Type) -> Type {
         match self {
-            Type::Function(args, ret, h) => {
-                let new_args = args
-                    .iter()
-                    .map(|arg| {
-                        if arg.get_type() == t1 {
-                            ArgumentType::new(&arg.get_argument_str(), &t2)
-                        } else {
-                            arg.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let new_ret = if *ret == t1 { t2 } else { *ret };
-                Type::Function(new_args, Box::new(new_ret), h)
-            }
+            Type::Function(..) => self.replace_type_recursive(&t1, &t2),
             _ => self,
+        }
+    }
+
+    /// Recursively replaces occurrences of `from` with `to`, descending into
+    /// compound types (generic arguments, records, arrays, unions, tags,
+    /// nested functions, etc.) while stopping at `Type::Interface` so an inner
+    /// interface's own `Self` is never captured or overwritten.
+    fn replace_type_recursive(&self, from: &Type, to: &Type) -> Type {
+        if exact_same_type(self, from) {
+            return to.clone();
+        }
+        let go_args = |args: &[ArgumentType]| -> Vec<ArgumentType> {
+            args.iter()
+                .map(|arg| arg.clone().set_type(arg.get_type().replace_type_recursive(from, to)))
+                .collect()
+        };
+        match self {
+            Type::Function(args, ret, h) => {
+                Type::Function(go_args(args), Box::new(ret.replace_type_recursive(from, to)), h.clone())
+            }
+            Type::Vec(vt, len, body, h) => {
+                let new_len = match len {
+                    Length::Sym(t) => Length::Sym(Box::new(t.replace_type_recursive(from, to))),
+                    Length::Range(r) => Length::Range(*r),
+                };
+                Type::Vec(vt.clone(), new_len, Box::new(body.replace_type_recursive(from, to)), h.clone())
+            }
+            Type::Record(fields, h) => Type::Record(
+                fields
+                    .iter()
+                    .map(|arg| arg.clone().set_type(arg.get_type().replace_type_recursive(from, to)))
+                    .collect(),
+                h.clone(),
+            ),
+            Type::Module(args, exports, h) => Type::Module(go_args(args), exports.clone(), h.clone()),
+            Type::Alias(name, params, opaque, h) => Type::Alias(
+                name.clone(),
+                params.iter().map(|p| p.replace_type_recursive(from, to)).collect(),
+                *opaque,
+                h.clone(),
+            ),
+            Type::Tag(name, inner, h) => {
+                Type::Tag(name.clone(), Box::new(inner.replace_type_recursive(from, to)), h.clone())
+            }
+            Type::Params(ts, h) => {
+                Type::Params(ts.iter().map(|t| t.replace_type_recursive(from, to)).collect(), h.clone())
+            }
+            Type::Multi(inner, h) => Type::Multi(Box::new(inner.replace_type_recursive(from, to)), h.clone()),
+            Type::Tuple(ts, h) => {
+                Type::Tuple(ts.iter().map(|t| t.replace_type_recursive(from, to)).collect(), h.clone())
+            }
+            Type::If(cond, branches, h) => Type::If(
+                Box::new(cond.replace_type_recursive(from, to)),
+                branches.iter().map(|t| t.replace_type_recursive(from, to)).collect(),
+                h.clone(),
+            ),
+            Type::Condition(c, t, e, h) => Type::Condition(
+                Box::new(c.replace_type_recursive(from, to)),
+                Box::new(t.replace_type_recursive(from, to)),
+                Box::new(e.replace_type_recursive(from, to)),
+                h.clone(),
+            ),
+            Type::Operator(op, a, b, h) => Type::Operator(
+                *op,
+                Box::new(a.replace_type_recursive(from, to)),
+                Box::new(b.replace_type_recursive(from, to)),
+                h.clone(),
+            ),
+            Type::Refined(base, set, h) => {
+                Type::Refined(Box::new(base.replace_type_recursive(from, to)), set.clone(), h.clone())
+            }
+            Type::Bounded(id, bound, h) => {
+                Type::Bounded(id.clone(), Box::new(bound.replace_type_recursive(from, to)), h.clone())
+            }
+            Type::Exact(inner, h) => Type::Exact(Box::new(inner.replace_type_recursive(from, to)), h.clone()),
+            // Stop at `Type::Interface`: an inner interface binds its own `Self`.
+            _ => self.clone(),
         }
     }
 
@@ -1230,7 +1403,7 @@ impl Type {
             Type::Interface(_, _) => self.clone(),
             Type::Function(_, _, _) => builder::interface_type(&[("_", builder::unknown_function_type())]),
             typ => {
-                let function_signatures = context
+                let mut function_signatures = context
                     .get_functions_from_type(typ)
                     .iter()
                     .cloned()
@@ -1248,6 +1421,24 @@ impl Type {
                         (var.get_name(), replaced.normalize_fn_param_names())
                     })
                     .collect::<Vec<_>>();
+                // R compares scalar primitives (`int`, `num`, `char`, `bool`)
+                // natively via `typing_comparison`, without stdlib function
+                // entries (keeping `get_functions_from_name` empty for records so
+                // `OperatorNotDefined` still fires for undefined record ops).
+                // Expose those built-in comparisons when checking interface
+                // satisfaction for primitives and their transparent aliases.
+                if is_natively_comparable_primitive(&reduce_type(context, typ)) {
+                    let cmp_sig = builder::function_type(
+                        &[builder::self_generic_type(), builder::self_generic_type()],
+                        builder::boolean_type(),
+                    )
+                    .normalize_fn_param_names();
+                    for op in ["`==`", "`!=`", "`<`", "`<=`", "`>`", "`>=`"] {
+                        if !function_signatures.iter().any(|(name, _)| name == op) {
+                            function_signatures.push((op.to_string(), cmp_sig.clone()));
+                        }
+                    }
+                }
                 builder::interface_type2(&function_signatures)
             }
         }
@@ -1937,6 +2128,56 @@ mod tests {
     }
 
     #[test]
+    fn test_rigid_satisfies_its_bound_and_interfaces_included_in_it() {
+        let ea = builder::interface_type(&[(
+            "ma",
+            builder::function_type(&[builder::self_generic_type()], builder::integer_type_default()),
+        )]);
+        let eb = builder::interface_type(&[(
+            "mb",
+            builder::function_type(&[builder::self_generic_type()], builder::character_type_default()),
+        )]);
+        let eab = builder::interface_type(&[
+            (
+                "ma",
+                builder::function_type(&[builder::self_generic_type()], builder::integer_type_default()),
+            ),
+            (
+                "mb",
+                builder::function_type(&[builder::self_generic_type()], builder::character_type_default()),
+            ),
+        ]);
+        let h = HelpData::default();
+        let ctx = Context::default()
+            .add_interface_constraint("__rigid_0".to_string(), ea.clone())
+            .add_interface_constraint("__rigid_1".to_string(), ea.clone())
+            .add_interface_constraint("__rigid_2".to_string(), eab)
+            .push_alias("Ea".to_string(), ea.clone());
+        let r0 = Type::Generic("__rigid_0".to_string(), h.clone());
+        let r1 = Type::Generic("__rigid_1".to_string(), h.clone());
+        let r2 = Type::Generic("__rigid_2".to_string(), h.clone());
+        let alias_ea = Type::Alias("Ea".to_string(), vec![], false, h);
+
+        assert!(r0.is_subtype(&ea, &ctx).0);
+        assert!(r0.is_subtype(&alias_ea, &ctx).0);
+        assert!(r0.is_subtype(&r0, &ctx).0);
+        assert!(!r0.is_subtype(&eb, &ctx).0);
+
+        assert!(r2.is_subtype(&ea, &ctx).0);
+        assert!(r2.is_subtype(&eb, &ctx).0);
+        assert!(r2
+            .is_subtype(
+                &Type::Operator(TypeOperator::Intersection, Box::new(ea), Box::new(eb), HelpData::default()),
+                &ctx
+            )
+            .0);
+
+        // Distinct rigid variables are still distinct unknown types (RFC-0034).
+        assert!(!r0.is_subtype(&r1, &ctx).0);
+        assert!(!r1.is_subtype(&r0, &ctx).0);
+    }
+
+    #[test]
     fn test_replace_function_type() {
         let int_type = builder::integer_type_default();
         let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
@@ -1946,6 +2187,58 @@ mod tests {
             new_type,
             builder::function_type(&[builder::self_generic_type()], builder::character_type_default())
         );
+    }
+
+    #[test]
+    fn test_replace_function_types_nested_in_alias_and_record() {
+        let self_t = builder::self_generic_type();
+        let rigid = Type::Generic("__RIGID_0".to_string(), HelpData::default());
+        let option_self = Type::Alias("Option".to_string(), vec![self_t.clone()], false, HelpData::default());
+        let rec_self = builder::record_type(&[
+            ("st".to_string(), self_t.clone()),
+            ("v".to_string(), builder::integer_type_default()),
+        ]);
+        let fn_type = builder::function_type(&[self_t.clone(), option_self], rec_self);
+
+        let replaced = fn_type.replace_function_types(self_t, rigid.clone());
+        let expected_opt = Type::Alias("Option".to_string(), vec![rigid.clone()], false, HelpData::default());
+        let expected_rec = builder::record_type(&[
+            ("st".to_string(), rigid.clone()),
+            ("v".to_string(), builder::integer_type_default()),
+        ]);
+        assert_eq!(
+            replaced,
+            builder::function_type(&[rigid, expected_opt], expected_rec)
+        );
+    }
+
+    #[test]
+    fn test_replace_function_types_preserves_other_generics_and_inner_interface() {
+        let self_t = builder::self_generic_type();
+        let u_t = Type::Generic("U".to_string(), HelpData::default());
+        let rigid = Type::Generic("__RIGID_0".to_string(), HelpData::default());
+        let inner_iface = builder::interface_type(&[(
+            "bar",
+            builder::function_type(std::slice::from_ref(&self_t), builder::integer_type_default()),
+        )]);
+        let cb = builder::function_type(&[u_t.clone(), builder::integer_type_default()], u_t.clone());
+        let fn_type = builder::function_type(&[self_t.clone(), u_t.clone(), cb, inner_iface.clone()], u_t.clone());
+
+        let replaced = fn_type.replace_function_types(self_t, rigid.clone());
+        if let Type::Function(args, ret, _) = replaced {
+            assert_eq!(args[0].get_type(), rigid);
+            assert!(matches!(args[1].get_type(), Type::Generic(ref n, _) if n == "U"));
+            assert!(matches!(
+                args[2].get_type(),
+                Type::Function(ref cb_args, ref cb_ret, _)
+                    if matches!(cb_args[0].get_type(), Type::Generic(ref n, _) if n == "U")
+                        && matches!(**cb_ret, Type::Generic(ref n, _) if n == "U")
+            ));
+            assert_eq!(args[3].get_type(), inner_iface);
+            assert!(matches!(*ret, Type::Generic(ref n, _) if n == "U"));
+        } else {
+            panic!("expected Function type");
+        }
     }
 
     #[test]

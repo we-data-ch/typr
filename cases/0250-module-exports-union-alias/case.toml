@@ -1,0 +1,8 @@
+title = "A module can export a union alias"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

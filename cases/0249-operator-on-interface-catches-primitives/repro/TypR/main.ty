@@ -1,0 +1,6 @@
+type Priced <- interface { price: (Self) -> int };
+type Money <- list { c: int };
+let price <- fn(m: Money): int { m$c };
+let `+` <- fn(a: Priced, b: Priced): int { price(a) + price(b) };
+let m <- Money:{ c = 4 };
+if (m + m == 8) { print("interface operator ok"); };

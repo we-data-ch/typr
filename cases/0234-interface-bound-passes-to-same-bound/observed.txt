@@ -1,0 +1,94 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (28 ms)
+  Type checking... failed
+  × Type error: No signature of function 'use_a' matches this call.
+   ╭─[TypR/main.ty:8:38]
+ 7 │ let use_a <- fn(a: Ea@A): int { a.ma() };
+ 8 │ let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+   ·                                      ──┬──
+   ·                                        ╰── Called with 1 argument(s): (__RIGID_0)
+ 9 │ let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+   ╰────
+  help: 'use_a' exists but none of its signature(s) accepts these arguments:
+            (Ea@A) -> int
+
+  × Type error: No signature of function '`+`' matches this call.
+   ╭─[TypR/main.ty:8:38]
+ 7 │ let use_a <- fn(a: Ea@A): int { a.ma() };
+ 8 │ let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+   ·                                      ─┬─
+   ·                                       ╰── Called with 2 argument(s): (any, 1)
+ 9 │ let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+   ╰────
+  help: '`+`' exists but none of its signature(s) accepts these arguments:
+            (Vec[#M, T], Vec[#M, T]) -> Vec[#M, T]
+            (num, num) -> num
+            (int, int) -> int
+
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: int
+  │ Found: any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ type Ea <- interface { ma: (Self) -> int };
+   · ▲
+   · ╰── Received any
+ 2 │ type Eb <- interface { mb: (Self) -> int };
+   ╰────
+   ╭─[TypR/main.ty:8:32]
+ 7 │ let use_a <- fn(a: Ea@A): int { a.ma() };
+ 8 │ let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+   ·                                ▲
+   ·                                ╰── Expected int
+ 9 │ let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+   ╰────
+
+  × Type error: No signature of function 'use_a' matches this call.
+    ╭─[TypR/main.ty:9:40]
+  8 │ let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+  9 │ let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+    ·                                        ──┬──
+    ·                                          ╰── Called with 1 argument(s): (__RIGID_0)
+ 10 │ let ok <- same_bound(Pt:{ x = 1 }) == 2 && wider_bound(Pt:{ x = 1 }) == 3;
+    ╰────
+  help: 'use_a' exists but none of its signature(s) accepts these arguments:
+            (Ea@A) -> int
+
+  × Type error: No signature of function '`+`' matches this call.
+    ╭─[TypR/main.ty:9:40]
+  8 │ let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+  9 │ let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+    ·                                        ─┬─
+    ·                                         ╰── Called with 2 argument(s): (any, int)
+ 10 │ let ok <- same_bound(Pt:{ x = 1 }) == 2 && wider_bound(Pt:{ x = 1 }) == 3;
+    ╰────
+  help: '`+`' exists but none of its signature(s) accepts these arguments:
+            (Vec[#M, T], Vec[#M, T]) -> Vec[#M, T]
+            (num, num) -> num
+            (int, int) -> int
+
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: int
+  │ Found: any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ type Ea <- interface { ma: (Self) -> int };
+   · ▲
+   · ╰── Received any
+ 2 │ type Eb <- interface { mb: (Self) -> int };
+   ╰────
+    ╭─[TypR/main.ty:9:34]
+  8 │ let same_bound <- fn(a: Ea@A): int { use_a(a) + 1 };
+  9 │ let wider_bound <- fn(a: Eab@A): int { use_a(a) + a.mb() };
+    ·                                  ▲
+    ·                                  ╰── Expected int
+ 10 │ let ok <- same_bound(Pt:{ x = 1 }) == 2 && wider_bound(Pt:{ x = 1 }) == 3;
+    ╰────
+
+
+
+## R généré
+

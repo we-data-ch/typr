@@ -1,0 +1,4 @@
+type Money <- list { c: int };
+let `*` <- fn(k: int, a: Money): Money { a };
+let r <- 2 * 3;
+if (r == 6) { print("int product kept"); } else { print("int product corrupted"); };

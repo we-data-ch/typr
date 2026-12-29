@@ -1,0 +1,42 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (10 ms)
+  Type checking... failed
+  × Type error: No signature of function 'sort' matches this call.
+   ╭─[TypR/main.ty:1:7]
+ 1 │ print(sort([3, 1, 2]));
+   ·       ──┬─
+   ·         ╰── Called with 1 argument(s): ([3, int])
+ 2 │ print(unique([2.5, 2.5, 1.5]));
+   ╰────
+  help: 'sort' exists but none of its signature(s) accepts these arguments:
+            ([#N, Ord]) -> [#N, Ord]
+
+  × Type error: No signature of function 'unique' matches this call.
+   ╭─[TypR/main.ty:2:7]
+ 1 │ print(sort([3, 1, 2]));
+ 2 │ print(unique([2.5, 2.5, 1.5]));
+   ·       ───┬──
+   ·          ╰── Called with 1 argument(s): ([3, num])
+ 3 │ print(sort(["pear", "apple"]));
+   ╰────
+  help: 'unique' exists but none of its signature(s) accepts these arguments:
+            ([#N, Eq]) -> [#N, Eq]
+
+  × Type error: No signature of function 'sort' matches this call.
+   ╭─[TypR/main.ty:3:7]
+ 2 │ print(unique([2.5, 2.5, 1.5]));
+ 3 │ print(sort(["pear", "apple"]));
+   ·       ──┬─
+   ·         ╰── Called with 1 argument(s): ([2, char])
+ 4 │ 
+   ╰────
+  help: 'sort' exists but none of its signature(s) accepts these arguments:
+            ([#N, Ord]) -> [#N, Ord]
+
+
+
+## R généré
+

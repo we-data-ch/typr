@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "overloads ok"
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"

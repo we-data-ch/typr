@@ -1,0 +1,6 @@
+print(sort([3, 1, 2]));
+print(unique([2.5, 2.5, 1.5]));
+print(sort(["pear", "apple"]));
+
+
+print("primitives sorted");

@@ -96,8 +96,9 @@ pub enum TypeError {
     /// `@pub`/`@export` before that `use` will actually work.
     VariableNotImported(String, String, bool, HelpData),
     FunctionNotFound(Var),
-    /// A custom operator used with no definition in scope: `(operator, position)`.
-    OperatorNotDefined(String, HelpData),
+    /// An operator used with no definition in scope: `(operator, operand type, position)`. The
+    /// type is given for a comparison, which only some operands need a definition for.
+    OperatorNotDefined(String, Option<String>, HelpData),
     /// A custom operator that does not take exactly two parameters without a default:
     /// `(operator, parameter count, position)`.
     OperatorArity(String, usize, HelpData),
@@ -381,7 +382,7 @@ impl TypeError {
             TypeError::AliasNotImported(_, _, h) => Some(h.clone()),
             TypeError::VariableNotImported(_, _, _, h) => Some(h.clone()),
             TypeError::FunctionNotFound(var) => Some(var.get_help_data()),
-            TypeError::OperatorNotDefined(_, h) => Some(h.clone()),
+            TypeError::OperatorNotDefined(_, _, h) => Some(h.clone()),
             TypeError::OperatorArity(_, _, h) => Some(h.clone()),
             TypeError::AliasMissingGenerics(_, _, typ) => Some(typ.get_help_data()),
             TypeError::InterfaceReturnOnly(typ) => Some(typ.get_help_data()),
@@ -601,7 +602,7 @@ impl TypeError {
                     )
                 }
             }
-            TypeError::OperatorNotDefined(name, _) => format!("Operator `{name}` is not defined."),
+            TypeError::OperatorNotDefined(name, operand, _) => operator_not_defined(name, operand.as_deref()),
             TypeError::OperatorArity(name, found, _) => {
                 format!("Operator `{name}` must take exactly 2 parameters, found {found}.")
             }
@@ -922,15 +923,22 @@ fn node_file_pos(help_data: &HelpData) -> ((String, String), (usize, usize)) {
     ((file, text), (offset, len))
 }
 
+fn operator_not_defined(name: &str, operand: Option<&str>) -> String {
+    match operand {
+        Some(typ) => format!("Operator `{name}` is not defined for `{typ}`."),
+        None => format!("Operator `{name}` is not defined."),
+    }
+}
+
 // main
 impl ErrorMsg for TypeError {
     fn display(self) -> String {
         let msg: Result<()> = match self {
-            TypeError::OperatorNotDefined(name, help_data) => {
+            TypeError::OperatorNotDefined(name, operand, help_data) => {
                 let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
                 SingleBuilder::new(file_name, text)
                     .pos((help_data.get_offset(), 0))
-                    .text(format!("Operator `{name}` is not defined."))
+                    .text(operator_not_defined(&name, operand.as_deref()))
                     .pos_text("Not defined in this scope")
                     .help(format!(
                         "Define it with: let `{name}` <- fn(a: ..., b: ...): ... {{ ... }};"
