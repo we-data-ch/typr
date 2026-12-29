@@ -1,0 +1,8 @@
+title = "A function on a wider record is a method of a narrower one"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

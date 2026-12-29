@@ -423,6 +423,39 @@ jobs:
           # Le dernier code natif (2, attendu) ferait sinon échouer l'étape.
           exit 0
 
+  # `typr upgrade` de bout en bout. Les tests Rust (tests/upgrade.rs) sont
+  # réservés à Unix et tournent sous Linux avec un faux binaire ; ici, le vrai
+  # binaire se remplace par une release publiée, y compris sous Windows où un
+  # `.exe` en cours d'exécution ne peut pas être écrasé.
+  upgrade:
+    name: typr upgrade (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      # Profil release sans LTO : même comportement que le binaire livré,
+      # compilation bien plus courte.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build
+        run: cargo build --release -p typr-cli
+
+      - name: typr upgrade de bout en bout
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/test-upgrade.sh target/release/typr${{ runner.os == 'Windows' && '.exe' || '' }}
+
   install-hosting:
     name: Install hosting
     runs-on: ubuntu-latest

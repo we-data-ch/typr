@@ -18,6 +18,7 @@ use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::intersection_type::IntersectionType;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
+use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::{is_rigid_name, takes_self_twice, Type};
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::signature_normalization::{rewrite, visit};
@@ -178,6 +179,74 @@ fn union_members(typ: &Type) -> Vec<Type> {
     }
 }
 
+/// A record or a data frame: the types whose values carry, in their R class,
+/// what a function declared on a wider one dispatches on.
+fn is_record_like(context: &Context, typ: &Type) -> bool {
+    matches!(
+        reduce_type(context, typ),
+        Type::Record(..) | Type::Vec(VecType::DataFrame, ..)
+    )
+}
+
+/// The method `concrete` takes under `name` from a wider record or data frame,
+/// when it has none of its own (rfcs/0000-methods-on-wider-types.md). Only the
+/// parameters become `Self`: a function of the wider type returns the wider
+/// type. The narrowest receiver wins; two unrelated ones give no method.
+pub(crate) fn wider_method(context: &Context, concrete: &Type, name: &str) -> Option<Type> {
+    if !is_record_like(context, concrete) {
+        return None;
+    }
+    let candidates: Vec<(Type, Type)> = context
+        .get_functions_from_name(name)
+        .into_iter()
+        .filter_map(|(_, function)| {
+            let receiver = function.get_first_parameter()?;
+            (is_record_like(context, &receiver) && concrete.is_subtype(&receiver, context).0)
+                .then_some((receiver, function))
+        })
+        .collect();
+    let narrower = |a: &Type, b: &Type| a.is_subtype(b, context).0 && !b.is_subtype(a, context).0;
+    let mut narrowest = candidates
+        .iter()
+        .filter(|(receiver, _)| !candidates.iter().any(|(other, _)| narrower(other, receiver)));
+    let (receiver, function) = narrowest.next()?;
+    if narrowest.any(|(_, other)| other != function) {
+        return None;
+    }
+    let Type::Function(params, ret, h) = function else {
+        return None;
+    };
+    let params = params
+        .iter()
+        .map(|p| {
+            if &p.get_type() == receiver {
+                p.clone().set_type(builder::self_generic_type())
+            } else {
+                p.clone()
+            }
+        })
+        .collect();
+    Some(Type::Function(params, ret.clone(), h.clone()))
+}
+
+/// Adds to `methods` the required ones that `concrete` takes from a wider type.
+pub(crate) fn add_wider_methods(
+    context: &Context,
+    concrete: &Type,
+    required: &HashSet<ArgumentType>,
+    methods: &mut HashSet<ArgumentType>,
+) {
+    for method in required {
+        let name = method.get_argument_str();
+        if methods.iter().any(|m| m.get_argument_str() == name) {
+            continue;
+        }
+        if let Some(found) = wider_method(context, concrete, &name) {
+            methods.insert(ArgumentType::new(&name, &found.normalize_fn_param_names()));
+        }
+    }
+}
+
 /// The methods `concrete` provides under `name`, with `Self` in their receiver.
 fn methods_named(context: &Context, concrete: &Type, name: &str) -> Vec<Type> {
     let from_set = |methods: &HashSet<ArgumentType>| -> Vec<Type> {
@@ -216,6 +285,9 @@ fn methods_named(context: &Context, concrete: &Type, name: &str) -> Vec<Type> {
                         if &n == alias && args.iter().any(has_open_generic))
                 }),
         );
+    }
+    if functions.is_empty() {
+        return wider_method(context, concrete, name).into_iter().collect();
     }
     functions
         .into_iter()
@@ -473,7 +545,8 @@ pub fn check_interface_satisfaction(
     if needs_matching(concrete, required_methods) {
         return match_interface(context, concrete, required_methods).map(|_| ());
     }
-    let candidate_methods = candidate_methods(context, concrete);
+    let mut candidate_methods = candidate_methods(context, concrete);
+    add_wider_methods(context, concrete, required_methods, &mut candidate_methods);
 
     let mut missing = Vec::new();
     for required in required_methods {

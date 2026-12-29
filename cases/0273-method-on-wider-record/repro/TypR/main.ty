@@ -1,0 +1,12 @@
+type Named <- list { name: char };
+type Cat <- list { name: char, lives: int };
+type Dog <- list { name: char, age: int };
+
+type Labelled <- interface { label: (Self) -> char };
+let label <- fn(n: Named): char { "wide" };
+let label <- fn(d: Dog): char { "own" };
+
+let tag <- fn(x: Labelled@L): char { x.label() };
+
+if (tag(Cat:{ name = "tom", lives = 9 }) == "wide") { print("wider method read"); };
+if (tag(Dog:{ name = "rex", age = 3 }) == "own") { print("own method wins"); };

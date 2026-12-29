@@ -1,0 +1,9 @@
+type Coin <- list { p: num };
+let mass <- fn(c: Coin, k: int): num { if (k == 1) { c$p } else { 1.0 - c$p } };
+let cdf <- fn(c: Coin, x: num): num { if (x < 1.0) { 1.0 - c$p } else { 1.0 } };
+let quantile <- fn(c: Coin, p: num): int { if (p > 1.0 - c$p) { 1 } else { 0 } };
+let sample <- fn(c: Coin, n: int): [#N, int] { [0, 1] };
+
+let success <- fn(d: DiscreteDistribution): num { d.mass(d.quantile(0.9)) };
+
+if (success(Coin:{ p = 0.25 }) == 0.25) { print("mass read"); };

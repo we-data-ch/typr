@@ -1,0 +1,7 @@
+type Shift <- list { by: num };
+let fit <- fn(t: Shift, x: num): Shift { Shift:{ by = x } };
+let transform <- fn(t: Shift, x: num): num { x - t$by };
+
+let fit_then <- fn(t: Transformer<num, num>@T, x: num, y: num): num { t.fit(x).transform(y) };
+
+if (fit_then(Shift:{ by = 0.0 }, 2.0, 7.0) == 5.0) { print("transformed"); };

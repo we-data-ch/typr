@@ -498,7 +498,10 @@ impl TypeSystem for Type {
                 crate::processes::type_checking::interface_satisfaction::match_interface(context, typ, args2).is_ok()
             }
             (typ, Type::Interface(args2, _)) => match typ.to_interface(context) {
-                Type::Interface(args1, _) => {
+                Type::Interface(mut args1, _) => {
+                    crate::processes::type_checking::interface_satisfaction::add_wider_methods(
+                        context, typ, args2, &mut args1,
+                    );
                     &args1 == args2
                         || args1.is_superset(args2)
                         || interface_methods_satisfy(&args1, args2, context)

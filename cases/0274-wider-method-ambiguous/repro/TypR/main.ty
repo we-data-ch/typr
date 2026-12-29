@@ -1,0 +1,10 @@
+type Named <- list { name: char };
+type Aged <- list { age: int };
+type Cat <- list { name: char, age: int };
+
+type Labelled <- interface { label: (Self) -> char };
+let label <- fn(n: Named): char { "named" };
+let label <- fn(a: Aged): char { "aged" };
+
+let tag <- fn(x: Labelled@L): char { x.label() };
+print(tag(Cat:{ name = "tom", age = 9 }));

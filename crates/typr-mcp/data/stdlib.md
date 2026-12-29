@@ -3,7 +3,7 @@
 > Auto-generated from `configs/std/*.ty` by `typr std doc --format md`.
 > Compiled signatures (T1) are verified by the type-checker.
 
-**26** documented entities (0 with structured metadata).
+**33** documented entities (0 with structured metadata).
 
 ## `_typR` package  
 - **`Option`** `.Some(T) | .None`
@@ -34,5 +34,23 @@
 - **`Iterator`** `= interface{ has_next: fn(a: SELF) -> bool
 current: fn(a: SELF) -> T
 advance: fn(a: SELF) -> SELF }`
+- **`Tabular`** `= interface{ nrow: fn(a: SELF) -> int
+ncol: fn(a: SELF) -> int }`
 - **`Monoid`** `{ combine: (T, T) -> T, empty: T }`
+- **`ContinuousDistribution`** `= interface{ density: fn(a: SELF, b: num) -> num
+cdf: fn(a: SELF, b: num) -> num
+quantile: fn(a: SELF, b: num) -> num
+sample: fn(a: SELF, b: int) -> [#N, num] }`
+- **`DiscreteDistribution`** `= interface{ mass: fn(a: SELF, b: int) -> num
+cdf: fn(a: SELF, b: num) -> num
+quantile: fn(a: SELF, b: num) -> int
+sample: fn(a: SELF, b: int) -> [#N, int] }`
+- **`OnlineStatistic`** `= interface{ update_with: fn(a: SELF, b: X) -> SELF
+merge_with: fn(a: SELF, b: SELF) -> SELF
+finalize: fn(a: SELF) -> R }`
+- **`Predictor`** `= interface{ predict: fn(a: SELF, b: X) -> Y }`
+- **`Transformer`** `= interface{ fit: fn(a: SELF, b: X) -> SELF
+transform: fn(a: SELF, b: X) -> Y }`
+- **`Estimator`** `= interface{ fit: fn(a: SELF, b: X, c: Y) -> SELF
+predict: fn(a: SELF, b: X) -> Y }`
 

@@ -40,6 +40,10 @@ type Foldable<T> <- interface { fold_with: (Self, U, (U, T) -> U) -> U };
 # position. Law: `current` and `advance` are only defined when `has_next`.
 type Iterator<T> <- interface { has_next: (Self) -> bool, current: (Self) -> T, advance: (Self) -> Self };
 
+# A table. Every data frame satisfies it through `nrow` and `ncol`, declared on
+# `df[#N]{}` (rfcs/0000-methods-on-wider-types.md).
+type Tabular <- interface { nrow: (Self) -> int, ncol: (Self) -> int };
+
 # A record of functions, not an interface, so that one type can have several
 # monoids and an empty array can be folded (decision 0057). Laws: `combine` is
 # associative and `empty` is neutral on both sides. Annotate the binding:

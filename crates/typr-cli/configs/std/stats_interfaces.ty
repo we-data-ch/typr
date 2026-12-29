@@ -1,0 +1,36 @@
+# Interfaces for statistics (decision 0058).
+#
+# No primitive satisfies them, so they emit no R. The compiler checks the
+# signatures, not the laws stated below: they are the responsibility of the
+# author of the functions.
+
+# A distribution over real numbers. Laws: `density` is not negative and
+# integrates to 1; `cdf(d, x)` is its integral up to `x`, from 0 to 1 and never
+# decreasing; `quantile(d, p)` is the smallest `x` with `cdf(d, x) >= p`, for
+# `p` strictly between 0 and 1; `sample(d, n)` returns `n` values.
+type ContinuousDistribution <- interface {
+    density: (Self, num) -> num,
+    cdf: (Self, num) -> num,
+    quantile: (Self, num) -> num,
+    sample: (Self, int) -> [#N, num]
+};
+
+# A distribution over integers. Laws: `mass(d, k)` is P(X = k), not negative,
+# and sums to 1; `cdf(d, x)` is P(X <= x); `quantile(d, p)` is the smallest `k`
+# with `cdf(d, k) >= p`, for `p` strictly between 0 and 1; `sample(d, n)`
+# returns `n` values.
+type DiscreteDistribution <- interface {
+    mass: (Self, int) -> num,
+    cdf: (Self, num) -> num,
+    quantile: (Self, num) -> int,
+    sample: (Self, int) -> [#N, int]
+};
+
+# A statistic computed one observation `X` at a time, with a result `R`.
+# Immutable. Laws: `merge_with` is associative, and merging the statistics of
+# two sets of observations finalizes like the statistic of both.
+type OnlineStatistic<X, R> <- interface {
+    update_with: (Self, X) -> Self,
+    merge_with: (Self, Self) -> Self,
+    finalize: (Self) -> R
+};

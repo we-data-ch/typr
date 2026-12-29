@@ -1,0 +1,10 @@
+type Mean <- list { n: num, total: num };
+let update_with <- fn(s: Mean, x: num): Mean { Mean:{ n = s$n + 1.0, total = s$total + x } };
+let merge_with <- fn(a: Mean, b: Mean): Mean { Mean:{ n = a$n + b$n, total = a$total + b$total } };
+let finalize <- fn(s: Mean): num { s$total / s$n };
+
+let observe <- fn(s: OnlineStatistic<num, num>@S, x: num, y: num): num {
+    s.update_with(x).merge_with(s.update_with(y)).finalize()
+};
+
+if (observe(Mean:{ n = 0.0, total = 0.0 }, 2.0, 4.0) == 3.0) { print("mean computed"); };

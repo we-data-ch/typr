@@ -1,0 +1,8 @@
+title = "Every data frame is Tabular"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-29"
+origin = "perso"
+checked = false
+test = false

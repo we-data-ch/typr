@@ -1,0 +1,13 @@
+type Uni <- list { lo: num, hi: num };
+let density <- fn(d: Uni, x: num): num { 1.0 / (d$hi - d$lo) };
+let cdf <- fn(d: Uni, x: num): num { (x - d$lo) / (d$hi - d$lo) };
+let quantile <- fn(d: Uni, p: num): num { d$lo + p * (d$hi - d$lo) };
+let sample <- fn(d: Uni, n: int): [#N, num] { [d$lo, d$hi] };
+
+let at_median <- fn(d: ContinuousDistribution): num {
+    let m: num <- d.quantile(0.5);
+    d.density(m) + d.cdf(m)
+};
+
+let u <- Uni:{ lo = 0.0, hi = 4.0 };
+if (at_median(u) == 0.75) { print("median read"); };

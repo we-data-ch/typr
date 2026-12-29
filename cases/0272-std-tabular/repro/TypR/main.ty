@@ -1,0 +1,6 @@
+type Frame <- df[#N]{ a: int };
+let cells <- fn(t: Tabular@T): int { t.nrow() * t.ncol() };
+
+let f: Frame <- data_frame(a = [1, 2, 3]);
+if (cells(f) == 3) { print("alias counted"); };
+if (cells(data_frame(a = [1, 2], b = ["x", "y"])) == 4) { print("bare frame counted"); };

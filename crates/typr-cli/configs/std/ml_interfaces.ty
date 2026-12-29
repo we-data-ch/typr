@@ -1,0 +1,15 @@
+# Interfaces for machine learning (decision 0058).
+#
+# No primitive satisfies them, so they emit no R. `fit` returns a fitted value
+# and leaves its argument unchanged.
+
+# A fitted model: a prediction `Y` for an input `X`.
+type Predictor<X, Y> <- interface { predict: (Self, X) -> Y };
+
+# A transformation learned from data `X`. Law: `transform` is only meaningful
+# on a value returned by `fit`.
+type Transformer<X, Y> <- interface { fit: (Self, X) -> Self, transform: (Self, X) -> Y };
+
+# A model learned from inputs `X` and targets `Y`. It is also a `Predictor<X, Y>`.
+# Law: `predict` is only meaningful on a value returned by `fit`.
+type Estimator<X, Y> <- interface { fit: (Self, X, Y) -> Self, predict: (Self, X) -> Y };

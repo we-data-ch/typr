@@ -1,0 +1,8 @@
+type Line <- list { slope: num };
+let fit <- fn(m: Line, x: num, y: num): Line { Line:{ slope = y / x } };
+let predict <- fn(m: Line, x: num): num { m$slope * x };
+
+let train <- fn(e: Estimator<num, num>@E, x: num, y: num): Estimator<num, num>@E { e.fit(x, y) };
+let ask <- fn(m: Predictor<num, num>, x: num): num { m.predict(x) };
+
+if (ask(train(Line:{ slope = 0.0 }, 2.0, 6.0), 5.0) == 15.0) { print("estimated"); };

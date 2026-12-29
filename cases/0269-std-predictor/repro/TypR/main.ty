@@ -1,0 +1,6 @@
+type Line <- list { slope: num };
+let predict <- fn(m: Line, x: num): num { m$slope * x };
+
+let ask <- fn(m: Predictor<num, num>, x: num): num { m.predict(x) };
+
+if (ask(Line:{ slope = 3.0 }, 5.0) == 15.0) { print("predicted"); };

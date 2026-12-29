@@ -1,17 +1,20 @@
 # Plan : interfaces de la bibliothèque standard
 
 Établi le 2026-12-29 sur la branche `project-contracts`, compilateur 0.7.1, à partir de
-`std_interfaces.md`. Rien n'est encore implémenté. Les états ci-dessous viennent de programmes exécutés
+`std_interfaces.md`. Les étapes 1 à 5 sont implémentées. Les états ci-dessous viennent de programmes exécutés
 jusqu'à R, pas d'une lecture du code.
 
 ## Reprendre ici
 
-1. Lire ce fichier, puis `typr decision show 0056`, `0057` et `0034`.
+1. Lire ce fichier, puis `typr decision show 0056`, `0057`, `0058` et `0034`.
 2. Rejouer les cas pour vérifier que l'état n'a pas changé :
-   `for n in 0235 0236 0242 0243 0244 0246 0247 0249 0252 0253 0254 0255 0256 0257 0258 0259 0260 0261 0262 0263 0264 0265; do target/debug/typr case run $n; done`
+   `for n in 0235 0236 0242 0243 0244 0246 0247 0249 0252 0253 0254 0255 0256 0257 0258 0259 0260 0261 0262 0263 0264 0265 0266 0267 0268 0269 0270 0271 0272 0273 0274; do target/debug/typr case run $n; done`
    (tous `PASS`).
-3. Les étapes 1 à 3 sont terminées (3 non commitée). Commencer à l'étape 4. La documentation de
-   `typr.github.io` reste à faire pour les étapes 1 à 3.
+3. Les étapes 1 à 5 sont terminées (4 et 5 non commitées). La documentation de `typr.github.io` est à
+   jour pour les étapes 1 à 5, non commitée dans le dépôt du site. Les mentions « À reporter dans la
+   documentation du site » ci-dessous sont donc traitées. Restent : les RFC en brouillon
+   (`int-division-returns-num`, `generic-comparison-needs-bound`) et `VectorLike`, `MatrixLike`, qui
+   attendent une décision.
 
 ## Décisions prises
 
@@ -25,6 +28,7 @@ jusqu'à R, pas d'une lecture du code.
 - **`add`, `minus`, `mul`, `div` sont supprimées de la std** (validé le 2026-12-29) : les opérateurs
   existent déjà.
 
+- **RFC `methods-on-wider-types` accepté** (2026-12-29) : voir l'étape 5.
 - **RFC `parametrized-interfaces` accepté** (2026-12-29) : génériques de méthode implicites ; `I<Any>` sans
   turbofish.
 
@@ -38,7 +42,7 @@ jusqu'à R, pas d'une lecture du code.
 | Méthode avec son propre générique (0244) | |
 | `[#N, T]` en premier paramètre, à l'exécution (0235) | |
 | `Self` dans `Option<Self>` ou `Step<Self>` (0241) | Un tableau brut ne satisfait aucune interface ; un alias, si |
-| Interface sur un alias de data frame, avec une méthode écrite pour cet alias | `nrow` de la std ne rend pas un data frame `Tabular` |
+| Méthode héritée d'un record ou data frame plus large ; data frames `Tabular` (0272, 0273) | Pas de méthode héritée pour les primitives, unions et tableaux |
 | Interface `@pub` exportée d'un module puis importée par `use` | `int` et `num` mélangés (`1 / 2.0`) sont refusés (sans cas) |
 | `1 / 2` est un `num` ; `int` ne satisfait pas `Fractional` (0252) | `I<A, B>(x)` ne se parse pas (un seul paramètre, sans cas) |
 | Un retour `-> Self` est vérifié (0253) | |
@@ -160,14 +164,44 @@ testée. `for` sur un `Iterator<T>` demande un RFC séparé.
 
 ## Étape 4 : modules hors du noyau
 
-- `stats` : `Distribution` et `OnlineStatistic` (`update_with`, `merge_with`, `finalize`). Elles
-  marchent dès maintenant en `num` ; l'étape 3 permet de les généraliser. Séparer les lois
-  discrètes et continues.
-- `ml` : `Predictor<X, Y>`, `Transformer<X, Y>`, `Estimator<X, Y>`, maintenant possibles.
-- `Tabular` : comprendre d'abord pourquoi `nrow` de la std ne compte pas comme méthode d'un data frame.
-- `VectorLike`, `MatrixLike` : bloquées sur les tableaux bruts, car le lifting ne satisfait jamais une
-  interface. Changer cela demande une décision.
-- Le mode de distribution de ces modules reste à définir.
+Fait le 2026-12-29. Emplacement tranché par le mainteneur (décision 0058, acceptée) : dans la std, en
+fichiers séparés toujours chargés (`stats_interfaces.ty`, `ml_interfaces.ty`), faute de module std
+optionnel. Cas 0266 à 0271, un par interface, `fixed`.
+
+| Interface | Forme |
+|---|---|
+| `ContinuousDistribution` | `density`, `cdf`, `quantile` : `(Self, num) -> num` ; `sample: (Self, int) -> [#N, num]` |
+| `DiscreteDistribution` | `mass: (Self, int) -> num` ; `cdf`, `quantile -> int`, `sample -> [#N, int]` |
+| `OnlineStatistic<X, R>` | `update_with: (Self, X) -> Self`, `merge_with: (Self, Self) -> Self`, `finalize: (Self) -> R` |
+| `Predictor<X, Y>` | `predict: (Self, X) -> Y` |
+| `Transformer<X, Y>` | `fit: (Self, X) -> Self`, `transform: (Self, X) -> Y` |
+| `Estimator<X, Y>` | `fit: (Self, X, Y) -> Self`, `predict: (Self, X) -> Y` (donc aussi un `Predictor`) |
+
+- Aucune primitive ne les satisfait : aucun R émis. Un type utilisateur du même nom prend le dessus
+  (vérifié à la main avec `Predictor`).
+- Les lois sont en commentaires dans les deux fichiers.
+- Un retour borné s'écrit `Estimator<X, Y>@E`, pas `E` (« both a free generic and a bound id »).
+
+`Tabular` n'a pas pu être ajoutée à cette étape : voir l'étape 5.
+
+`VectorLike`, `MatrixLike` : toujours bloquées sur les tableaux bruts, car le lifting ne satisfait jamais
+une interface. Changer cela demande une décision.
+
+## Étape 5 : méthodes d'un type plus large, `Tabular`
+
+Fait le 2026-12-29, selon `rfcs/0000-methods-on-wider-types.md` (accepté).
+
+- Un record ou un data frame sans méthode propre prend celle d'un record ou data frame plus large
+  (`wider_method`, `interface_satisfaction.rs`). La méthode propre gagne, puis la plus étroite ; deux
+  méthodes sans lien n'en donnent aucune.
+- Plus restreint que le brouillon initial : `Any`, génériques, interfaces, unions, primitives et tableaux
+  ne participent pas, faute de vérification à l'exécution.
+- Le type de retour n'est pas réécrit : `-> Self` n'est pas satisfait par une méthode héritée.
+- R émis inchangé.
+- `Tabular` (`nrow`, `ncol`) est dans `interfaces.ty`. Cas 0272 à 0274, `fixed`.
+- Vérifié : `typr case run` donne `PASS=199`, `REGRESS=41` ; mêmes échecs de `cargo test --workspace`.
+- Site : `interfaces.md` et `stdlib.md` complétées, leurs exemples passent. `npm run check:examples`
+  signale 9 blocs en échec dans d'autres fichiers, non examinés.
 
 ## Écarté ou reporté
 
@@ -192,6 +226,9 @@ testée. `for` sur un `Iterator<T>` demande un RFC séparé.
 
 ## Points annexes
 
+- Vérifié après l'étape 4 : `typr case run` donne `PASS=196`, `REGRESS=41` (même nombre qu'avant). Les
+  échecs de `cargo test --workspace` sont ceux déjà connus ; les deux de `standard_library::tests` sont
+  les mêmes sans la modification.
 - Vérifié après l'étape 3 : mêmes échecs de `cargo test --workspace` qu'avant et mêmes 41 `REGRESS` qu'à
   `9ab3dbd` (`PASS=190`). `typr ledger check` échoue avec les deux mêmes erreurs sur `9ab3dbd` (`spec.lock`,
   témoin 0046).
