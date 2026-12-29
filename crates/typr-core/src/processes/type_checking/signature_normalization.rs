@@ -20,6 +20,7 @@ use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::processes::type_checking::facets;
+use crate::processes::type_checking::interface_satisfaction::{has_open_generic, match_interface};
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::Context;
 use crate::Type;
@@ -133,9 +134,10 @@ fn rename_anonymous(params: &[ArgumentType], ret: &Type) -> (Vec<ArgumentType>, 
 fn desugar_bare_interfaces(context: &Context, typ: &Type) -> Type {
     rewrite(typ, &mut |t| match t {
         Type::Bounded(..) => Some(t.clone()),
-        Type::Alias(name, args, _, h) if args.is_empty() => facets::interface_facet(context, t)
+        // One shared variable per interface and arguments.
+        Type::Alias(_, _, _, h) => facets::interface_facet(context, t)
             .is_some()
-            .then(|| Type::Bounded(name.clone(), Box::new(t.clone()), h.clone())),
+            .then(|| Type::Bounded(t.pretty(), Box::new(t.clone()), h.clone())),
         _ => None,
     })
 }
@@ -381,6 +383,23 @@ fn with_rows_of(concrete: Type, bound: &Type) -> Type {
     }
 }
 
+/// Infers the arguments of a parametrized interface from `concrete`, and
+/// refuses a generic that two arguments read differently.
+fn bind_arguments(
+    context: &Context,
+    concrete: &Type,
+    methods: &std::collections::HashSet<ArgumentType>,
+    generics: &mut std::collections::HashMap<String, Type>,
+) -> bool {
+    let Ok(found) = match_interface(context, concrete, methods) else {
+        return false;
+    };
+    found.into_iter().all(|(name, typ)| {
+        let previous = generics.entry(name).or_insert_with(|| typ.clone());
+        same_type(previous, &typ, context)
+    })
+}
+
 /// Binds every `Bounded` in `param` against the matching part of `concrete`.
 /// Shapes that do not line up are left to the regular filters.
 fn bind_ids(
@@ -390,11 +409,21 @@ fn bind_ids(
     context: &Context,
     binds: &mut Vec<(String, Type, usize)>,
     clash: &mut Option<IdClash>,
+    generics: &mut std::collections::HashMap<String, Type>,
 ) -> bool {
     match param {
         Type::Bounded(id, bound, _) => {
-            if !concrete.is_subtype_raw(&reduce_type(context, bound), context) {
+            let reduced_bound = reduce_type(context, bound);
+            if !concrete.is_subtype_raw(&reduced_bound, context) {
                 return false;
+            }
+            // `Iter<T>`: the methods of the argument say what `T` is.
+            if let (Type::Alias(_, args, ..), Some(methods)) =
+                (&**bound, facets::interface_facet(context, &reduced_bound))
+            {
+                if args.iter().any(has_open_generic) && !bind_arguments(context, concrete, &methods, generics) {
+                    return false;
+                }
             }
             // A literal argument binds the id to its general type (`3` → `int`),
             // as for a free generic: `f(3, 5)` must not clash on `3` vs `5`.
@@ -423,23 +452,28 @@ fn bind_ids(
                 }
             }
         }
+        // A module exports its signatures reduced: `Iter<T>` arrives as its methods.
+        Type::Interface(methods, _) => {
+            !methods.iter().any(|m| has_open_generic(&m.get_type()))
+                || bind_arguments(context, concrete, methods, generics)
+        }
         Type::Vec(_, _, elem_p, _) => match reduce_type(context, concrete) {
-            Type::Vec(_, _, elem_c, _) => bind_ids(&elem_c, elem_p, arg, context, binds, clash),
+            Type::Vec(_, _, elem_c, _) => bind_ids(&elem_c, elem_p, arg, context, binds, clash, generics),
             _ => true,
         },
         Type::Tuple(ps, _) => match reduce_type(context, concrete) {
             Type::Tuple(cs, _) if cs.len() == ps.len() => cs
                 .iter()
                 .zip(ps.iter())
-                .all(|(c, p)| bind_ids(c, p, arg, context, binds, clash)),
+                .all(|(c, p)| bind_ids(c, p, arg, context, binds, clash, generics)),
             _ => true,
         },
         Type::Function(ps, rp, _) => match reduce_type(context, concrete) {
             Type::Function(cs, rc, _) if cs.len() == ps.len() => {
                 cs.iter()
                     .zip(ps.iter())
-                    .all(|(c, p)| bind_ids(&c.get_type(), &p.get_type(), arg, context, binds, clash))
-                    && bind_ids(&rc, rp, arg, context, binds, clash)
+                    .all(|(c, p)| bind_ids(&c.get_type(), &p.get_type(), arg, context, binds, clash, generics))
+                    && bind_ids(&rc, rp, arg, context, binds, clash, generics)
             }
             _ => true,
         },
@@ -465,7 +499,7 @@ pub fn instantiate_at_call(
     let mut candidate = false;
     for p in params {
         visit(p, &mut |t| {
-            candidate |= matches!(t, Type::Alias(..) | Type::Bounded(..)) || is_bare_record(t)
+            candidate |= matches!(t, Type::Alias(..) | Type::Bounded(..) | Type::Interface(..)) || is_bare_record(t)
         });
     }
     if !candidate {
@@ -487,17 +521,31 @@ pub fn instantiate_at_call(
     let shared = occurrences
         .iter()
         .any(|id| occurrences.iter().filter(|other| *other == id).count() > 1);
-    if !declared && !shared && !tied_records {
+    // `Iter<T>`, `Iter<char>`: the arguments are inferred or checked here.
+    let parametrized = norm_params
+        .iter()
+        .flat_map(bounded_occurrences)
+        .any(|(_, bound, _)| matches!(&bound, Type::Alias(_, args, ..) if !args.is_empty()));
+    let mut exported = false;
+    for p in &norm_params {
+        visit(p, &mut |t| {
+            if let Type::Interface(methods, _) = t {
+                exported |= methods.iter().any(|m| has_open_generic(&m.get_type()));
+            }
+        });
+    }
+    if !declared && !shared && !tied_records && !parametrized && !exported {
         return CallInstance::NotBounded;
     }
 
     let mut binds = Vec::new();
     let mut clash = None;
+    let mut generics = std::collections::HashMap::new();
     if !arg_types
         .iter()
         .zip(norm_params.iter())
         .enumerate()
-        .all(|(i, (arg, param))| bind_ids(arg, param, i, context, &mut binds, &mut clash))
+        .all(|(i, (arg, param))| bind_ids(arg, param, i, context, &mut binds, &mut clash, &mut generics))
     {
         return match clash {
             Some(c) => CallInstance::Clash(c),
@@ -512,6 +560,7 @@ pub fn instantiate_at_call(
                 .map(|(_, concrete, _)| with_rows_of(concrete.clone(), bound))
                 .unwrap_or_else(|| (**bound).clone()),
         ),
+        Type::Generic(name, _) => generics.get(name).cloned(),
         _ => None,
     };
     let new_params = norm_params.iter().map(|p| rewrite(p, &mut subst)).collect();

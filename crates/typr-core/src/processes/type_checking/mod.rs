@@ -31,7 +31,7 @@ pub mod vectorizability;
 use crate::components::context::config::Target;
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
-use crate::components::error_message::type_error::TypeError;
+use crate::components::error_message::type_error::{Explained, TypeError};
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::argument_value::ArgumentValue;
 use crate::components::language::array_lang::ArrayLang;
@@ -283,6 +283,64 @@ pub fn eval(context: &Context, expr: &Lang) -> TypeContext {
     }
 }
 
+/// RFC parametrized interfaces: a parameter no method mentions could never be
+/// checked nor inferred, and a method generic found only in a return type has
+/// nothing to be chosen from.
+fn validate_interface_generics(
+    interface: &str,
+    params: &HashSet<String>,
+    methods: &std::collections::HashSet<ArgumentType>,
+    h: &HelpData,
+) -> Vec<TypRError> {
+    let generics_of = |typ: &Type| {
+        let mut names = HashSet::new();
+        signature_normalization::visit(typ, &mut |t| {
+            if let Type::Generic(name, _) = t {
+                names.insert(name.clone());
+            }
+        });
+        names
+    };
+    let mut used = HashSet::new();
+    let mut errors = Vec::new();
+    let mut methods: Vec<&ArgumentType> = methods.iter().collect();
+    methods.sort_by_key(|m| m.get_argument_str());
+    for method in methods {
+        used.extend(generics_of(&method.get_type()));
+        let Type::Function(args, ret, _) = method.get_type() else {
+            continue;
+        };
+        let taken: HashSet<String> = args.iter().flat_map(|a| generics_of(&a.get_type())).collect();
+        let mut only_returned: Vec<String> = generics_of(&ret)
+            .into_iter()
+            .filter(|g| g != "Self" && !params.contains(g) && !taken.contains(g))
+            .collect();
+        only_returned.sort();
+        errors.extend(only_returned.into_iter().map(|g| {
+            TypRError::Type(TypeError::InterfaceDeclaration(Explained::new(
+                format!(
+                    "Generic `{g}` of method `{}` only appears in its return type",
+                    method.get_argument_str()
+                ),
+                "A call has nothing to choose it from",
+                format!("Take a `{g}` as argument, or list it: `type {interface}<{g}> <- interface ...`."),
+                h,
+            )))
+        }));
+    }
+    let mut unused: Vec<&String> = params.iter().filter(|p| !used.contains(*p)).collect();
+    unused.sort();
+    errors.extend(unused.into_iter().map(|p| {
+        TypRError::Type(TypeError::InterfaceDeclaration(Explained::new(
+            format!("Parameter `{p}` of interface `{interface}` is not used by any method"),
+            "It could never be checked nor inferred",
+            "Remove it, or use it in the signature of a method.",
+            h,
+        )))
+    }));
+    errors
+}
+
 #[inline(never)]
 fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
     let Lang::Alias {
@@ -339,6 +397,10 @@ fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
             missing_generics,
             typ.clone(),
         )));
+    }
+
+    if let Type::Interface(methods, _) = typ {
+        errors.extend(validate_interface_generics(&var.get_name(), &params_set, methods, h));
     }
 
     // An alias-to-alias target that isn't in scope (e.g. `type Distance

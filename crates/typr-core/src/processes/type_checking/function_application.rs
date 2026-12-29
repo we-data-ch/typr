@@ -1525,6 +1525,38 @@ fn receiver_error(
     types: &[Type],
     h: &HelpData,
 ) -> Option<TypeError> {
+    // An argument that is not the parametrized interface asked for says why.
+    for sig in signatures.iter().filter(|sig| sig.get_param_types().len() == types.len()) {
+        for (arg, param) in types.iter().zip(sig.get_param_types()) {
+            let bound = match &param {
+                Type::Bounded(_, bound, _) => (**bound).clone(),
+                other => other.clone(),
+            };
+            // A plain interface only needs it when a method has its own generic.
+            let explained = match &bound {
+                Type::Alias(_, args, ..) => {
+                    !args.is_empty()
+                        || facets::interface_facet(context, &bound).is_some_and(|methods| {
+                            methods
+                                .iter()
+                                .any(|m| interface_satisfaction::has_open_generic(&m.get_type()))
+                        })
+                }
+                _ => false,
+            };
+            if !explained {
+                continue;
+            }
+            if let Some((text, help)) = interface_satisfaction::explain_mismatch(context, arg, &bound) {
+                return Some(TypeError::InterfaceMismatch(Explained::new(
+                    text,
+                    format!("In this call to '{name}'"),
+                    help,
+                    h,
+                )));
+            }
+        }
+    }
     let first = types.first()?;
     let receivers: Vec<Type> = signatures
         .iter()
@@ -2041,7 +2073,20 @@ pub fn function_application(context: &Context, fn_var_name: &Lang, values: &[Lan
         if let Ok(var) = Var::try_from(fn_var_name.clone()) {
             if let Some(alias_type) = context.get_type_from_aliases(&Var::from_name(&var.get_name())) {
                 if let Some(required_methods) = facets::interface_facet(context, &alias_type) {
-                    return interface_constructor_call(context, &var.get_name(), &required_methods, &values[0], h);
+                    // `I<char>(x)` checks the argument too; `I(x)` leaves it open.
+                    let written = var.get_type();
+                    let args = match context.get_matching_alias_signature(&Var::from_name(&var.get_name())) {
+                        Some((_, params)) if params.len() == 1 && !matches!(written, Type::Empty(_)) => vec![written],
+                        _ => Vec::new(),
+                    };
+                    let interface = Type::Alias(var.get_name(), args.clone(), false, h.clone());
+                    let required_methods = if args.is_empty() {
+                        required_methods
+                    } else {
+                        facets::interface_facet(context, &reduce_type(context, &interface))
+                            .unwrap_or(required_methods)
+                    };
+                    return interface_constructor_call(context, interface, &required_methods, &values[0], h);
                 }
             }
         }
@@ -2099,7 +2144,7 @@ fn extend_result_type(context: &Context, vector: &Lang, h: &HelpData) -> Option<
 /// type-checking can continue.
 fn interface_constructor_call(
     context: &Context,
-    interface_name: &str,
+    interface_typ: Type,
     required_methods: &std::collections::HashSet<ArgumentType>,
     argument: &Lang,
     h: &HelpData,
@@ -2109,7 +2154,6 @@ fn interface_constructor_call(
     if let Err(err) =
         interface_satisfaction::check_interface_satisfaction(&arg_tc.context, &arg_tc.value, required_methods)
     {
-        let interface_typ = Type::Alias(interface_name.to_string(), vec![], false, h.clone());
         errors.push(TypRError::Type(match err {
             interface_satisfaction::InterfaceSatisfactionError::Missing(names) => {
                 TypeError::InterfaceNotSatisfied(arg_tc.value.clone(), interface_typ, names, h.clone())

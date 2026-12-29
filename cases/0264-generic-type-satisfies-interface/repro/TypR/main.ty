@@ -1,0 +1,9 @@
+type Boxy<T> <- interface { get_it: (Self) -> T };
+type Box<T> <- list { v: T };
+let get_it <- fn(b: Box<T>): T { b$v };
+let read <- fn(a: Boxy<T>): T { a.get_it() };
+
+let n: int <- read(Box:{ v = 1 });
+let s: char <- read(Box:{ v = "a" });
+if (n == 1) { print("box int read"); };
+if (s == "a") { print("box char read"); };

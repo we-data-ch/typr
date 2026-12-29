@@ -1,0 +1,10 @@
+type Bag <- list { a: int, b: int };
+let fold_with <- fn(s: Bag, z: U, f: (U, int) -> U): U { f(f(z, s$a), s$b) };
+
+let total <- fn(s: Foldable<int>): int { s.fold_with(0, fn(acc: int, x: int): int { acc + x }) };
+let count <- fn(s: Foldable<T>): int { s.fold_with(0, fn(acc: int, x: T): int { acc + 1 }) };
+let show <- fn(s: Foldable<int>): char { s.fold_with("sum", fn(acc: char, x: int): char { acc }) };
+
+let bag <- Bag:{ a = 1, b = 2 };
+if (total(bag) == 3 and count(bag) == 2) { print("int folded"); };
+if (show(bag) == "sum") { print("char folded"); };

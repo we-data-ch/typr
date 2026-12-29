@@ -1,7 +1,7 @@
-- **Status:** draft
+- **Status:** accepted
 - **RFC PR:** we-data-ch/typr#0000
 - **Tracking issue:** —
-- **Implemented in:** not yet
+- **Implemented in:** unreleased (after 0.7.1)
 - **Start date:** 2026-12-29
 
 # Parametrized interfaces and generic interface methods
@@ -242,15 +242,20 @@ position, and gives `X = Any` when `X` is inferred.
   users of its collections met first.
 - **TypeScript.** Structural generic interfaces, with variance deduced from the members, as here.
 
-## Unresolved questions
+## Resolved questions
 
-1. **Method generics: implicit or declared?** This RFC infers them. Writing `fold_with<U>: (...)` would
-   catch a forgotten `<T>`, at the cost of new syntax. Recommendation: implicit, with a hint in the error
-   when the name could have been a parameter.
-2. **`T` that is an array.** Whether `Iter<[2, int]>` keeps the length when inferred should be tested
-   during implementation.
-3. **`I<Any>` and turbofish.** Decision 0054 (proposed) requires a turbofish to pass `Any` to a typed
-   function. Should a call through `I<Any>` require it too?
+Settled by the maintainer on 2026-12-29, when the RFC was accepted.
+
+1. **Method generics are implicit.** Every generic that is not a parameter belongs to its method.
+2. **`I<Any>` needs no turbofish.** Reopen this if decision 0054 is accepted.
+
+Still open: whether `Iter<[2, int]>` keeps the length when inferred was not tested.
+
+## Implementation notes
+
+- The constructor `I<A>(x)` checks its argument for one parameter only: `I<A, B>(x)` does not parse.
+- A module exports its signatures reduced, so two parameters of the same interface are not tied through `use`,
+  and a refused call gets the general message.
 
 ## Future possibilities
 
@@ -264,13 +269,13 @@ Blocking bugs, to fix first: cases 0234 (a bound does not satisfy itself), 0235 
 time) and 0241 (`Self` inside another type).
 
 - [x] `cases/0243-parametrized-interface-argument-checked/` and
-      `cases/0244-interface-method-with-own-generic/`, both `open`
-- [ ] Substitution of the arguments, and opaque method generics:
+      `cases/0244-interface-method-with-own-generic/`, both `fixed`
+- [x] Substitution of the arguments, and opaque method generics:
       `type_checking/interface_satisfaction.rs`, and the interface arm of `is_subtype_raw`
-- [ ] Inference at the call: `type_checking/function_application.rs`
-- [ ] Shared variable per interface and arguments: `type_checking/signature_normalization.rs`
-- [ ] Refused declarations and error messages
-- [ ] A case for `Box<T>` satisfying an interface
+- [x] Inference at the call: `type_checking/function_application.rs`
+- [x] Shared variable per interface and arguments: `type_checking/signature_normalization.rs`
+- [x] Refused declarations and error messages
+- [x] A case for `Box<T>` satisfying an interface
 - [ ] `syntaxe.md` updated in both copies (this repo and `typr.github.io`)
 - [ ] Documentation PR on `we-data-ch/typr.github.io`, landing in the same release
-- [ ] `Implemented in:` filled in above
+- [x] `Implemented in:` filled in above

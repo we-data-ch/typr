@@ -1,0 +1,13 @@
+type Count <- list { n: int };
+let has_next <- fn(c: Count): bool { c$n > 0 };
+let current <- fn(c: Count): int { c$n };
+let advance <- fn(c: Count): Count { Count:{ n = c$n - 1 } };
+
+let head <- fn(it: Iterator<T>): T { it.current() };
+let sum_two <- fn(it: Iterator<int>): int {
+    if (it.has_next()) { it.current() + it.advance().current() } else { 0 }
+};
+
+let h: int <- head(Count:{ n = 3 });
+if (h == 3) { print("head read"); };
+if (sum_two(Count:{ n = 3 }) == 5) { print("sum iterated"); };

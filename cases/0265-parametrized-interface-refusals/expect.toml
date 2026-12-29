@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "Parameter `U` of interface"
+[[rule]]
+file = "@run"
+must_contain = "only appears in its return type"
+[[rule]]
+file = "@run"
+must_contain = "for every `U`"

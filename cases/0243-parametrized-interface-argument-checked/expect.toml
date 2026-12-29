@@ -3,4 +3,4 @@ file = "@run"
 must_not_contain = "match type T"
 [[rule]]
 file = "@run"
-must_contain = "No signature of function 'wrong'"
+must_contain = "is not a `Boxy<char>`"

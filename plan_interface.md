@@ -8,10 +8,10 @@ jusqu'à R, pas d'une lecture du code.
 
 1. Lire ce fichier, puis `typr decision show 0056`, `0057` et `0034`.
 2. Rejouer les cas pour vérifier que l'état n'a pas changé :
-   `for n in 0235 0236 0242 0243 0246 0247 0249 0252 0253 0254 0255 0256 0257 0258 0259 0260 0261; do target/debug/typr case run $n; done`
-   (seul 0243 est `OPEN`).
-3. Commencer à l'étape 3, qui attend d'abord le mainteneur : accepter ou amender
-   `rfcs/0000-parametrized-interfaces.md`. Les étapes 1 et 2 sont terminées (2 non commitée).
+   `for n in 0235 0236 0242 0243 0244 0246 0247 0249 0252 0253 0254 0255 0256 0257 0258 0259 0260 0261 0262 0263 0264 0265; do target/debug/typr case run $n; done`
+   (tous `PASS`).
+3. Les étapes 1 à 3 sont terminées (3 non commitée). Commencer à l'étape 4. La documentation de
+   `typr.github.io` reste à faire pour les étapes 1 à 3.
 
 ## Décisions prises
 
@@ -25,7 +25,8 @@ jusqu'à R, pas d'une lecture du code.
 - **`add`, `minus`, `mul`, `div` sont supprimées de la std** (validé le 2026-12-29) : les opérateurs
   existent déjà.
 
-Brouillon, donc pas encore une contrainte : `rfcs/0000-parametrized-interfaces.md`.
+- **RFC `parametrized-interfaces` accepté** (2026-12-29) : génériques de méthode implicites ; `I<Any>` sans
+  turbofish.
 
 ## État vérifié
 
@@ -33,16 +34,15 @@ Brouillon, donc pas encore une contrainte : `rfcs/0000-parametrized-interfaces.m
 |---|---|
 | Interfaces d'opérateurs (`+`, `-`, `*`, `<`) sur `int`, `num` et les records | `unique` sur un tableau de records littéraux avec un `eq` utilisateur (sans cas) |
 | `Eq` et `Ord` sur `int`, `num`, `char`, `bool` (0236) | |
-| Composition par `&` (`Additive & Multiplicative`, `Eq & Autre`) | Argument de type d'une interface : ignoré, non inféré (0243) |
+| Composition par `&` (`Additive & Multiplicative`, `Eq & Autre`) | |
 | Méthode avec son propre générique (0244) | |
 | `[#N, T]` en premier paramètre, à l'exécution (0235) | |
 | `Self` dans `Option<Self>` ou `Step<Self>` (0241) | Un tableau brut ne satisfait aucune interface ; un alias, si |
 | Interface sur un alias de data frame, avec une méthode écrite pour cet alias | `nrow` de la std ne rend pas un data frame `Tabular` |
 | Interface `@pub` exportée d'un module puis importée par `use` | `int` et `num` mélangés (`1 / 2.0`) sont refusés (sans cas) |
-| `1 / 2` est un `num` ; `int` ne satisfait pas `Fractional` (0252) | |
+| `1 / 2` est un `num` ; `int` ne satisfait pas `Fractional` (0252) | `I<A, B>(x)` ne se parse pas (un seul paramètre, sans cas) |
 | Un retour `-> Self` est vérifié (0253) | |
-
-La checklist `INTERFACE_CASES_CHECKLIST.md` coche 0243, mais ce cas est toujours `OPEN`.
+| Arguments d'interface vérifiés et inférés (0243), type générique conforme (0264) | |
 
 ## Étape 1 : le socle
 
@@ -141,23 +141,29 @@ Primitives conformes (`int`, `num`, `char`, `bool`, sauf mention) :
 
 ## Étape 3 : interfaces paramétrées (0243)
 
-1. Le mainteneur accepte ou amende `rfcs/0000-parametrized-interfaces.md`. Trois questions y restent
-   ouvertes : génériques de méthode implicites ou déclarés, longueur des tableaux, `I<Any>`.
-2. Implémenter : substitution (`interface_satisfaction.rs` et le bras interface de `is_subtype_raw`),
-   puis inférence (`function_application.rs`), puis variable partagée (`signature_normalization.rs`).
-3. Ajouter à la std :
-   - `Foldable<T>` : `{ fold_with: (Self, U, (U, T) -> U) -> U }` ;
-   - `Iterator<T>` : `{ has_next: (Self) -> bool, current: (Self) -> T, advance: (Self) -> Self }`.
-     Cette forme immuable fonctionne déjà avec `int` à la place de `T`.
+Fait le 2026-12-29, selon `rfcs/0000-parametrized-interfaces.md`.
 
-`for` sur un `Iterator<T>` demande un RFC séparé.
+- Les arguments sont substitués dans les méthodes (`instantiate_interface`). Un générique de méthode est
+  marqué `U'` et reste opaque : une implémentation qui n'accepte que `int` est refusée.
+- `match_interface` (`interface_satisfaction.rs`) infère `T` à partir des méthodes de l'argument, y compris
+  pour un type générique (`Box<T>`) et à travers l'export d'un module.
+- `I` et `I<A>` sans suffixe partagent une variable par interface **et** arguments.
+- Déclarations refusées (nouveau code T087) : paramètre inutilisé, générique de méthode présent seulement
+  dans le retour. Un appel refusé dit quelle méthode ne convient pas (T042).
+- `Foldable<T>` et `Iterator<T>` sont dans `interfaces.ty` (0262, 0263). Aucune primitive ne les satisfait.
+- R émis inchangé.
+- À reporter dans la documentation du site (ajout et rupture : un mauvais argument d'interface est refusé).
+
+Limites : dans un module exporté, deux paramètres de la même interface ne sont pas liés, et l'appel refusé
+garde le message général. La conservation de la longueur d'un tableau inféré (`Iter<[2, int]>`) n'est pas
+testée. `for` sur un `Iterator<T>` demande un RFC séparé.
 
 ## Étape 4 : modules hors du noyau
 
 - `stats` : `Distribution` et `OnlineStatistic` (`update_with`, `merge_with`, `finalize`). Elles
-  marchent dès maintenant en `num` ; attendre l'étape 3 pour les généraliser. Séparer les lois
+  marchent dès maintenant en `num` ; l'étape 3 permet de les généraliser. Séparer les lois
   discrètes et continues.
-- `ml` : `Predictor<X, Y>`, `Transformer<X, Y>`, `Estimator<X, Y>`, après l'étape 3.
+- `ml` : `Predictor<X, Y>`, `Transformer<X, Y>`, `Estimator<X, Y>`, maintenant possibles.
 - `Tabular` : comprendre d'abord pourquoi `nrow` de la std ne compte pas comme méthode d'un data frame.
 - `VectorLike`, `MatrixLike` : bloquées sur les tableaux bruts, car le lifting ne satisfait jamais une
   interface. Changer cela demande une décision.
@@ -186,6 +192,9 @@ Primitives conformes (`int`, `num`, `char`, `bool`, sauf mention) :
 
 ## Points annexes
 
+- Vérifié après l'étape 3 : mêmes échecs de `cargo test --workspace` qu'avant et mêmes 41 `REGRESS` qu'à
+  `9ab3dbd` (`PASS=190`). `typr ledger check` échoue avec les deux mêmes erreurs sur `9ab3dbd` (`spec.lock`,
+  témoin 0046).
 - Vérifié après l'étape 2 : `cargo test --workspace` échoue sur les mêmes tests qu'avant, et
   `typr case run` donne `PASS=185`, `REGRESS=41` (les mêmes qu'à `553d67c`).
 - Observé à l'étape 2 : après une recompilation du compilateur, `typr run` sur un projet inchangé garde

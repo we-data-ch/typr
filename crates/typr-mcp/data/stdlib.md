@@ -3,7 +3,7 @@
 > Auto-generated from `configs/std/*.ty` by `typr std doc --format md`.
 > Compiled signatures (T1) are verified by the type-checker.
 
-**24** documented entities (0 with structured metadata).
+**26** documented entities (0 with structured metadata).
 
 ## `_typR` package  
 - **`Option`** `.Some(T) | .None`
@@ -30,5 +30,9 @@
 - **`Semigroup`** `= interface{ combine: fn(a: SELF, b: SELF) -> SELF }`
 - **`Default`** `= interface{ default_of: fn(a: SELF) -> SELF }`
 - **`Parse`** `= interface{ parse_as: fn(a: SELF, b: char) -> Option<SELF> }`
+- **`Foldable`** `= interface{ fold_with: fn(a: SELF, b: U, c: fn(a: U, b: T) -> U) -> U }`
+- **`Iterator`** `= interface{ has_next: fn(a: SELF) -> bool
+current: fn(a: SELF) -> T
+advance: fn(a: SELF) -> SELF }`
 - **`Monoid`** `{ combine: (T, T) -> T, empty: T }`
 

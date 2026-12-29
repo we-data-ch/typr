@@ -464,7 +464,13 @@ impl TypeSystem for Type {
             }
             (_, Type::UnknownFunction(_)) => true,
             (Type::Interface(args1, _), Type::Interface(args2, _)) => {
-                args1 == args2 || args1.is_superset(args2) || interface_methods_satisfy(args1, args2, context)
+                use crate::processes::type_checking::interface_satisfaction::{match_interface, needs_matching};
+                if needs_matching(self, args2) {
+                    args1 == args2 && !args2.iter().any(|m| m.get_type().pretty().contains('\''))
+                        || match_interface(context, self, args2).is_ok()
+                } else {
+                    args1 == args2 || args1.is_superset(args2) || interface_methods_satisfy(args1, args2, context)
+                }
             }
             // Every member must implement the interface, and no method may take two
             // `Self`: with `eq: (Self, Self) -> bool`, the two values could come
@@ -484,6 +490,13 @@ impl TypeSystem for Type {
             (Type::Generic(name, _), Type::Interface(_, _)) if is_rigid_name(name) => context
                 .get_interface_constraint(name)
                 .is_some_and(|bound| bound.is_subtype_raw(other, context)),
+            // Generics to bind (parametrized interface, method generics, or a
+            // generic type as candidate): names and equality are not enough.
+            (typ, Type::Interface(args2, _))
+                if crate::processes::type_checking::interface_satisfaction::needs_matching(typ, args2) =>
+            {
+                crate::processes::type_checking::interface_satisfaction::match_interface(context, typ, args2).is_ok()
+            }
             (typ, Type::Interface(args2, _)) => match typ.to_interface(context) {
                 Type::Interface(args1, _) => {
                     &args1 == args2

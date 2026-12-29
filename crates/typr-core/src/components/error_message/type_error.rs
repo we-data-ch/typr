@@ -244,6 +244,12 @@ pub enum TypeError {
     DotFieldRead(Box<Explained>),
     /// A first parameter whose union members can't be told apart at run time.
     UndispatchableUnion(Box<Explained>),
+    /// A call refused because an argument is not the interface the parameter
+    /// asks for, with the method that says why.
+    InterfaceMismatch(Box<Explained>),
+    /// A parametrized interface that could never be checked: an unused
+    /// parameter, or a method generic found only in a return type.
+    InterfaceDeclaration(Box<Explained>),
     /// A call to an untyped R function (`Lang::RFunction`, RFC 0028) supplied
     /// the wrong number of arguments. Distinguished from `NoMatchingSignature`
     /// because the callee has exactly one signature and no argument types to
@@ -436,7 +442,9 @@ impl TypeError {
             | TypeError::PartialNeedsTurbofish(e)
             | TypeError::PartialLift(e)
             | TypeError::DotFieldRead(e)
-            | TypeError::UndispatchableUnion(e) => Some(e.help_data.clone()),
+            | TypeError::UndispatchableUnion(e)
+            | TypeError::InterfaceMismatch(e)
+            | TypeError::InterfaceDeclaration(e) => Some(e.help_data.clone()),
             TypeError::InvalidRefinement(_, h) => Some(h.clone()),
             TypeError::UnsatisfiableRefinement(_, h) => Some(h.clone()),
             TypeError::ConflictingBound(_, _, _, h) => Some(h.clone()),
@@ -503,7 +511,7 @@ impl TypeError {
             TypeError::DataFrameColumnLengthMismatch(..) => "T039",
             TypeError::TagFieldConstructorNotSupported(..) => "T040",
             TypeError::UnknownUnionVariant(..) => "T041",
-            TypeError::NoMatchingSignature(..) => "T042",
+            TypeError::NoMatchingSignature(..) | TypeError::InterfaceMismatch(..) => "T042",
             TypeError::NoDispatchImplementation(..) => "T043",
             TypeError::UntypedFunctionArity(..) => "T044",
             TypeError::PartialUnknownParameter(..) => "T075",
@@ -516,6 +524,7 @@ impl TypeError {
             TypeError::PartialLift(..) => "T082",
             TypeError::DotFieldRead(..) => "T083",
             TypeError::UndispatchableUnion(..) => "T084",
+            TypeError::InterfaceDeclaration(..) => "T087",
             TypeError::InvalidRefinement(..) => "T045",
             TypeError::UnsatisfiableRefinement(..) => "T046",
             TypeError::ConflictingBound(..) => "T047",
@@ -836,7 +845,9 @@ impl TypeError {
             | TypeError::PartialNeedsTurbofish(e)
             | TypeError::PartialLift(e)
             | TypeError::DotFieldRead(e)
-            | TypeError::UndispatchableUnion(e) => format!("{}. {}", e.text, e.help),
+            | TypeError::UndispatchableUnion(e)
+            | TypeError::InterfaceMismatch(e)
+            | TypeError::InterfaceDeclaration(e) => format!("{}. {}", e.text, e.help),
             TypeError::PartialCapture(argument, hole, _) => {
                 format!(
                     "The value of '{argument}' reads '{hole}', which is also a parameter left open; \
@@ -1670,7 +1681,9 @@ impl ErrorMsg for TypeError {
             | TypeError::PartialNeedsTurbofish(e)
             | TypeError::PartialLift(e)
             | TypeError::DotFieldRead(e)
-            | TypeError::UndispatchableUnion(e) => {
+            | TypeError::UndispatchableUnion(e)
+            | TypeError::InterfaceMismatch(e)
+            | TypeError::InterfaceDeclaration(e) => {
                 let (file_data, pos) = safe_file_pos(&e.help_data, 1);
                 SingleBuilder::new(file_data.0, file_data.1)
                     .pos(pos)

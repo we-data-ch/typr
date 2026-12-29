@@ -1,3 +1,4 @@
+use crate::processes::type_checking::interface_satisfaction::instantiate_interface;
 use crate::components::context::Context;
 use crate::components::language::var::Var;
 use crate::components::r#type::argument_type::ArgumentType;
@@ -44,6 +45,7 @@ pub fn reduce_alias(
     memory: Vector<String>,
     context: &Context,
 ) -> Type {
+    let aliased_type = instantiate_interface(&aliased_type, generics, concret_types);
     let substituted = type_substitution(
         &aliased_type,
         &generics

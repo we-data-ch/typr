@@ -1,0 +1,8 @@
+type Unused<T, U> <- interface { peek: (Self) -> T };
+type Maker <- interface { make: (Self) -> W };
+
+type Foldy <- interface { foldit: (Self, U, (U, int) -> U) -> U };
+type Bag <- list { a: int };
+let foldit <- fn(s: Bag, z: int, f: (int, int) -> int): int { f(z, s$a) };
+let total <- fn(s: Foldy): int { 1 };
+total(Bag:{ a = 1 });

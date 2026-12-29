@@ -31,6 +31,15 @@ type Default <- interface { default_of: (Self) -> Self };
 # Law: the result does not depend on the value of the witness.
 type Parse <- interface { parse_as: (Self, char) -> Option<Self> };
 
+# A collection that can be folded. `T` is the element type; the accumulator `U`
+# is chosen by each call. No primitive satisfies it. Law: `fold_with` visits
+# every element once, always in the same order.
+type Foldable<T> <- interface { fold_with: (Self, U, (U, T) -> U) -> U };
+
+# A position in a sequence of `T`. Immutable: `advance` returns the next
+# position. Law: `current` and `advance` are only defined when `has_next`.
+type Iterator<T> <- interface { has_next: (Self) -> bool, current: (Self) -> T, advance: (Self) -> Self };
+
 # A record of functions, not an interface, so that one type can have several
 # monoids and an empty array can be folded (decision 0057). Laws: `combine` is
 # associative and `empty` is neutral on both sides. Annotate the binding:
