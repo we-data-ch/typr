@@ -73,4 +73,4 @@ Nobody bumps a version by hand. `Cargo.toml [workspace.package] version` is the 
 
 ## Binaries
 
-Never commit a binary. The RStudio runner's binaries are assembled by CI when building the release tarball, and the `coherence` job fails if one sneaks back into the index.
+Never commit a binary. The RStudio runner uses the `typr` installed on the user's system, and the `coherence` job fails if one sneaks back into the index.

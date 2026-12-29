@@ -1,24 +1,24 @@
 Name: Run TypR file
-Description: Run the commande with the file name
+Description: Run the TypR file open in the editor
 Binding: run_file
 Interactive: false
 
 Name: Run TypR project
-Description: Run the commande with the file name
+Description: Build and run the current TypR project
 Binding: run
 Interactive: false
 
 Name: Build TypR project
-Description: Run the commande with the file name
+Description: Compile the current TypR project to R
 Binding: build
 Interactive: false
 
 Name: Check TypR project
-Description: Run the commande with the file name
+Description: Type-check the current TypR project
 Binding: check
 Interactive: false
 
 Name: Test TypR project
-Description: Run the commande with the file name
+Description: Run the tests of the current TypR project
 Binding: test
 Interactive: false

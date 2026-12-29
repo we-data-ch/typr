@@ -4,25 +4,45 @@
 
 ## Info
 
-A [TypR](https://github.com/fabriceHategekimana/typr)
- runner for RStudio that currently works on Windows and Linux (Ubuntu)
- 
-## Tutorial:
+RStudio addins for [TypR](https://github.com/we-data-ch/typr).
+
+This package does not contain the TypR compiler: it uses the one installed on your system.
+
+## Tutorial
 
 There is a short presentation [video](https://youtu.be/GMo20g__nOc) about this package.
 
 ## Installation
 
-You should have TypR installed in your system. You can check [TypR](https://github.com/fabriceHategekimana/typr) for the main project written in Rust.
-
-Juste run this on RStudio:
+1. [Install TypR](https://github.com/we-data-ch/typr#install).
+2. Download `typr.runner_<version>.tar.gz` from the
+   [latest release](https://github.com/we-data-ch/typr/releases/latest), then install it from RStudio
+   (it needs the `rstudioapi` package):
 
 ```r
-devtools::install_github("fabriceHategekimana/typr_runner")
+install.packages("path/to/typr.runner_<version>.tar.gz", repos = NULL, type = "source")
 ```
 
-And now in your Addins you should be able to see "Run TypR file".
-You should be inside a saved `.ty` file to run it.
+3. Check that TypR is found:
+
+```r
+typr.runner::typr_path()
+typr.runner::typr_version()
+```
+
+The TypR commands are now in your Addins menu.
+
+### TypR is not found
+
+The executable is searched in the R option `typr.path`, then in the `PATH`, then in the usual
+installation folders. RStudio does not always see the same `PATH` as your terminal. If TypR is
+installed somewhere else, add its location to your `.Rprofile`:
+
+```r
+options(typr.path = "/path/to/typr")
+```
+
+Upgrading TypR (`typr upgrade`) does not require reinstalling this package.
 
 # Usage
 
@@ -37,11 +57,16 @@ typr.runner::new("/path/of/your/project/folder/project_name")
 
 You just have to open your project like any normal RStudio project.
 
+To run a single file, open a saved `.ty` file and click on the `Run TypR file` addin.
+
 # Project's actions
+
+These actions apply to the project of the file open in the editor or, failing that, of the working
+directory. Save your files first: TypR reads them from the disk.
 
 ## Running
 
-You can click to the `Run TypR project` addin or use
+You can click on the `Run TypR project` addin or use
 
 ```r
 typr.runner::run()
@@ -49,7 +74,7 @@ typr.runner::run()
 
 ## Building
 
-You can click to the `Build TypR project` addin or use
+You can click on the `Build TypR project` addin or use
 
 ```r
 typr.runner::build()
@@ -57,7 +82,7 @@ typr.runner::build()
 
 ## Checking
 
-You can click to the `Check TypR project` addin or use
+You can click on the `Check TypR project` addin or use
 
 ```r
 typr.runner::check()
@@ -65,7 +90,7 @@ typr.runner::check()
 
 ## Testing
 
-You can click to the `Test TypR project` addin or use
+You can click on the `Test TypR project` addin or use
 
 ```r
 typr.runner::test()

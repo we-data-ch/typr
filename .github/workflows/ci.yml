@@ -78,7 +78,7 @@ jobs:
       - name: Aucun binaire ne doit être commité
         run: |
           # Ce qui a fait gonfler l'ancien dépôt du runner à 140 Mo pour 100 Ko
-          # de source : les binaires sont désormais assemblés par la release.
+          # de source. Le runner utilise le `typr` installé sur le système.
           FOUND=$(git ls-files | grep -E '(^|/)(typr|typr\.exe)$' || true)
           if [ -n "$FOUND" ]; then
             echo "::error::binaire commité détecté :"

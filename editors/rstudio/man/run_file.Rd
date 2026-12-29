@@ -2,10 +2,13 @@
 % Please edit documentation in R/typr_runner.R
 \name{run_file}
 \alias{run_file}
-\title{Run the current TypR file}
+\title{Run the TypR file open in the editor}
 \usage{
 run_file()
 }
+\value{
+The exit code of \code{typr}, invisibly.
+}
 \description{
-Run the current TypR file
+Run the TypR file open in the editor
 }

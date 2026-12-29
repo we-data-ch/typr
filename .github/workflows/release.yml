@@ -474,8 +474,8 @@ jobs:
           echo "::warning title=Open VSX non mis a jour::OVSX_PAT absent ; Positron et VSCodium ne verront pas cette version."
 
   # ---------------------------------------------------------------------------
-  # 7. Runner RStudio — le tarball est assemblé ici avec les binaires frais.
-  #    C'est ce qui remplace les 33 commits "[auto] updated binaries".
+  # 7. Runner RStudio — paquet R source, sans binaire : il appelle le `typr`
+  #    installé sur le système. `needs: release` car le tarball y est joint.
   # ---------------------------------------------------------------------------
   rstudio:
     name: RStudio runner package
@@ -485,24 +485,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.verify.outputs.tag }}
-
-      - name: Embed the released binaries
-        env:
-          TAG: ${{ needs.verify.outputs.tag }}
-        run: |
-          set -euo pipefail
-          BASE="https://github.com/${{ github.repository }}/releases/download/$TAG"
-          mkdir -p editors/rstudio/inst/bin
-
-          curl -sSfL "$BASE/typr-$TAG-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz -C editors/rstudio/inst/bin
-
-          curl -sSfL -o win.zip "$BASE/typr-$TAG-x86_64-pc-windows-msvc.zip"
-          unzip -o win.zip -d editors/rstudio/inst/bin
-          rm win.zip
-
-          chmod +x editors/rstudio/inst/bin/typr
-          ls -la editors/rstudio/inst/bin/
 
       - name: Build the R source package
         run: |

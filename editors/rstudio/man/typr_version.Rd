@@ -2,10 +2,13 @@
 % Please edit documentation in R/typr_runner.R
 \name{typr_version}
 \alias{typr_version}
-\title{Version du binaire TypR utilisé}
+\title{Version of the TypR executable}
 \usage{
 typr_version()
 }
+\value{
+The version of the executable given by \code{\link[=typr_path]{typr_path()}}, as a string.
+}
 \description{
-Version du binaire TypR utilisé
+Version of the TypR executable
 }
