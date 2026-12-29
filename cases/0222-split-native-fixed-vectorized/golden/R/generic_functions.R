@@ -1,7 +1,5 @@
 #' @include std.R
 #' @export
-add <- function(x, ...) UseMethod('add', x)
-#' @export
 annotate_factor <- function(x, ...) UseMethod('annotate_factor', x)
 #' @export
 as__character <- function(x, ...) UseMethod('as__character', x)
@@ -25,8 +23,6 @@ cvec <- function(x, ...) UseMethod('cvec', x)
 derive <- function(x, ...) UseMethod('derive', x)
 #' @export
 dir__create <- function(x, ...) UseMethod('dir__create', x)
-#' @export
-div <- function(x, ...) UseMethod('div', x)
 #' @export
 dot <- function(x, ...) UseMethod('dot', x)
 #' @export
@@ -77,10 +73,6 @@ lvec <- function(x, ...) UseMethod('lvec', x)
 map <- function(x, ...) UseMethod('map', x)
 #' @export
 merge <- function(x, ...) UseMethod('merge', x)
-#' @export
-minus <- function(x, ...) UseMethod('minus', x)
-#' @export
-mul <- function(x, ...) UseMethod('mul', x)
 #' @export
 ncol <- function(x, ...) UseMethod('ncol', x)
 #' @export

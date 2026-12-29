@@ -9,7 +9,9 @@ jusqu'à R, pas d'une lecture du code.
 1. Lire ce fichier, puis `typr decision show 0056`, `0057` et `0034`.
 2. Rejouer les cas pour vérifier que l'état n'a pas changé :
    `for n in 0235 0236 0242 0243 0246 0247 0249 0252 0253; do target/debug/typr case run $n; done`
-3. Commencer à l'étape 1.4. 1.1 est commitée (`7c600e3`) ; 1.2 et 1.3 sont faites, non commitées.
+   (seul 0243 est `OPEN`).
+3. Commencer à l'étape 2. L'étape 1 est terminée.
+   1.1 est commitée (`7c600e3`), 1.2 et 1.3 aussi (`98b1198`) ; 1.4 et 1.5 sont faites, non commitées.
 
 ## Décisions prises
 
@@ -77,23 +79,28 @@ Chaque correctif se termine par `typr case run`, `typr case freeze <id>` et le s
 - Il n'y a pas de division entière (`%/%`) : `as_integer(a / b)` pour l'instant.
 - À reporter dans la documentation du site (rupture : `let q: int <- a / b` est refusé).
 
-### 1.4 Supprimer `add`, `minus`, `mul`, `div` (0242)
+### 1.4 Supprimer `add`, `minus`, `mul`, `div` (0242) — fait le 2026-12-29
 
-- `crates/typr-cli/configs/std/default.ty` : retirer les 8 signatures, et changer l'exemple de `map`
-  qui utilise `add(1)`.
-- Test à adapter : `crates/typr-cli/src/r_name_lint.rs` (vers 573). Contrôler aussi
-  `context/vartype.rs` (822 à 825) et `lsp/handlers/document.rs` (155). Le test de
-  `function_application.rs` (vers 2347) déclare son propre `@add` : il ne devrait pas changer.
-- Réécrire 0242 pour attendre une erreur de type. C'est une suppression visible : la noter dans la
-  documentation du site.
-- La leçon 6 du tutoriel définit son propre `add` : elle n'est pas concernée.
+- Les 8 signatures sont retirées de `default.ty`, et l'exemple de `map` utilise une fonction anonyme.
+- `context/vartype.rs` les préchargeait aussi en `(T, T) -> T` : `set_default_var_types` est supprimée
+  (dans `vartype.rs` et `context/mod.rs`). Sans cela `add(1, 2)` passait encore le typage.
+- Test `r_name_lint.rs` adapté (`join`, `split`). 0242 attend maintenant une erreur de type, `fixed`,
+  golden figé. Golden de 0222 régénéré (seuls les quatre stubs S3 disparaissent).
+- À reporter dans la documentation du site (suppression visible). Les pages qui appellent `add` ne
+  semblent pas dépendre de la std, à confirmer lors de la mise à jour.
 
-### 1.5 Comparaisons (0246, 0247, 0249)
+### 1.5 Comparaisons (0246, 0247, 0249) — fait le 2026-12-29
 
-- 0246 et 0247 : `typing_comparison`, dans `crates/typr-core/src/processes/type_checking/mod.rs`.
-- **À trancher pour 0246** : refuser `a < b` dans le corps faute de borne, ou à l'appel. Recommandé :
-  dans le corps, comme pour l'arithmétique.
-- Ces trois cas ne bloquent pas l'étape 2, sauf 0249 si une interface de la std définit un opérateur.
+- 0246, tranché par le mainteneur : la comparaison est refusée **dans le corps** si la borne du générique
+  ne déclare pas l'opérateur (`Lt@A`). `<` ne donne pas `>`. Un data frame borné garde celle de R.
+- 0247 : les opérandes sont généralisés (`Type::generalize`), y compris dans `vectorized_comparison`.
+- 0249 : un opérateur du groupe `Ops` de R n'est plus émis en `.default` (`needs_default_fallback`). Le
+  dispatch interne de R ne cherche jamais `.default` ; seul `NextMethod` dans `Ops.Integer` le trouvait.
+  Une interface de la std peut donc définir un opérateur.
+- Les trois cas sont `fixed`, golden figé.
+- RFC en brouillon : `rfcs/0000-generic-comparison-needs-bound.md`, à accepter ou amender.
+- À reporter dans la documentation du site (rupture : comparer deux `T` sans borne est refusé).
+- Antérieur et non traité : `a == null` avec `a: T` est refusé (sans cas).
 
 ## Étape 2 : premier lot dans la std
 
@@ -171,5 +178,9 @@ Prérequis : 1.1 et 1.2. Un cas par interface, qui va jusqu'à l'exécution.
   `a_module_block_checks_alone_through_its_stand_in`, `module_and_use`,
   `wasm_platform_exports_scalar_functions`, ce dernier en échec sur la référence seulement).
 - `typr decision check` passe (57 décisions, 2026-12-29).
+- Vérifié après 1.5 : aucun nouvel échec de `cargo test --workspace` ni de `typr case run`
+  (`PASS=177`, `REGRESS=41`). Le test `plain_comparisons_need_no_definition` a été adapté.
+- Vérifié après 1.4 : aucun nouvel échec de `cargo test --workspace` ni de `typr case run`
+  (`PASS=174` avec 0242 en plus, `REGRESS=41` comme avant).
 - `/tmp` a atteint son quota le 2026-12-29 (2,5 Go dans `/tmp/claude-1000/s`). Si cela revient, lancer
   les cas avec `TMPDIR` pointant vers un dossier de `target/`.

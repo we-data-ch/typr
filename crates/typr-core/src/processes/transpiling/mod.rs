@@ -181,12 +181,23 @@ fn assign_target(target: &Lang, cont: &Context) -> String {
     target.to_r(cont).0.replace(", exact = TRUE]]", "]]")
 }
 
+/// The members of R's `Ops` group generic.
+const R_OPS_GROUP: [&str; 16] = [
+    "+", "-", "*", "/", "^", "%%", "%/%", "&", "|", "!", "==", "!=", "<", "<=", ">=", ">",
+];
+
 /// Whether a method on `first` must also be `name.default`, because no value
 /// reaches it through its own class: a pure interface or a `Foreign<T>` alias
 /// names no runtime class, and an array of generic elements is emitted as
 /// `name.Array0`, a class a plain R vector does not have (case 0235).
 fn needs_default_fallback(cont: &Context, name: &str, first: &Type) -> bool {
     if cont.get_class_unquoted(first) == "default" {
+        return false;
+    }
+    // R's internal dispatch of an operator never looks for `.default`: only
+    // `NextMethod` does, and `Ops.Integer` (std.R) would then run the user's
+    // method on integers (cases/0249).
+    if R_OPS_GROUP.contains(&name.trim_matches('`')) {
         return false;
     }
     if matches!(first, Type::Alias(alias, _, _, _) if cont.resolves_to_foreign_alias(alias)) {

@@ -1547,13 +1547,6 @@ impl Context {
         }
     }
 
-    pub fn set_default_var_types(self) -> Self {
-        Self {
-            typing_context: self.typing_context.set_default_var_types(),
-            ..self
-        }
-    }
-
     pub fn get_target_language(&self) -> Target {
         self.config.get_target_language()
     }

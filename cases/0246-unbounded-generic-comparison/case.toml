@@ -1,7 +1,7 @@
 title = "Comparing two values of an unbounded generic is refused"
 cmd = "run"
 layer = "type"
-status = "open"
+status = "fixed"
 created = "2026-12-29"
 origin = "perso"
 checked = false

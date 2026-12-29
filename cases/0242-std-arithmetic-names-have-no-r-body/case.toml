@@ -1,7 +1,7 @@
-title = "add, minus, mul and div are callable, or not declared"
+title = "add, minus, mul and div are not declared by the std"
 cmd = "run"
 layer = "r-run"
-status = "open"
+status = "fixed"
 created = "2026-12-29"
 origin = "perso"
 checked = false

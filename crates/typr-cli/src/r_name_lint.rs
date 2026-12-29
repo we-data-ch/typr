@@ -568,10 +568,10 @@ mod tests {
     #[test]
     fn stdlib_declared_names_covers_the_bundled_ty_signatures() {
         let names = crate::standard_library::stdlib_declared_names();
-        // `div`/`add` come from default.ty, `readRDS`-style externs are
+        // `join`/`split` come from default.ty, `readRDS`-style externs are
         // unwrapped from their `pkg::` prefix.
-        assert!(names.contains("div"), "{names:?}");
-        assert!(names.contains("add"));
+        assert!(names.contains("join"), "{names:?}");
+        assert!(names.contains("split"));
         assert!(!names.contains("crossprod"), "base-R-only names must not appear");
     }
 

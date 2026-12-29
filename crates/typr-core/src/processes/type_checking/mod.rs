@@ -42,6 +42,7 @@ use crate::components::language::Lang;
 use crate::components::language::ModulePosition;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::function_type::FunctionType;
+use crate::components::r#type::is_rigid_name;
 use crate::components::r#type::kind::Kind;
 use crate::components::r#type::tint::Tint;
 use crate::components::r#type::type_operator::TypeOperator;
@@ -1703,16 +1704,21 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
     // Reduce both sides first, then accept exact (reduced) equality, a
     // numeric int/num mix, or either side being a subtype of the other
     // (covers e.g. a record alias vs. its structural literal).
-    let reduced1 = reduce_type(context, &tc1.value);
-    let reduced2 = reduce_type(context, &tc2.value);
+    // Two different literals are compared as their base type (cases/0247).
+    let reduced1 = reduce_type(context, &tc1.value).generalize();
+    let reduced2 = reduce_type(context, &tc2.value).generalize();
     // R has no comparison for records, tags and functions: such operands need a
     // definition of the operator, typed like a call to `+` (cases/0240).
     // A test against `null` or `NA` stays a plain comparison.
     let absent = |t: &Type| matches!(t, Type::Null(_) | Type::NA(_));
     if !absent(&reduced1) && !absent(&reduced2) {
-        let operand = if needs_comparison_definition(context, &reduced1) {
+        let Lang::Operator { operator, .. } = expr else {
+            unreachable!("typing_comparison: called on a non-matching expression")
+        };
+        let op = operator.to_string();
+        let operand = if needs_comparison_definition(context, &reduced1, &op) {
             Some(&tc1.value)
-        } else if needs_comparison_definition(context, &reduced2) {
+        } else if needs_comparison_definition(context, &reduced2, &op) {
             Some(&tc2.value)
         } else {
             None
@@ -1742,18 +1748,39 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
     }
 }
 
-/// Whether R refuses to compare values of the (reduced) type `t`, or of its
-/// elements when `t` is a vector. A data frame has its own comparison in R.
-fn needs_comparison_definition(context: &Context, t: &Type) -> bool {
+/// Whether R may refuse to apply the comparison `op` to values of the (reduced)
+/// type `t`, or to its elements when `t` is a vector. A data frame has its own
+/// comparison in R. A generic of the current function may be a record: only a
+/// bound that declares the operator makes it comparable (cases/0246).
+fn needs_comparison_definition(context: &Context, t: &Type, op: &str) -> bool {
     match t {
+        Type::Generic(name, _) if is_rigid_name(name) => match context.get_interface_constraint(name) {
+            Some(Type::Vec(VecType::DataFrame, ..)) => false,
+            Some(bound) => !declares_method(context, bound, op),
+            None => true,
+        },
         Type::Record(..) | Type::Tag(..) | Type::Function(..) => true,
-        Type::Exact(inner, _) | Type::Refined(inner, _, _) => needs_comparison_definition(context, inner),
+        Type::Exact(inner, _) | Type::Refined(inner, _, _) => needs_comparison_definition(context, inner, op),
         Type::Vec(kind, _, elem, _) if *kind != VecType::DataFrame => {
-            needs_comparison_definition(context, &reduce_type(context, elem))
+            needs_comparison_definition(context, &reduce_type(context, elem), op)
         }
         Type::Operator(TypeOperator::Union, left, right, _) => {
-            needs_comparison_definition(context, &reduce_type(context, left))
-                || needs_comparison_definition(context, &reduce_type(context, right))
+            needs_comparison_definition(context, &reduce_type(context, left), op)
+                || needs_comparison_definition(context, &reduce_type(context, right), op)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the interface bound `bound`, or a member of it when it is composed
+/// with `&`, declares the method `name`.
+fn declares_method(context: &Context, bound: &Type, name: &str) -> bool {
+    match reduce_type(context, bound) {
+        Type::Interface(methods, _) => methods
+            .iter()
+            .any(|method| method.get_argument_str().trim_matches('`') == name),
+        Type::Operator(TypeOperator::Intersection, left, right, _) => {
+            declares_method(context, &left, name) || declares_method(context, &right, name)
         }
         _ => false,
     }
@@ -1778,7 +1805,10 @@ fn typing_defined_comparison(
     let mut errors = operand_errors;
     errors.push(TypRError::type_error(TypeError::OperatorNotDefined(
         operator.to_string(),
-        Some(operand.pretty()),
+        // A rigid name is internal: the message does not show it.
+        Some(operand)
+            .filter(|t| !matches!(t, Type::Generic(name, _) if is_rigid_name(name)))
+            .map(|t| t.pretty()),
         expr.get_help_data(),
     )));
     TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
@@ -3024,10 +3054,9 @@ fn eval_keeping_lang(context: &Context, expr: &Lang) -> TypeContext {
 /// - an existing function overload of the same name whose first parameter
 ///   type differs from the imported function's first parameter type. TypR
 ///   dispatches same-named functions structurally on their first parameter
-///   (see `Context::get_functions_from_type`), so importing `add` for a new
+///   (see `Context::get_functions_from_type`), so importing `length` for a new
 ///   first-parameter type (e.g. a user `Scene`) alongside the stdlib
-///   `add(int, int)` / `add(num, num)` overloads is a legitimate overload,
-///   not a redefinition.
+///   overloads of `length` is a legitimate overload, not a redefinition.
 ///
 /// G6 (audit_type_checking.md): a non-function member imported via `use
 /// module::Name;` is re-registered locally as an alias so `ConstructorCall`
@@ -3227,6 +3256,7 @@ fn vectorized_comparison(context: &Context, t1: &Type, t2: &Type) -> Option<Type
         s1.as_ref().map_or_else(|| t1.clone(), |s| reduce_type(context, &s.2)),
         s2.as_ref().map_or_else(|| t2.clone(), |s| reduce_type(context, &s.2)),
     );
+    let (e1, e2) = (e1.generalize(), e2.generalize());
     let numeric = |t: &Type| matches!(t, Type::Integer(..) | Type::Number(..));
     if s1.is_none() && s2.is_none()
         || !(e1 == e2 || numeric(&e1) && numeric(&e2) || e1.is_subtype(&e2, context).0 || e2.is_subtype(&e1, context).0)
@@ -3286,10 +3316,23 @@ mod tests {
             "let f <- fn(a: char, b: char): bool { a == b };",
             "let f <- fn(x: int | null): bool { x == null };",
             "type Pt <- list { x: int }; let f <- fn(x: Pt | null): bool { x == null };",
-            "let f <- fn(a: T, b: T): bool { a < b };",
+            "type Lt <- interface { `<`: (Self, Self) -> bool }; let f <- fn(a: Lt@A, b: Lt@A): bool { a < b };",
+            "let c <- \"a\" == \"b\" || true == false;",
         ] {
             let result = check_source(src);
             assert!(!result.has_errors(), "{src}: {:?}", result.get_errors());
+        }
+    }
+
+    #[test]
+    fn generic_comparison_needs_the_operator_in_its_bound() {
+        // cases/0246: an unbounded generic may be a record.
+        for src in [
+            "let f <- fn(a: T, b: T): bool { a < b };",
+            "type Lt <- interface { `<`: (Self, Self) -> bool }; let f <- fn(a: Lt@A, b: Lt@A): bool { a > b };",
+        ] {
+            let errors = format!("{:?}", check_source(src).get_errors());
+            assert!(errors.contains("OperatorNotDefined"), "{src}: {errors}");
         }
     }
 

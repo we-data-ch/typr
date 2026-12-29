@@ -817,15 +817,6 @@ impl VarType {
         }
     }
 
-    pub fn set_default_var_types(self) -> Self {
-        let mut vars = IndexSet::new();
-        vars.insert((Var::from("add"), "(T, T) -> T".parse::<Type>().unwrap()));
-        vars.insert((Var::from("minus"), "(T, T) -> T".parse::<Type>().unwrap()));
-        vars.insert((Var::from("mul"), "(T, T) -> T".parse::<Type>().unwrap()));
-        vars.insert((Var::from("div"), "(T, T) -> T".parse::<Type>().unwrap()));
-        self.push_variables(vars)
-    }
-
     pub fn get_related_functions(&self, typ: &Type) -> Vec<Var> {
         todo!();
     }
@@ -833,11 +824,11 @@ impl VarType {
     pub fn set_js_var_types(self) -> Self {
         let mut vars = IndexSet::new();
         vars.insert((Var::alias("Document", &[]), builder::opaque_type("Doc")));
-        self.set_default_var_types().push_variables(vars)
+        self.push_variables(vars)
     }
 
     pub fn set_r_var_types(self) -> Self {
-        self.set_default_var_types()
+        self
     }
 
     pub fn source(self, target_language: Target) -> Self {

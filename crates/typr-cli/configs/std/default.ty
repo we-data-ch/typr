@@ -28,7 +28,7 @@
 #! param a: input vector
 #! param f: transformation function (T) -> U
 #! ret: transformed vector with same length
-#! example: map(c(1,2,3), add(1))   # -> c(2,3,4)
+#! example: map(c(1,2,3), fn(x: int): int { x + 1 })   # -> c(2,3,4)
 #! targets: r, rust
 @map: (a: [#N, T], f: (T) -> U) -> [#N, U];
 
@@ -52,66 +52,6 @@
 #! example: set_at(c(1,2,3), 2, 99)   # -> c(1,99,3)
 #! targets: r, rust
 @set_at: (a: [#N, T], i: int, val: T) -> [#N, T];
-
-#! pkg: base
-#! tier: T1
-#! param a: left operand
-#! param b: right operand
-#! ret: integer sum
-#! example: 1L + 2L   # -> 3L
-@add: (a: int, b: int) -> int;
-#! pkg: base
-#! tier: T1
-#! param a: left operand
-#! param b: right operand
-#! ret: numeric sum
-#! example: 1.5 + 2.5   # -> 4
-@add: (a: num, b: num) -> num;
-
-#! pkg: base
-#! tier: T1
-#! param a: left operand
-#! param b: right operand
-#! ret: integer difference
-#! example: 5L - 3L   # -> 2L
-@minus: (a: int, b: int) -> int;
-#! pkg: base
-#! tier: T1
-#! param a: left operand
-#! param b: right operand
-#! ret: numeric difference
-#! example: 5.0 - 3.0   # -> 2
-@minus: (a: num, b: num) -> num;
-
-#! pkg: base
-#! tier: T1
-#! param a: left operand
-#! param b: right operand
-#! ret: integer product
-#! example: 3L * 4L   # -> 12L
-@mul: (a: int, b: int) -> int;
-#! pkg: base
-#! tier: T1
-#! param a: left operand
-#! param b: right operand
-#! ret: numeric product
-#! example: 3.0 * 4.0   # -> 12
-@mul: (a: num, b: num) -> num;
-
-#! pkg: base
-#! tier: T1
-#! param a: dividend
-#! param b: divisor
-#! ret: integer quotient
-#! example: 10L / 3L   # -> 3L
-@div: (a: int, b: int) -> int;
-#! pkg: base
-#! tier: T1
-#! param a: dividend
-#! param b: divisor
-#! ret: numeric quotient
-#! example: 10.0 / 3.0   # -> 3.333...
-@div: (a: num, b: num) -> num;
 
 #! pkg: base
 #! tier: T1
