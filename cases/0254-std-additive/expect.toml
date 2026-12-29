@@ -1,0 +1,18 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"
+[[rule]]
+file = "@run"
+must_not_contain = "Erreur"
+[[rule]]
+file = "@run"
+must_not_contain = "Error"
+[[rule]]
+file = "@run"
+must_contain = "int additive"
+[[rule]]
+file = "@run"
+must_contain = "num additive"
+[[rule]]
+file = "@run"
+must_contain = "record additive"

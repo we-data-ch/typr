@@ -1,0 +1,143 @@
+# Interfaces of the standard library (first batch).
+#
+# A type satisfies an interface when free functions with the listed names and
+# signatures exist for it. The compiler checks the signatures, not the laws
+# stated below: they are the responsibility of the author of the functions.
+#
+# No collection method and no method chosen by the return type: S3 picks the
+# method from the class of the first argument (decisions 0034, 0056).
+
+# Addition and subtraction. Law: `+` is associative.
+type Additive <- interface { `+`: (Self, Self) -> Self, `-`: (Self, Self) -> Self };
+
+# Law: `*` is associative.
+type Multiplicative <- interface { `*`: (Self, Self) -> Self };
+
+# Division that stays in the type. `int` does not satisfy it: `int / int` is a `num`.
+type Fractional <- interface { `/`: (Self, Self) -> Self };
+
+# Text representation of a value.
+type Display <- interface { display: (Self) -> char };
+
+# An associative operation. No primitive satisfies it: `int` has one operation
+# for the sum and another for the product. Law: `combine` is associative.
+type Semigroup <- interface { combine: (Self, Self) -> Self };
+
+# The default value of a type. The argument is a witness that only selects the
+# method. Law: `default_of(a)` never reads `a` (decision 0056).
+type Default <- interface { default_of: (Self) -> Self };
+
+# Reading a value from text. The first argument is a witness, as for `Default`.
+# Law: the result does not depend on the value of the witness.
+type Parse <- interface { parse_as: (Self, char) -> Option<Self> };
+
+# A record of functions, not an interface, so that one type can have several
+# monoids and an empty array can be folded (decision 0057). Laws: `combine` is
+# associative and `empty` is neutral on both sides. Annotate the binding:
+# `let sum: Monoid<int> <- :{ empty = 0, combine = ... };`
+type Monoid<T> <- list { empty: T, combine: (T, T) -> T };
+
+#! pkg: base
+#! tier: T1
+#! param a: value to represent
+#! ret: text representation of the value
+#! example: display(1)   # -> "1"
+#! targets: r
+@display: (int) -> char;
+
+#! pkg: base
+#! tier: T1
+#! param a: value to represent
+#! ret: text representation of the value
+#! example: display(2.5)   # -> "2.5"
+#! targets: r
+@display: (num) -> char;
+
+#! pkg: base
+#! tier: T1
+#! param a: value to represent
+#! ret: text representation of the value
+#! example: display("a")   # -> "a"
+#! targets: r
+@display: (char) -> char;
+
+#! pkg: base
+#! tier: T1
+#! param a: value to represent
+#! ret: text representation of the value
+#! note: booleans are written as R writes them
+#! example: display(true)   # -> "TRUE"
+#! targets: r
+@display: (bool) -> char;
+
+#! pkg: base
+#! tier: T1
+#! param a: witness, never read
+#! ret: 0
+#! example: default_of(7)   # -> 0
+#! targets: r
+@default_of: (int) -> int;
+
+#! pkg: base
+#! tier: T1
+#! param a: witness, never read
+#! ret: 0
+#! example: default_of(2.5)   # -> 0
+#! targets: r
+@default_of: (num) -> num;
+
+#! pkg: base
+#! tier: T1
+#! param a: witness, never read
+#! ret: the empty string
+#! example: default_of("a")   # -> ""
+#! targets: r
+@default_of: (char) -> char;
+
+#! pkg: base
+#! tier: T1
+#! param a: witness, never read
+#! ret: FALSE
+#! example: default_of(true)   # -> FALSE
+#! targets: r
+@default_of: (bool) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param witness: selects the type, never read
+#! param text: text to read
+#! ret: Some value, or None when the text is not one
+#! note: None for a decimal or out of range text
+#! example: parse_as(0, "42")   # -> .Some(42)
+#! targets: r
+@parse_as: (int, char) -> Option<int>;
+
+#! pkg: base
+#! tier: T1
+#! param witness: selects the type, never read
+#! param text: text to read
+#! ret: Some value, or None when the text is not one
+#! note: None for NA and NaN
+#! example: parse_as(0.0, "2.5")   # -> .Some(2.5)
+#! targets: r
+@parse_as: (num, char) -> Option<num>;
+
+#! pkg: base
+#! tier: T1
+#! param witness: selects the type, never read
+#! param text: text to read
+#! ret: Some value, or None when the text is not one
+#! note: None for NA only
+#! example: parse_as("", "a")   # -> .Some("a")
+#! targets: r
+@parse_as: (char, char) -> Option<char>;
+
+#! pkg: base
+#! tier: T1
+#! param witness: selects the type, never read
+#! param text: text to read
+#! ret: Some value, or None when the text is not one
+#! note: accepts true, TRUE, false and FALSE
+#! example: parse_as(false, "true")   # -> .Some(true)
+#! targets: r
+@parse_as: (bool, char) -> Option<bool>;

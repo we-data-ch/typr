@@ -8,10 +8,10 @@ jusqu'à R, pas d'une lecture du code.
 
 1. Lire ce fichier, puis `typr decision show 0056`, `0057` et `0034`.
 2. Rejouer les cas pour vérifier que l'état n'a pas changé :
-   `for n in 0235 0236 0242 0243 0246 0247 0249 0252 0253; do target/debug/typr case run $n; done`
+   `for n in 0235 0236 0242 0243 0246 0247 0249 0252 0253 0254 0255 0256 0257 0258 0259 0260 0261; do target/debug/typr case run $n; done`
    (seul 0243 est `OPEN`).
-3. Commencer à l'étape 2. L'étape 1 est terminée.
-   1.1 est commitée (`7c600e3`), 1.2 et 1.3 aussi (`98b1198`) ; 1.4 et 1.5 sont faites, non commitées.
+3. Commencer à l'étape 3, qui attend d'abord le mainteneur : accepter ou amender
+   `rfcs/0000-parametrized-interfaces.md`. Les étapes 1 et 2 sont terminées (2 non commitée).
 
 ## Décisions prises
 
@@ -104,7 +104,8 @@ Chaque correctif se termine par `typr case run`, `typr case freeze <id>` et le s
 
 ## Étape 2 : premier lot dans la std
 
-Prérequis : 1.1 et 1.2. Un cas par interface, qui va jusqu'à l'exécution.
+Fait le 2026-12-29, dans `crates/typr-cli/configs/std/interfaces.ty` (nouveau, ajouté à
+`standard_library.rs`), avec les corps R dans `std.R`. Cas 0254 à 0261, un par interface, `fixed`.
 
 | Interface | Forme |
 |---|---|
@@ -117,11 +118,26 @@ Prérequis : 1.1 et 1.2. Un cas par interface, qui va jusqu'à l'exécution.
 | `Parse` | `{ parse_as: (Self, char) -> Option<Self> }` |
 | `Monoid<T>` | `list { empty: T, combine: (T, T) -> T }` |
 
-- Écrire les lois dans la documentation : associativité, élément neutre, témoin jamais lu.
-- `Monoid` s'annote (`let m: Monoid<int> <- :{ ... }`) : `T` n'est pas inféré depuis les champs.
-- Fournir un corps R pour toute primitive déclarée conforme.
-- Vérifier les collisions avec les noms de R et des packages : `combine` et `display` sont courants.
+Primitives conformes (`int`, `num`, `char`, `bool`, sauf mention) :
+
+- `Additive`, `Multiplicative` : `int`, `num` ; `Fractional` : `num` seulement. Les opérateurs existaient.
+- `Display`, `Default`, `Parse` : les quatre. `display(true)` rend `"TRUE"`, comme R. Les défauts sont
+  `0`, `0.0`, `""`, `false`. `parse_as` rend `.None` sur un texte invalide (`"4.2"` pour un `int`) ;
+  pour un `bool`, il accepte `true`, `TRUE`, `false`, `FALSE`.
+- `Semigroup` : aucune. `int` a deux opérations (somme, produit).
+
+À savoir :
+
+- `std.R` fournit `as.Monoid` : un alias de record déclaré par la std n'a pas de constructeur émis dans
+  le projet.
+- Les types et fonctions utilisateur du même nom (`Default`, `Display`, `Monoid`, `display`, `combine`)
+  prennent le dessus (vérifié à la main). Collisions avec les packages R (`dplyr::combine`) : non testées.
+- Tout projet reçoit les stubs S3 `display`, `default_of` et `parse_as`.
+- `default_of: (int) -> int` ajoute ce type de fonction aux alias de la std : une fonction utilisateur de
+  cette forme est étiquetée `as.Function82` au lieu de `as.Generic`. Golden de 0084, 0210 et 0222 régénérés.
+- Les lois sont écrites en commentaires dans `interfaces.ty` ; `typr std doc` ne les reprend pas.
 - `Hash` : à ajouter seulement avec un premier utilisateur concret.
+- À reporter dans la documentation du site (ajout).
 
 ## Étape 3 : interfaces paramétrées (0243)
 
@@ -170,6 +186,11 @@ Prérequis : 1.1 et 1.2. Un cas par interface, qui va jusqu'à l'exécution.
 
 ## Points annexes
 
+- Vérifié après l'étape 2 : `cargo test --workspace` échoue sur les mêmes tests qu'avant, et
+  `typr case run` donne `PASS=185`, `REGRESS=41` (les mêmes qu'à `553d67c`).
+- Observé à l'étape 2 : après une recompilation du compilateur, `typr run` sur un projet inchangé garde
+  l'ancien `R/std.R` tant que `.typr_cache` existe. Non vérifié après un changement de version.
+- `/tmp` a un quota : ne pas y mettre un `target/` de référence.
 - Vérifié après 1.2 : `typr case run` ne change que pour 0235. `formals_diff_flags_a_missing_export…`
   (`typr-cli`) échoue parfois dans la suite complète et réussit à la relance : test instable.
 - Vérifié après 1.3 : mêmes échecs de tests et mêmes 41 `REGRESS` qu'avant le correctif de `Self`.

@@ -1,0 +1,7 @@
+type Pt <- list { x: int };
+let `+` <- fn(a: Pt, b: Pt): Pt { Pt:{ x = a$x + b$x } };
+let `-` <- fn(a: Pt, b: Pt): Pt { Pt:{ x = a$x - b$x } };
+let twice <- fn(a: Additive@A): Additive@A { a + a + a - a };
+if (twice(2) == 4) { print("int additive"); };
+if (twice(2.5) == 5.0) { print("num additive"); };
+if (twice(Pt:{ x = 3 })$x == 6) { print("record additive"); };

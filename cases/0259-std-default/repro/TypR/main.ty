@@ -1,0 +1,8 @@
+type Pt <- list { x: int };
+let default_of <- fn(a: Pt): Pt { Pt:{ x = 0 } };
+let reset <- fn(a: Default@A): Default@A { a.default_of() };
+if (reset(7) == 0) { print("int default"); };
+if (reset(2.5) == 0.0) { print("num default"); };
+if (reset("a") == "") { print("char default"); };
+if (reset(true) == false) { print("bool default"); };
+if (reset(Pt:{ x = 3 })$x == 0) { print("record default"); };

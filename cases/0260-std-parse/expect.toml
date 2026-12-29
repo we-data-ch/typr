@@ -1,0 +1,33 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"
+[[rule]]
+file = "@run"
+must_not_contain = "Erreur"
+[[rule]]
+file = "@run"
+must_not_contain = "Error"
+[[rule]]
+file = "@run"
+must_contain = "int parsed"
+[[rule]]
+file = "@run"
+must_contain = "decimal refused"
+[[rule]]
+file = "@run"
+must_contain = "num parsed"
+[[rule]]
+file = "@run"
+must_contain = "word refused"
+[[rule]]
+file = "@run"
+must_contain = "char parsed"
+[[rule]]
+file = "@run"
+must_contain = "bool parsed"
+[[rule]]
+file = "@run"
+must_contain = "yes refused"
+[[rule]]
+file = "@run"
+must_contain = "record parsed"

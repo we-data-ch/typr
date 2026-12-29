@@ -1,0 +1,6 @@
+let mconcat <- fn(m: Monoid<T>, v: [#N, T]): T { v.fold(m$empty, m$combine) };
+let int_sum: Monoid<int> <- :{ empty = 0, combine = fn(a: int, b: int): int { a + b } };
+let int_prod: Monoid<int> <- :{ empty = 1, combine = fn(a: int, b: int): int { a * b } };
+if (mconcat(int_sum, [1, 2, 3, 4]) == 10) { print("sum folded"); };
+if (mconcat(int_prod, [1, 2, 3, 4]) == 24) { print("product folded"); };
+if (mconcat(int_prod, []) == 1) { print("empty folded"); };

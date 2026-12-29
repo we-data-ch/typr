@@ -1,0 +1,8 @@
+type Pt <- list { x: int };
+let display <- fn(a: Pt): char { "a point" };
+let show <- fn(a: Display@A): char { a.display() };
+if (show(1) == "1") { print("int shown"); };
+if (show(2.5) == "2.5") { print("num shown"); };
+if (show("a") == "a") { print("char shown"); };
+if (show(true) == "TRUE") { print("bool shown"); };
+if (show(Pt:{ x = 1 }) == "a point") { print("record shown"); };

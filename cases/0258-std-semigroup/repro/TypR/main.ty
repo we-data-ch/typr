@@ -1,0 +1,4 @@
+type Pt <- list { x: int };
+let combine <- fn(a: Pt, b: Pt): Pt { Pt:{ x = a$x + b$x } };
+let twice <- fn(a: Semigroup@A): Semigroup@A { a.combine(a) };
+if (twice(Pt:{ x = 3 })$x == 6) { print("record combined"); };

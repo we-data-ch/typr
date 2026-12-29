@@ -252,7 +252,7 @@ local({
     } |>
       as.Integer()
   }) |>
-    as.Generic()
+    as.Function82()
 
   M$Chat <- Chat
   M$grandir.Chat <- grandir.Chat
@@ -290,13 +290,13 @@ print(M$essai(3L |> as.Integer()))
       } |>
         as.Integer()
     }) |>
-      as.Generic()
+      as.Function82()
 
     f(5L |> as.Integer())
     get(c)$age
   } |>
     as.Integer()
 }) |>
-  as.Generic()
+  as.Function82()
 
 print(boucle(0L |> as.Integer()))

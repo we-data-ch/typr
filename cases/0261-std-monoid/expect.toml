@@ -1,0 +1,18 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"
+[[rule]]
+file = "@run"
+must_not_contain = "Erreur"
+[[rule]]
+file = "@run"
+must_not_contain = "Error"
+[[rule]]
+file = "@run"
+must_contain = "sum folded"
+[[rule]]
+file = "@run"
+must_contain = "product folded"
+[[rule]]
+file = "@run"
+must_contain = "empty folded"

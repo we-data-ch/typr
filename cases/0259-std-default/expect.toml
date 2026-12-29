@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_not_contain = "Type error"
+[[rule]]
+file = "@run"
+must_not_contain = "Erreur"
+[[rule]]
+file = "@run"
+must_not_contain = "Error"
+[[rule]]
+file = "@run"
+must_contain = "int default"
+[[rule]]
+file = "@run"
+must_contain = "num default"
+[[rule]]
+file = "@run"
+must_contain = "char default"
+[[rule]]
+file = "@run"
+must_contain = "bool default"
+[[rule]]
+file = "@run"
+must_contain = "record default"

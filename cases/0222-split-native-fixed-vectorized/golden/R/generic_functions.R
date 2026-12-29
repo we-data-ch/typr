@@ -20,9 +20,13 @@ contains <- function(x, ...) UseMethod('contains', x)
 #' @export
 cvec <- function(x, ...) UseMethod('cvec', x)
 #' @export
+default_of <- function(x, ...) UseMethod('default_of', x)
+#' @export
 derive <- function(x, ...) UseMethod('derive', x)
 #' @export
 dir__create <- function(x, ...) UseMethod('dir__create', x)
+#' @export
+display <- function(x, ...) UseMethod('display', x)
 #' @export
 dot <- function(x, ...) UseMethod('dot', x)
 #' @export
@@ -81,6 +85,8 @@ nlevels <- function(x, ...) UseMethod('nlevels', x)
 nrow <- function(x, ...) UseMethod('nrow', x)
 #' @export
 nzchar <- function(x, ...) UseMethod('nzchar', x)
+#' @export
+parse_as <- function(x, ...) UseMethod('parse_as', x)
 #' @export
 plot <- function(x, ...) UseMethod('plot', x)
 #' @export

@@ -59,4 +59,4 @@
   } |>
     as.Number()
 }) |>
-  as.Generic()
+  as.Function83()

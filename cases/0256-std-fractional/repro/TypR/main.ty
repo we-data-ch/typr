@@ -1,0 +1,5 @@
+type Pt <- list { x: int };
+let `/` <- fn(a: Pt, b: Pt): Pt { Pt:{ x = a$x } };
+let ratio <- fn(a: Fractional@A, b: Fractional@A): Fractional@A { a / b };
+if (ratio(1.0, 4.0) == 0.25) { print("num fractional"); };
+if (ratio(Pt:{ x = 3 }, Pt:{ x = 5 })$x == 3) { print("record fractional"); };

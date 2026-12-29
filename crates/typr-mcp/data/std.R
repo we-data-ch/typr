@@ -819,6 +819,22 @@ validate_Option <- function(x) {
   x
 }
 
+# --- Monoid (interfaces.ty) ---
+# A `Monoid<T>` annotation on a record ends in `as.Monoid()`. As for `Option`,
+# the alias is declared by the std, so no constructor is emitted in the project.
+as.Monoid <- function(x) {
+  missing_fields <- setdiff(c("combine", "empty"), names(x))
+  if (length(missing_fields) > 0) {
+    typr_fail("Monoid", missing_fields[[1]], "missing_field", missing_fields[[1]], "missing",
+              paste0("Validation failed for type Monoid: missing fields: ",
+                     paste(missing_fields, collapse = ", ")))
+  }
+  if (!inherits(x, "Monoid")) {
+    class(x) <- c("Monoid", "list")
+  }
+  x
+}
+
 unwrap.Option <- function(value, ...) {
   if (inherits(value, "Some")) value$value else stop("The value is not unwrappable.")
 }
@@ -984,6 +1000,41 @@ eq.integer <- eq.numeric <- eq.character <- eq.logical <- function(a, b, ...) {
 compare.integer <- compare.numeric <- compare.character <- compare.logical <- function(a, b, ...) {
   typr_check_ordered("compare", a, b)
   as.integer((unclass(a) > unclass(b)) - (unclass(a) < unclass(b)))
+}
+
+# --- display / default_of / parse_as of the primitives (interfaces.ty) ---
+display.integer <- display.numeric <- display.character <- display.logical <- function(a, ...) {
+  paste0(unclass(a))
+}
+default_of.integer <- function(a, ...) 0L
+default_of.numeric <- function(a, ...) 0
+default_of.character <- function(a, ...) ""
+default_of.logical <- function(a, ...) FALSE
+
+# Build the `Option` value that `.Some(v)` / `.None` compile to.
+typr_option <- function(value) {
+  tag <- if (is.null(value)) list("None") else list("Some", value = value)
+  structure(tag, class = c(tag[[1]], "Union0", "Union1", "Option", "Tag", "list", "Any"))
+}
+parse_as.integer <- function(witness, text, ...) {
+  text <- unclass(text)
+  value <- if (grepl("^[[:space:]]*[+-]?[0-9]+[[:space:]]*$", text)) {
+    suppressWarnings(as.integer(text))
+  } else {
+    NA_integer_
+  }
+  typr_option(if (is.na(value)) NULL else value)
+}
+parse_as.numeric <- function(witness, text, ...) {
+  value <- suppressWarnings(as.numeric(unclass(text)))
+  typr_option(if (is.na(value)) NULL else value)
+}
+parse_as.character <- function(witness, text, ...) {
+  typr_option(if (is.na(text)) NULL else unclass(text))
+}
+parse_as.logical <- function(witness, text, ...) {
+  value <- switch(paste0(unclass(text)), "true" = , "TRUE" = TRUE, "false" = , "FALSE" = FALSE, NULL)
+  typr_option(value)
 }
 
 unique.default <- function(a, ...) base:::unique.default(erase(a), ...)

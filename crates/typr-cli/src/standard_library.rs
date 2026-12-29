@@ -356,6 +356,7 @@ const SYSTEM_TY: &str = include_str!("../configs/std/system.ty");
 const FACTOR_TY: &str = include_str!("../configs/std/factor.ty");
 const STATE_TY: &str = include_str!("../configs/std/state.ty");
 const ORD_TY: &str = include_str!("../configs/std/ord.ty");
+const INTERFACES_TY: &str = include_str!("../configs/std/interfaces.ty");
 const FOREIGN_TY: &str = include_str!("../configs/std/foreign.ty");
 const STATS_TY: &str = include_str!("../configs/std/stats.ty");
 const UTILS_TY: &str = include_str!("../configs/std/utils.ty");
@@ -382,6 +383,7 @@ const R_T1_SOURCES: &[(&str, &str)] = &[
     ("state.ty", STATE_TY),
     ("foreign.ty", FOREIGN_TY),
     ("ord.ty", ORD_TY),
+    ("interfaces.ty", INTERFACES_TY),
     ("r_names.ty", R_NAMES_TY),
     ("dataframe.ty", DATAFRAME_TY),
 ];
@@ -444,6 +446,7 @@ pub fn stdlib_declared_names() -> std::collections::BTreeSet<String> {
         FACTOR_TY,
         STATE_TY,
         ORD_TY,
+        INTERFACES_TY,
         R_NAMES_TY,
         DATAFRAME_TY,
         FOREIGN_TY,

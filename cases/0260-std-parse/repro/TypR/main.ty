@@ -1,0 +1,11 @@
+type Pt <- list { x: int };
+let parse_as <- fn(a: Pt, s: char): Option<Pt> { .Some(Pt:{ x = 9 }) };
+let read <- fn(a: Parse@A, s: char): Option<Parse@A> { a.parse_as(s) };
+match read(0, "42") { .Some(v) => if (v == 42) { print("int parsed"); }, .None => print("unexpected none") };
+match read(0, "4.2") { .Some(v) => print("unexpected some"), .None => print("decimal refused") };
+match read(0.0, "4.5") { .Some(v) => if (v == 4.5) { print("num parsed"); }, .None => print("unexpected none") };
+match read(0.0, "four") { .Some(v) => print("unexpected some"), .None => print("word refused") };
+match read("", "s") { .Some(v) => if (v == "s") { print("char parsed"); }, .None => print("unexpected none") };
+match read(false, "true") { .Some(v) => if (v == true) { print("bool parsed"); }, .None => print("unexpected none") };
+match read(false, "yes") { .Some(v) => print("unexpected some"), .None => print("yes refused") };
+match read(Pt:{ x = 1 }, "x") { .Some(v) => if (v$x == 9) { print("record parsed"); }, .None => print("unexpected none") };
