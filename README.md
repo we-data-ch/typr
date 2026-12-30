@@ -86,7 +86,7 @@ R itself, if missing, is installed on request with `typr setup-r` (rig in user m
 rights; `--version`, `--yes`, `--check`). Nothing is installed without that command.
 
 Already installed with the install script? `typr upgrade` replaces the binary with the latest
-release (`--check`, `--dry-run`, `--version vX.Y.Z`, `--channel beta`). Cargo, Homebrew, Scoop and
+release (`--check`, `--dry-run`, `--version vX.Y.Z`, `--channel beta`). Cargo, Homebrew and
 Docker installs update through their own manager. See [install/README.md](install/README.md#mettre-à-jour).
 
 All channels are published from the same tag and carry the same version number.
