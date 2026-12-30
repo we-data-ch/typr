@@ -1549,30 +1549,34 @@ fn single_file_source_hash(project_root: &Path, path: &Path) -> Result<String, S
     Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
 }
 
+/// Hash of the project's sources, the same on every machine: paths enter it
+/// relative to `project_root`, although imported modules are recorded with an
+/// absolute path.
 fn source_hash(project_root: &Path, files: &BTreeMap<String, u64>) -> Result<String, String> {
-    let mut paths: Vec<PathBuf> = files.keys().map(PathBuf::from).collect();
-    paths.sort_by(|a, b| {
-        let a_text = a.to_string_lossy().replace('\\', "/");
-        let b_text = b.to_string_lossy().replace('\\', "/");
-        let a_main = a_text.ends_with("/TypR/main.ty") || a_text == "TypR/main.ty";
-        let b_main = b_text.ends_with("/TypR/main.ty") || b_text == "TypR/main.ty";
-        b_main.cmp(&a_main).then_with(|| a_text.cmp(&b_text))
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = canonical(project_root);
+    let mut paths: Vec<(String, &String)> = files
+        .keys()
+        .map(|file| {
+            let path = canonical(Path::new(file));
+            let relative = path.strip_prefix(&root).unwrap_or(&path);
+            (relative.to_string_lossy().replace('\\', "/"), file)
+        })
+        .collect();
+    paths.sort_by(|(a, _), (b, _)| {
+        let is_main = |path: &str| path == "TypR/main.ty";
+        is_main(b).cmp(&is_main(a)).then_with(|| a.cmp(b))
     });
 
     let mut byte_stream = Vec::new();
-    for path in paths {
-        let bytes = fs::read(&path).map_err(|error| format!("cannot read source file {}: {error}", path.display()))?;
-        let relative = path.strip_prefix(project_root).unwrap_or(&path);
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        let normalized = String::from_utf8_lossy(&bytes)
-            .replace("\r\n", "\n")
-            .as_bytes()
-            .to_vec();
+    for (relative, path) in paths {
+        let bytes = fs::read(path).map_err(|error| format!("cannot read source file {path}: {error}"))?;
+        let normalized = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
         byte_stream.extend_from_slice(relative.as_bytes());
         byte_stream.push(b'\n');
         byte_stream.extend_from_slice(normalized.len().to_string().as_bytes());
         byte_stream.push(b'\n');
-        byte_stream.extend_from_slice(&normalized);
+        byte_stream.extend_from_slice(normalized.as_bytes());
         byte_stream.push(b'\n');
     }
     Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
@@ -1637,7 +1641,7 @@ fn write_typr_registry(
             alias_suffix = if alias_parts.is_empty() { String::new() } else { format!(", {}", alias_parts.join(", ")) },
         ));
     }
-    let sources = source_hash(dir.parent().unwrap_or(dir), source_files).unwrap_or_else(|error| panic!("{error}"));
+    let sources = source_hash(dir, source_files).unwrap_or_else(|error| panic!("{error}"));
     let content = format!(
         ".typr_registry <- list(\n  {}\n)\nattr(.typr_registry, \"generator\") <- list(compiler = \"{}\", schema_version = {}L, sources = \"sha256:{}\")\n",
         entries.join(",\n  "),

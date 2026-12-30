@@ -1,0 +1,6 @@
+@floor: (num) -> int;
+let count_odd <- fn(n: int): int {
+	floor(n / 2)
+};
+
+print(count_odd(7))

@@ -31,6 +31,9 @@
 ## macOS specific
 .DS_Store
 
+# Pending insta snapshots (accept or reject them, never commit them)
+*.snap.new
+
 # Debugging and profiling files
 *.log
 *.dSYM/

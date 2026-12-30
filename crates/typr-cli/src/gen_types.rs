@@ -56,7 +56,11 @@ pub fn rscript_available() -> bool {
 /// Spawn `Rscript introspect_pkg.R <pkg>` and return its stdout, exactly like
 /// `r_name_cache::run_introspection` but for a single package at a time.
 fn run_introspection(pkg: &str) -> Result<String, String> {
-    let script = std::env::temp_dir().join(format!("typr_gen_types_{}.R", std::process::id()));
+    // Unique per call, not just per process: concurrent calls (parallel tests)
+    // would otherwise delete the script under each other.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let script = std::env::temp_dir().join(format!("typr_gen_types_{}_{call}.R", std::process::id()));
     fs::write(&script, INTROSPECT_R).map_err(|e| format!("cannot write introspection script: {e}"))?;
     let result = Command::new("Rscript").arg(&script).arg(pkg).output();
     let _ = fs::remove_file(&script);

@@ -3539,21 +3539,13 @@ mod tests {
     }
 
     #[test]
-    fn test_any_first_param_default_name_backticks_wrap_whole_name() {
-        // `Type::Any` is left unsuffixed by `display_type`, so `.default`
-        // must be appended before backtick-wrapping, not after: the
-        // generated name must be `` `describe.default` ``, never
-        // `` `describe`.default `` (which R would parse as `describe`
-        // followed by an invalid bare `.default` member access).
+    fn test_any_first_param_function_is_bound_by_its_own_name() {
+        // A first parameter typed `Any` gets no `UseMethod` stub, so the
+        // function must be bound under its plain name: a `.default` method
+        // alone would leave `describe` undefined at run time (cases/0157).
         let r = transpile_program(&["let describe <- fn(x: Any): char { \"any\" };"]);
-        assert!(
-            r.contains("`describe.default` <-"),
-            "expected backticks around the whole `name.default`, got: {r}"
-        );
-        assert!(
-            !r.contains("`describe`.default"),
-            "backticks must not wrap only the base name, got: {r}"
-        );
+        assert!(r.contains("`describe` <-"), "expected a plain binding, got: {r}");
+        assert!(!r.contains(".default"), "no `.default` method without a stub, got: {r}");
     }
 
     #[test]
