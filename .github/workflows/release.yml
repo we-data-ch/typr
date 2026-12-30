@@ -109,12 +109,6 @@ jobs:
             os: windows-latest
             archive: zip
             rustflags: -C target-feature=+crt-static
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            archive: tar.gz
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            archive: tar.gz
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -225,11 +219,52 @@ jobs:
           path: ${{ env.BINARY_NAME }}-${{ needs.verify.outputs.tag }}-${{ matrix.target }}.${{ matrix.archive }}
 
   # ---------------------------------------------------------------------------
+  # 1b. Binaires macOS — les deux cibles sur une seule machine. GitHub manque
+  #     de runners macOS arm64 depuis fin 2026 (actions/runner-images#15291) :
+  #     un job qui n'en obtient pas est annulé après 15 minutes et retient toute
+  #     la release (v0.7.1). Une machine demandée au lieu de deux.
+  # ---------------------------------------------------------------------------
+  build-macos:
+    name: Build macOS (x86_64 + aarch64)
+    needs: verify
+    runs-on: macos-latest
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: apple-darwin
+
+      - name: Build
+        run: cargo build --release --target x86_64-apple-darwin --target aarch64-apple-darwin
+
+      - name: Prepare artifacts
+        run: |
+          set -euo pipefail
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            tar -czvf "$BINARY_NAME-$TAG-$target.tar.gz" -C "target/$target/release" "$BINARY_NAME"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ env.BINARY_NAME }}-apple-darwin
+          path: ${{ env.BINARY_NAME }}-${{ needs.verify.outputs.tag }}-*-apple-darwin.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
   # 2. Release GitHub — la source dont tous les autres canaux tirent le binaire
   # ---------------------------------------------------------------------------
   release:
     name: Create Release
-    needs: [verify, build]
+    needs: [verify, build, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
