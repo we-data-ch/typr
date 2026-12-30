@@ -94,22 +94,35 @@ tag vX.Y.Z
    │
    ├─ verify ......... refuses if tag ≠ Cargo.toml ≠ editors
    │
-   ├─ build .......... 8 targets (Linux musl + Linux GNU + Windows + macOS,
-     │                   × x86_64/aarch64)
+   ├─ build .......... 6 targets (Linux musl + Linux GNU + Windows,
+   │   │               × x86_64/aarch64)
    │   └─ release .... GitHub Release + SHA-256 checksums
    │        ├─ docker ..... image from the Linux binary, tags X.Y.Z + latest
    │        ├─ rstudio .... R source tarball (no binary), attached to the release
    │        └─ docs ....... repository_dispatch → site rebuild
    │
+   ├─ build-macos .... 2 targets (x86_64/aarch64), the only macOS runner
+   │   └─ release-macos .... after `release`: attaches the macOS archives and
+   │        │                completes checksums.txt
+   │        └─ brew ....... generated formula → tap `we-data-ch/homebrew-typr`
+   │
     ├─ crates-io ...... typr-core → typr-lsp → typr-cli → typr
     ├─ wasm ........... WASM + version.json → playground repo
     ├─ vscode ......... .vsix → Marketplace + Open VSX + attached to the release
-    ├─ vim ............ plugin tarball, attached to the release
-    └─ brew ........... generated formula → tap `we-data-ch/homebrew-typr`
+    └─ vim ............ plugin tarball, attached to the release
 ```
 
 The branches are independent: if the Marketplace fails, the binaries and
 crates.io are still published.
+
+macOS runners are scarce, so Linux and Windows never wait for one: the release goes
+out without the macOS archives, and `release-macos` adds them when they are built.
+Until then, `install.sh` and `typr upgrade` fail on macOS for that version, and the
+tap stays on the previous one. If no runner came, rerun only what is missing:
+
+```bash
+gh run rerun <run-id> --failed
+```
 
 `typr upgrade` reads the published release (`/releases/latest`, the asset
 `typr-vX.Y.Z-<triple>.<ext>` and `checksums.txt`): nothing changes in this

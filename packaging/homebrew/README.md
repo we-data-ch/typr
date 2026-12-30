@@ -56,7 +56,7 @@ générateur prenne **la** bonne ligne parmi les huit de `checksums.txt` — les
 bâtiments GNU et musl ne diffèrent que par un mot — et qu'il refuse de produire
 une formule à moitié rendue.
 
-Sur macOS, ajouter ce que Linux ne peut pas juger :
+Avec Homebrew (macOS ou Linux), ajouter ce que la suite ne peut pas juger :
 
 ```sh
 packaging/homebrew/render.sh --tag v9.9.9 \
@@ -66,8 +66,9 @@ TAP_DIR="$(brew --repository)/Library/Taps/we-data-ch/homebrew-typr"
 mkdir -p "$TAP_DIR/Formula"
 cp /tmp/tap/Formula/typr.rb "$TAP_DIR/Formula/typr.rb"
 
-brew style "$TAP_DIR/Formula/typr.rb"
-brew audit --strict --formula="$TAP_DIR/Formula/typr.rb"
+brew trust we-data-ch/typr
+brew style we-data-ch/typr/typr
+brew audit --strict --os=all --arch=all --formula we-data-ch/typr/typr
 
 # installation réelle, sur l'archive publiée
 brew install we-data-ch/typr/typr
@@ -75,7 +76,8 @@ brew install we-data-ch/typr/typr
 
 ## Ce que la CI en fait
 
-Le job `brew` de `release.yml`, sur `macos-latest` :
+Le job `brew` de `release.yml`, sur Ubuntu, une fois les archives macOS jointes à
+la release (`release-macos`) :
 
 1. récupère le `checksums.txt` de la release ;
 2. rend la formule ;
