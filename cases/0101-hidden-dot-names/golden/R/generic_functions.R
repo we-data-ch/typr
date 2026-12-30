@@ -71,6 +71,10 @@ fold <- function(x, ...) UseMethod('fold', x)
 #' @export
 get <- function(x, ...) UseMethod('get', x)
 #' @export
+getOption <- function(x, ...) UseMethod('getOption', x)
+#' @export
+head <- function(x, ...) UseMethod('head', x)
+#' @export
 is_none <- function(x, ...) UseMethod('is_none', x)
 #' @export
 is_some <- function(x, ...) UseMethod('is_some', x)
@@ -104,6 +108,8 @@ nlevels <- function(x, ...) UseMethod('nlevels', x)
 nrow <- function(x, ...) UseMethod('nrow', x)
 #' @export
 nrow <- function(x, ...) UseMethod('nrow', x)
+#' @export
+nzchar <- function(x, ...) UseMethod('nzchar', x)
 #' @export
 plot <- function(x, ...) UseMethod('plot', x)
 #' @export
@@ -139,6 +145,8 @@ system2 <- function(x, ...) UseMethod('system2', x)
 #' @export
 t <- function(x, ...) UseMethod('t', x)
 #' @export
+tail <- function(x, ...) UseMethod('tail', x)
+#' @export
 to_native <- function(x, ...) UseMethod('to_native', x)
 #' @export
 to_nullable <- function(x, ...) UseMethod('to_nullable', x)
@@ -165,12 +173,18 @@ colSums.default <- function(...) base::colSums(...)
 # `colnames` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'colnames'").
 colnames.default <- function(...) base::colnames(...)
+# `getOption` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'getOption'").
+getOption.default <- function(...) base::getOption(...)
 # `ncol` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'ncol'").
 ncol.default <- function(...) base::ncol(...)
 # `nrow` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'nrow'").
 nrow.default <- function(...) base::nrow(...)
+# `nzchar` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'nzchar'").
+nzchar.default <- function(...) base::nzchar(...)
 # `rowMeans` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'rowMeans'").
 rowMeans.default <- function(...) base::rowMeans(...)

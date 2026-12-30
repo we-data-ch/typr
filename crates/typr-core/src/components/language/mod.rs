@@ -227,6 +227,12 @@ pub enum Lang {
         value: Box<Lang>,
         help_data: HelpData,
     },
+    /// Unary minus on anything but a literal (`-x`, `-(a + b)`, `-f(x)`); a
+    /// negative literal is a plain `Integer`/`Number`.
+    Neg {
+        value: Box<Lang>,
+        help_data: HelpData,
+    },
     TestBlock {
         value: Box<Lang>,
         help_data: HelpData,
@@ -685,6 +691,7 @@ impl PartialEq for Lang {
             (Lang::Vector { value: a, .. }, Lang::Vector { value: b, .. }) => a == b,
             (Lang::Sequence { body: a, .. }, Lang::Sequence { body: b, .. }) => a == b,
             (Lang::Not { value: a, .. }, Lang::Not { value: b, .. }) => a == b,
+            (Lang::Neg { value: a, .. }, Lang::Neg { value: b, .. }) => a == b,
             (Lang::TestBlock { value: a, .. }, Lang::TestBlock { value: b, .. }) => a == b,
             (Lang::JSBlock(a1, a2, _), Lang::JSBlock(b1, b2, _)) => a1 == b1 && a2 == b2,
             (
@@ -1042,6 +1049,7 @@ impl Lang {
             Lang::KeyValue { help_data: h, .. } => h,
             Lang::Vector { help_data: h, .. } => h,
             Lang::Not { help_data: h, .. } => h,
+            Lang::Neg { help_data: h, .. } => h,
             Lang::Sequence { help_data: h, .. } => h,
             Lang::TestBlock { help_data: h, .. } => h,
             Lang::JSBlock(_, _, h) => h,
@@ -1115,6 +1123,7 @@ impl Lang {
             Lang::KeyValue { help_data: h, .. } => h,
             Lang::Vector { help_data: h, .. } => h,
             Lang::Not { help_data: h, .. } => h,
+            Lang::Neg { help_data: h, .. } => h,
             Lang::Sequence { help_data: h, .. } => h,
             Lang::TestBlock { help_data: h, .. } => h,
             Lang::JSBlock(_, _, h) => h,
@@ -1219,6 +1228,7 @@ impl Lang {
             Lang::KeyValue { .. } => "KeyValue".to_string(),
             Lang::Vector { .. } => "Vector".to_string(),
             Lang::Not { .. } => "Not".to_string(),
+            Lang::Neg { .. } => "Neg".to_string(),
             Lang::Sequence { .. } => "Sequence".to_string(),
             Lang::TestBlock { .. } => "TestBlock".to_string(),
             Lang::JSBlock(_, _, _) => "JSBlock".to_string(),
@@ -1647,6 +1657,7 @@ impl From<Lang> for HelpData {
             Lang::KeyValue { help_data: h, .. } => h,
             Lang::Vector { help_data: h, .. } => h,
             Lang::Not { help_data: h, .. } => h,
+            Lang::Neg { help_data: h, .. } => h,
             Lang::Sequence { help_data: h, .. } => h,
             Lang::TestBlock { help_data: h, .. } => h,
             Lang::JSBlock(_, _, h) => h,

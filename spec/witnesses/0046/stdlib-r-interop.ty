@@ -1,3 +1,5 @@
+#@witness 0046
+#@expect compiles
 let predicates <- fn(a: Any, b: Any, s: char): bool {
   identical(a, b) && anyNA(a) && nzchar(s) && nzchar(a) && isTRUE(a)
 };
@@ -7,10 +9,10 @@ let conditions <- fn(msg: char, cls: Any): Empty {
   stop(structure(list(message = msg, call = NULL), class = cls))
 };
 
-let interop <- fn(path: Any, args: Any): Any {
+let interop <- fn(path: char, args: [#N, char]): char {
   let bin <- sys_which("typr");
   let old <- setwd(path);
-  let out <- suppressWarnings(system2(bin, args, true, true, ""));
+  let out <- suppressWarnings(system2(bin, args, "", "", ""));
   setwd(old);
   paste0(paste(out, collapse = "\n"), "")
 };

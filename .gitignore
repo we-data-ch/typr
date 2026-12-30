@@ -31,11 +31,16 @@
 ## macOS specific
 .DS_Store
 
+# Pending insta snapshots (accept or reject them, never commit them)
+*.snap.new
+
 # Debugging and profiling files
 *.log
 *.dSYM/
 core
 core.*
+# ...but not the source of an external type definition (cases/*/cache/)
+!core.ty
 vgcore.*
 
 # Environment files

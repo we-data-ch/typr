@@ -73,6 +73,13 @@ continue de ne cibler que des fichiers `R/*.R` déterministes.
 `typr build --test`, qui écrit aussi `tests/testthat/test-*.R`. Les règles peuvent alors cibler
 ces fichiers de test sans R ni devtools. Exemple : `0148`.
 
+## Taux d'échappement (`found_in`, `shipped_in`)
+
+`case.toml` accepte `found_in = "0.7.0"` (version où le bug a été observé) et
+`shipped_in = "0.6.0"` (version qui a livré le comportement). `typr ledger status` compte les
+cas qui ont les deux champs et affiche la part où `found_in >= shipped_in`. Les versions se
+comparent numériquement (`0.10.0` > `0.9.0`).
+
 ## Contrôler le R trouvé (`fake_r`)
 
 `case.toml` accepte `fake_r = "none"` (aucun R) ou `fake_r = "4.1.2"` (un `R` factice qui annonce

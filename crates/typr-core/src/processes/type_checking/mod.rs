@@ -245,6 +245,7 @@ pub fn eval(context: &Context, expr: &Lang) -> TypeContext {
         | Lang::Exp { .. }
         | Lang::Vector { .. }
         | Lang::Not { .. }
+        | Lang::Neg { .. }
         | Lang::Use { .. }
         | Lang::WhileLoop { .. }
         | Lang::Loop { .. }
@@ -1345,6 +1346,7 @@ fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
         Lang::ExternBlock { .. } => typing_extern_block(context, expr),
         Lang::ForLoop { .. } => typing_for_loop(context, expr),
         Lang::Not { .. } => typing_not(context, expr),
+        Lang::Neg { .. } => typing_neg(context, expr),
         Lang::JSBlock(..) => typing_js_block(context, expr),
         Lang::Let { .. } => eval(context, expr),
         Lang::Assign { .. } => eval(context, expr),
@@ -1963,10 +1965,11 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
             let idx_type = reduce_type(context, &idx_tc.value);
             if let (Type::Vec(_, _, ie, _), Some(n)) = (&idx_type, idx_type.vec_length()) {
                 let len = match reduce_type(context, ie) {
-                    Type::Integer(..) => {
+                    Type::Integer(..) if !matches!(member, Lang::Neg { .. }) => {
                         Some(literal_range_len(member).map_or_else(|| n.clone(), builder::integer_type))
                     }
-                    Type::Boolean(..) => Some(builder::any_type()),
+                    // A mask, or `v[-(1:3)]` which drops elements: unknown length.
+                    Type::Integer(..) | Type::Boolean(..) => Some(builder::any_type()),
                     _ => None,
                 };
                 if let Some(len) = len {
@@ -2247,6 +2250,38 @@ fn typing_not(context: &Context, expr: &Lang) -> TypeContext {
         _ => {
             errors.push(TypRError::Type(TypeError::WrongExpression(not_exp.get_help_data())));
             TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
+        }
+    }
+}
+
+/// `-x` keeps the numeric type of `x` (element-wise on a vector) but none of
+/// its value or refinement: the negation of a `Positive` is not a `Positive`.
+/// Any other operand is a call to a one-argument `-`.
+#[inline(never)]
+fn typing_neg(context: &Context, expr: &Lang) -> TypeContext {
+    let Lang::Neg { value, help_data: h } = expr else {
+        unreachable!("typing_neg: called on a non-matching expression")
+    };
+    fn negated(context: &Context, t: &Type) -> Option<Type> {
+        match reduce_type(context, t) {
+            Type::Integer(..) => Some(builder::integer_type_default()),
+            Type::Number(..) => Some(builder::number_type()),
+            any @ Type::Any(_) => Some(any),
+            Type::Vec(kind, len, elem, h) => Some(Type::Vec(kind, len, Box::new(negated(context, &elem)?), h)),
+            _ => None,
+        }
+    }
+    let tc = typing(context, value);
+    match negated(context, &tc.value) {
+        Some(t) => TypeContext::new(t, expr.clone(), context.clone()).with_errors(tc.errors),
+        None => {
+            let call = Lang::FunctionApp {
+                identifier: Box::new(Var::from_name("`-`").set_help_data(h.clone()).to_language()),
+                arguments: vec![(**value).clone()],
+                help_data: h.clone(),
+            };
+            let call_tc = typing(context, &call);
+            TypeContext::new(call_tc.value, expr.clone(), context.clone()).with_errors(call_tc.errors)
         }
     }
 }

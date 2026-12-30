@@ -1,0 +1,10 @@
+# exit=1
+
+## stdout/stderr
+  Running... failed
+Error (code exit status: 1):
+Erreur dans UseMethod("floor", x) : 
+  pas de méthode pour 'floor' applicable pour un objet de classe "c('integer', 'Integer', 'Any')"
+Appels : load_module ... count_odd -> count_odd.integer -> as.Integer -> struct -> floor
+Exécution arrêtée
+

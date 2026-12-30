@@ -1,0 +1,21 @@
+[[rule]]
+file = "R/main.R"
+must_contain = "x1 + x2"
+[[rule]]
+file = "R/main.R"
+must_contain = "-x"
+[[rule]]
+file = "R/main.R"
+must_contain = "`*`(-n, 3L |> as.Integer())"
+[[rule]]
+file = "R/main.R"
+must_contain = "`-`(3L |> as.Integer(), -n)"
+[[rule]]
+file = "R/main.R"
+must_contain = "print(-(sq(3 |> as.Number())))"
+[[rule]]
+file = "R/main.R"
+must_contain = "seq(-n, 2L |> as.Integer(), 1L |> as.Integer())"
+[[rule]]
+file = "R/main.R"
+must_contain = "v[[length(v) + 1L - n]]"

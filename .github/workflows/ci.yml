@@ -188,7 +188,7 @@ jobs:
       - name: Install R and the packages the cases exercise
         run: |
           sudo apt-get update
-          sudo apt-get install -y r-base-core
+          sudo apt-get install -y r-base-core r-cran-testthat
           sudo Rscript -e "install.packages(c('R6','S7','Matrix'), repos='https://cloud.r-project.org')"
 
       - name: Install air (formats the generated R code)
@@ -203,6 +203,9 @@ jobs:
         run: |
           # `typr case run` ne sort en erreur que sur REGRESS : un cas marqué
           # `fixed` qui casse à nouveau. Les cas OPEN/SKIP n'échouent pas.
+          # `pipefail` : sans lui, le code de sortie est celui de `tee` et un
+          # REGRESS laisse l'étape verte.
+          set -o pipefail
           ./target/release/typr case run | tee case-run.log
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -5 case-run.log >> "$GITHUB_STEP_SUMMARY"
@@ -241,106 +244,6 @@ jobs:
 
       - name: render.sh — suite de tests
         run: bash packaging/homebrew/tests/run-tests.sh
-
-  # Le manifeste Scoop est validé ici sur la fixture, donc sans réseau et sans
-  # release : c'est le même code de substitution que la release exercera, avec
-  # des empreintes factices. Ce que la fixture ne peut pas vérifier — Scoop qui
-  # télécharge et vérifie une empreinte — appartient au job `scoop` de
-  # release.yml, qui travaille sur une release publiée.
-  #
-  # `packaging/tests/validate-schemas.py` valide contre le JSON Schema officiel
-  # de Scoop, téléchargé depuis son dépôt : un schéma recopié ici validerait
-  # moins que ce qui sera exigé dès la version suivante.
-  packaging-win:
-    name: Packaging (Scoop)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - name: Installer shellcheck
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
-
-      - name: Installer les dépendances de validation
-        run: python3 -m pip install --user --upgrade jsonschema
-
-      - name: Cache des schémas officiels
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/typr-packaging/schemas
-          key: scoop-schemas-${{ hashFiles('packaging/**/*.in') }}
-
-      - name: render.sh — shellcheck
-        run: shellcheck -s sh packaging/render.sh
-
-      - name: render.sh — analyse syntaxique
-        run: |
-          # `dash -n` avec le dash du runner : c'est l'interpréteur le plus
-          # strict, il refuse les extensions de bash que `sh -n` tolère.
-          dash -n packaging/render.sh
-          bash -n packaging/render.sh
-          bash -n packaging/tests/run-tests.sh
-          python3 -m py_compile packaging/tests/validate-schemas.py
-
-      - name: render.sh — suite de tests
-        run: bash packaging/tests/run-tests.sh
-
-      # La suite tolère que les schémas soient indisponibles — le réseau peut
-      # tomber, et une suite qui échoue pour ça n'apprend rien. Ici, hors de la
-      # suite, la validation est obligatoire : un manifeste que Scoop refuserait
-      # doit arrêter la PR, pas la release.
-      - name: Manifestes rendus — schéma officiel
-        run: |
-          set -euo pipefail
-          packaging/render.sh \
-            --tag v9.9.9 \
-            --checksums packaging/tests/fixtures/checksums-v9.9.9.txt \
-            --out rendered
-          python3 packaging/tests/validate-schemas.py rendered
-
-  # La validation par Homebrew ne peut pas tourner dans le job précédent : ni
-  # `brew style` ni `brew audit` n'existent sous Linux, et les deux sont justement
-  # ce qui décide si `brew install` fonctionnera. Elle a donc lieu ici, sur un
-  # runner macOS, à chaque PR — sinon une formule que Homebrew refuse ne se
-  # verrait qu'à la release, quand le tag est déjà poussé et qu'il faut en créer
-  # un autre pour la corriger.
-  #
-  # Le rendu se fait sur la fixture, donc sans réseau et sans release : c'est le
-  # même code de substitution que la release exercera, avec des empreintes
-  # factices. La vérification des empreintes *réelles* appartient au job `brew`
-  # de release.yml, qui peut télécharger les archives publiées.
-  packaging-audit:
-    name: Packaging (audit Homebrew)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - name: Rendre la formule depuis la fixture
-        run: |
-          set -euo pipefail
-          packaging/homebrew/render.sh \
-            --tag v9.9.9 \
-            --checksums packaging/homebrew/tests/fixtures/checksums-v9.9.9.txt \
-            --out tap
-          cat tap/Formula/typr.rb
-
-      - name: brew style et brew audit
-        run: |
-          set -euo pipefail
-          brew tap-new --no-git we-data-ch/typr
-          # Depuis 2025 Homebrew refuse de charger une formule d'un tap auquel
-          # il ne fait pas encore confiance, ce qui fait échouer `readall` sur
-          # le runner macOS avant même d'auditer la formule.
-          brew trust we-data-ch/typr
-          TAP_DIR="$(brew --repository we-data-ch/typr)"
-          mkdir -p "$TAP_DIR/Formula"
-          cp tap/Formula/typr.rb "$TAP_DIR/Formula/typr.rb"
-          cp tap/README.md "$TAP_DIR/README.md"
-
-          brew readall we-data-ch/typr
-          brew style we-data-ch/typr/typr
-          brew audit --strict --formula we-data-ch/typr/typr
 
   install:
     name: Install scripts

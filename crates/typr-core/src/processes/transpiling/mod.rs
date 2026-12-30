@@ -946,6 +946,16 @@ impl Lang {
             Lang::TypeConstructor { .. } => ("".to_string(), cont.clone()),
             Lang::KeyValue { key: k, value: v, .. } => (format!("{} = {}", k, v.to_r(cont).0), cont.clone()),
             Lang::Not { value: exp, .. } => (format!("!{}", exp.to_r(cont).0), cont.clone()),
+            Lang::Neg { value: exp, .. } => {
+                let operand = exp.to_r(cont).0;
+                // R's unary minus binds tighter than `|>`, which casts are emitted with.
+                let operand = if operand.contains("|>") {
+                    format!("({operand})")
+                } else {
+                    operand
+                };
+                (format!("-{operand}"), cont.clone())
+            }
             Lang::Loop { body, .. } => (format!("while (TRUE) {{\n{}\n}}", body.to_r(cont).0), cont.clone()),
             Lang::Break(_) => ("break".to_string(), cont.clone()),
             Lang::Next(_) => ("next".to_string(), cont.clone()),
@@ -1677,6 +1687,14 @@ impl Lang {
             } else {
                 format!("{}[[length({}) + {}L]]", exp_str, exp_str, offset)
             }
+        } else if let Some(offset) = val.get_members_if_array().and_then(|members| match members.as_slice() {
+            // `v[-i]` counts from the end too, like `v[-1]`.
+            [Lang::Neg { value, .. }] if matches!(reduce_type(cont, &typing(cont, value).value), Type::Integer(..)) => {
+                Some(value.to_r(cont).0)
+            }
+            _ => None,
+        }) {
+            format!("{}[[length({}) + 1L - {}]]", exp_str, exp_str, offset)
         } else {
             let (val_str, _) = val.to_simple_r(cont);
             // `v[1:3]` / `v[mask]` select a sub-vector: single bracket
@@ -3521,21 +3539,13 @@ mod tests {
     }
 
     #[test]
-    fn test_any_first_param_default_name_backticks_wrap_whole_name() {
-        // `Type::Any` is left unsuffixed by `display_type`, so `.default`
-        // must be appended before backtick-wrapping, not after: the
-        // generated name must be `` `describe.default` ``, never
-        // `` `describe`.default `` (which R would parse as `describe`
-        // followed by an invalid bare `.default` member access).
+    fn test_any_first_param_function_is_bound_by_its_own_name() {
+        // A first parameter typed `Any` gets no `UseMethod` stub, so the
+        // function must be bound under its plain name: a `.default` method
+        // alone would leave `describe` undefined at run time (cases/0157).
         let r = transpile_program(&["let describe <- fn(x: Any): char { \"any\" };"]);
-        assert!(
-            r.contains("`describe.default` <-"),
-            "expected backticks around the whole `name.default`, got: {r}"
-        );
-        assert!(
-            !r.contains("`describe`.default"),
-            "backticks must not wrap only the base name, got: {r}"
-        );
+        assert!(r.contains("`describe` <-"), "expected a plain binding, got: {r}");
+        assert!(!r.contains(".default"), "no `.default` method without a stub, got: {r}");
     }
 
     #[test]

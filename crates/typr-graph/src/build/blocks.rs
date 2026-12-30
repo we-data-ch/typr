@@ -134,13 +134,14 @@ impl<'a> Builder<'a> {
             // `lhs`/`rhs` in their ordinary, non-swapped sense.
             Lang::Operator { operator, lhs, rhs, .. } => self.build_operator_like(operator, rhs, lhs, lang, key, name),
 
-            Lang::Not { value, .. } => {
+            Lang::Not { value, .. } | Lang::Neg { value, .. } => {
                 let mut children = Vec::new();
                 let mut wires = Vec::new();
                 self.build_operand(value, key.role("value"), &key, "value", &mut children, &mut wires);
                 let inputs = vec![Port::explicit("value", self.pretty_type(value))];
                 let out_ty = self.pretty_type(lang);
-                let name = name.or_else(|| Some("!".to_string()));
+                let symbol = if matches!(lang, Lang::Neg { .. }) { "-" } else { "!" };
+                let name = name.or_else(|| Some(symbol.to_string()));
                 self.finish_block(
                     lang,
                     key,

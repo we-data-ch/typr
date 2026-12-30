@@ -82,7 +82,6 @@ Les binaires gérés par un autre outil sont refusés, avec la commande à utili
 |---|---|
 | Cargo | `cargo install typr --force` |
 | Homebrew | `brew upgrade we-data-ch/typr/typr` |
-| Scoop | `scoop update typr` |
 | Docker | `docker pull fabricehategekimana/typr:latest` |
 
 Les versions ≤ 0.6.2 n'ont pas cette commande : réinstallez-les une fois avec

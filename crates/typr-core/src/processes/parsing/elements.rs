@@ -41,6 +41,7 @@ use nom::combinator::map;
 use nom::combinator::not;
 use nom::combinator::opt;
 use nom::combinator::recognize;
+use nom::combinator::verify;
 use nom::multi::many0;
 use nom::multi::many1;
 use nom::sequence::delimited;
@@ -1498,7 +1499,19 @@ fn int_or_var(s: Span) -> IResult<Span, Lang> {
 }
 
 fn int_or_var_impl(s: Span) -> IResult<Span, Lang> {
-    alt((integer, variable2)).parse(s)
+    alt((integer, negated_variable, variable2)).parse(s)
+}
+
+/// `-n` as a range bound: R reads `-n:3` as `(-n):3`.
+fn negated_variable(s: Span) -> IResult<Span, Lang> {
+    let (s, (minus, value)) = (tag("-"), variable2).parse(s)?;
+    Ok((
+        s,
+        Lang::Neg {
+            value: Box::new(value),
+            help_data: minus.into(),
+        },
+    ))
 }
 
 fn create_range(params: &[Lang]) -> Lang {
@@ -1799,6 +1812,56 @@ fn not_exp_impl(s: Span) -> IResult<Span, Lang> {
     }
 }
 
+fn neg_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = neg_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+/// Unary minus on a non-literal: `-x`, `-(a + b)`, `-f(x)`, `-r$a`. As in R it
+/// binds tighter than every binary operator but `$`, `::` and `.`, so the
+/// operand takes its field accesses and method calls along. Negative literals
+/// are left to `number`/`integer`, tried first.
+fn neg_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let (s, minus) = terminated(tag("-"), multispace0).parse(s)?;
+    let (s, first) = alt((
+        neg_exp,
+        array_variant,
+        function_application,
+        array_indexing,
+        variable2,
+        scope,
+        array,
+        number,
+        integer,
+    ))
+    .parse(s)?;
+    let (s, accesses) = many0(pair(
+        verify(element_operator_token, |t| {
+            matches!(t, LangToken::Operator(Op::Dollar(_) | Op::Dot(_)))
+        }),
+        single_element_token,
+    ))
+    .parse(s)?;
+    let mut tokens = vec![LangToken::Expression(first)];
+    for (op, member) in accesses {
+        tokens.push(op);
+        tokens.push(member);
+    }
+    let value = if tokens.len() == 1 {
+        tokens.remove(0).into()
+    } else {
+        VectorPriority::from(tokens).run()
+    };
+    Ok((
+        s,
+        Lang::Neg {
+            value: Box::new(value),
+            help_data: minus.into(),
+        },
+    ))
+}
+
 fn array_variant(s: Span) -> IResult<Span, Lang> {
     let (rest, mut lang) = array_variant_impl(s)?;
     lang.set_help_data_end(rest.location_offset());
@@ -1902,6 +1965,7 @@ fn single_element_impl(s: Span) -> IResult<Span, Lang> {
             partial_constructor_application,
             lambda,
             primitive,
+            neg_exp,
             js_block,
             return_exp,
             match_exp,
@@ -2052,6 +2116,14 @@ fn operator_like_token(s: Span) -> IResult<Span, LangToken> {
     .parse(s)
 }
 
+/// `<-` in operator position is an assignment the statement parsers did not
+/// take (`x[["k"]] <- v`), never `<` and a unary minus: reading it as `x < -v`
+/// would silently turn the assignment into a comparison. `x <-2`, with a
+/// literal glued to the sign, stays a comparison.
+fn stray_assignment(s: Span) -> IResult<Span, Span> {
+    terminated(tag("<-"), not(digit1)).parse(s)
+}
+
 pub fn elements(s: Span) -> IResult<Span, Lang> {
     let (rest, mut lang) = elements_impl(s)?;
     lang.set_help_data_end(rest.location_offset());
@@ -2061,7 +2133,10 @@ pub fn elements(s: Span) -> IResult<Span, Lang> {
 fn elements_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         single_element_token,
-        many0(pair(operator_like_token, single_element_token)),
+        many0(preceded(
+            not(stray_assignment),
+            pair(operator_like_token, single_element_token),
+        )),
     )
         .parse(s);
     match res {
@@ -2978,5 +3053,65 @@ mod tests {
             }
             other => panic!("Expected Lang::List, got: {}", other.simple_print()),
         }
+    }
+
+    fn neg_operand(src: &str) -> Lang {
+        let (rest, lang) = parse_elements(src.into()).unwrap_or_else(|_| panic!("{src} should parse"));
+        assert_eq!(*rest.fragment(), "", "{src} should be consumed whole");
+        match lang {
+            Lang::Neg { value, .. } => *value,
+            other => panic!("{src}: expected Lang::Neg, got {}", other.simple_print()),
+        }
+    }
+
+    #[test]
+    fn test_unary_minus_operands() {
+        assert!(matches!(neg_operand("-x"), Lang::Variable { .. }));
+        assert!(matches!(neg_operand("-(x1 + x2)"), Lang::Scope { .. }));
+        assert!(matches!(neg_operand("-f(x)"), Lang::FunctionApp { .. }));
+        assert!(matches!(neg_operand("- -x"), Lang::Neg { .. }));
+        // Field accesses and method calls belong to the operand.
+        assert!(matches!(neg_operand("-r$a"), Lang::Operator { .. }));
+        assert!(matches!(neg_operand("-x.f()"), Lang::Operator { .. }));
+    }
+
+    #[test]
+    fn test_unary_minus_binds_tighter_than_arithmetic() {
+        // `Lang::Operator` stores the left operand in `rhs`.
+        let (_, lang) = parse_elements("-a * b".into()).unwrap();
+        assert!(matches!(lang, Lang::Operator { operator: Op::Mul(_), rhs, .. } if matches!(*rhs, Lang::Neg { .. })));
+        let (_, lang) = parse_elements("a - -b".into()).unwrap();
+        assert!(matches!(lang, Lang::Operator { operator: Op::Minus(_), lhs, .. } if matches!(*lhs, Lang::Neg { .. })));
+    }
+
+    #[test]
+    fn test_minus_literal_and_subtraction_are_unchanged() {
+        let (_, lang) = parse_elements("-2".into()).unwrap();
+        assert!(matches!(lang, Lang::Integer { value: -2, .. }));
+        let (_, lang) = parse_elements("a -b".into()).unwrap();
+        assert!(matches!(
+            lang,
+            Lang::Operator {
+                operator: Op::Minus(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_arrow_is_not_less_than_unary_minus() {
+        for src in ["x[[\"k\"]] <- v", "x <- (a + b)", "x <-v"] {
+            let (rest, lang) = parse_elements(src.into()).unwrap();
+            assert!(rest.fragment().starts_with("<-"), "{src}: `<-` must be left unread");
+            assert!(!matches!(lang, Lang::Operator { .. }), "{src}");
+        }
+        let (_, lang) = parse_elements("x < -v".into()).unwrap();
+        assert!(matches!(
+            lang,
+            Lang::Operator {
+                operator: Op::LesserThan(_),
+                ..
+            }
+        ));
     }
 }

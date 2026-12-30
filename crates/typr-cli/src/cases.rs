@@ -409,6 +409,19 @@ fn check_rules(case: &Path, sb: &Sandbox) -> Vec<RuleResult> {
         .collect()
 }
 
+/// `.typr_registry` records the compiler that wrote it. Masked in goldens, or
+/// every release would turn them into REGRESS.
+fn mask_compiler_version(content: &str) -> String {
+    const KEY: &str = "list(compiler = \"";
+    match content.split_once(KEY) {
+        Some((before, after)) => match after.split_once('"') {
+            Some((_, rest)) => format!("{before}{KEY}*\"{rest}"),
+            None => content.to_string(),
+        },
+        None => content.to_string(),
+    }
+}
+
 /// Unique R files referenced by the rules (targeted golden, no stdlib noise).
 ///
 /// Excludes `@run`: its captured text carries CLI progress chatter with elapsed-ms timings
@@ -548,7 +561,7 @@ pub fn run(filter: Option<String>, status: Option<String>, keep: bool) {
                 let g = golden.join(&rel);
                 let w = sb.work.join(&rel);
                 let same = match (std::fs::read_to_string(&g), std::fs::read_to_string(&w)) {
-                    (Ok(a), Ok(b)) => a == b,
+                    (Ok(a), Ok(b)) => mask_compiler_version(&a) == mask_compiler_version(&b),
                     _ => false,
                 };
                 if !same {
@@ -1042,4 +1055,21 @@ pub fn current_date() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_golden_ignores_the_compiler_version_and_nothing_else() {
+        let registry = |version: &str, sources: &str| {
+            mask_compiler_version(&format!(
+                "attr(x, \"generator\") <- list(compiler = \"{version}\", sources = \"{sources}\")\n"
+            ))
+        };
+        assert_eq!(registry("0.7.1", "a"), registry("0.7.2", "a"));
+        assert_ne!(registry("0.7.1", "a"), registry("0.7.1", "b"));
+        assert_eq!(mask_compiler_version("x <- 1\n"), "x <- 1\n");
+    }
 }

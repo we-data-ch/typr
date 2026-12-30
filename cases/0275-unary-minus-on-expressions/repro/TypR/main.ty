@@ -1,0 +1,18 @@
+let quadratic <- fn(x1: num, x2: num): list {1.0, num, num} {
+    :{1.0, -(x1 + x2), (x1 * x2)}
+};
+
+let sq <- fn(x: num): num { x * x };
+let n <- 2;
+let v <- [10, 20, 30, 40];
+
+let minus <- fn(x: num): num { -x };
+
+print(quadratic(2.0, 3.0));
+print(minus(4.0));
+print(-n * 3);
+print(3 - -n);
+print(-sq(3.0));
+print(-n:2);
+print(v[-n]);
+print(v[-(1:3)]);

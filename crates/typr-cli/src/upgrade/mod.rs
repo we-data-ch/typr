@@ -2,7 +2,7 @@
 //!
 //! Explicit only — `typr` never checks for updates on its own. The release's
 //! `checksums.txt` is the source of truth for the SHA-256, as for
-//! `install/install.sh`, Homebrew and Scoop; GitHub's per-asset `digest` is
+//! `install/install.sh` and Homebrew; GitHub's per-asset `digest` is
 //! checked as well when it exists. A binary another package manager owns, or a
 //! `target/` build, is refused unless `--force`. Plan: `update.md`.
 //!

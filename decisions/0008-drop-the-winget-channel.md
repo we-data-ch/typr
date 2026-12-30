@@ -24,3 +24,7 @@ WinGet is removed. Windows is covered by the release archives, `install/install.
 
 - Windows users who expect WinGet need another channel.
 - `render.sh`, its tests and the schema validator now handle Scoop only.
+
+## Revisions
+
+- 2026-12-30: The Scoop bucket, cited here as covering Windows, is itself proposed for removal: see 0050-drop-the-scoop-distribution-channel. Windows is then covered by the release archives and install/install.ps1.
