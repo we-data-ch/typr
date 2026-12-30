@@ -7,7 +7,11 @@
 new(path)
 }
 \arguments{
-\item{path}{Chemin du projet à créer}
+\item{path}{Path of the project to create. Its last component is the name of
+the project; the parent folder must exist.}
+}
+\value{
+The exit code of \code{typr}, invisibly.
 }
 \description{
 Create a TypR project

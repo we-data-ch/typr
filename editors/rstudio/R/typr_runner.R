@@ -1,144 +1,184 @@
-# Localisation du binaire TypR.
-#
-# Trois sources, dans l'ordre :
-#   1. le binaire embarqué dans le package (celui que la CI y place au moment
-#      de construire le tarball de release — même version que le package) ;
-#   2. l'option R `typr.path`, pour pointer un binaire de développement ;
-#   3. le PATH du système.
-#
-# Les binaires ne sont plus commités dans le dépôt : une installation depuis
-# les sources n'en contient donc pas, et retombe sur (2) ou (3).
-
 get_executable <- function() {
   if (.Platform$OS.type == "windows") "typr.exe" else "typr"
 }
 
-#' Chemin du binaire TypR utilisé par le package
+# Folders where the TypR installers and Cargo put the binary. RStudio started
+# from a desktop icon often does not inherit the PATH of the user's shell, so
+# looking at the PATH alone would miss a valid installation.
+install_dirs <- function() {
+  if (.Platform$OS.type == "windows") {
+    c(
+      file.path(Sys.getenv("LOCALAPPDATA"), "Programs", "typr"),
+      file.path(Sys.getenv("USERPROFILE"), ".cargo", "bin")
+    )
+  } else {
+    c(
+      path.expand(c("~/.local/bin", "~/.cargo/bin")),
+      "/usr/local/bin",
+      "/opt/homebrew/bin"
+    )
+  }
+}
+
+#' Path of the TypR executable
+#'
+#' The package does not ship the TypR compiler, it uses the one installed on
+#' the system. It is searched in this order:
+#' \enumerate{
+#'   \item the R option `typr.path`, when set;
+#'   \item the `PATH`;
+#'   \item the usual installation folders (install script, Cargo, Homebrew).
+#' }
+#'
+#' @return The path of the executable. Fails if TypR is not found.
+#' @examples
+#' \dontrun{
+#' # In ~/.Rprofile, to use a specific executable:
+#' options(typr.path = "/path/to/typr")
+#' }
+#' @md
 #' @export
 typr_path <- function() {
-  bundled <- system.file("bin", get_executable(), package = "typr.runner")
-  if (nzchar(bundled) && file.exists(bundled)) {
-    return(bundled)
+  configured <- getOption("typr.path")
+  if (!is.null(configured)) {
+    if (!utils::file_test("-f", configured)) {
+      stop("The option `typr.path` points to a missing file: ", configured, call. = FALSE)
+    }
+    return(normalizePath(configured))
   }
 
-  configured <- getOption("typr.path", default = "")
-  if (nzchar(configured) && file.exists(configured)) {
-    return(configured)
-  }
-
-  on_path <- Sys.which("typr")
+  on_path <- unname(Sys.which("typr"))
   if (nzchar(on_path)) {
-    return(unname(on_path))
+    return(on_path)
+  }
+
+  candidates <- file.path(install_dirs(), get_executable())
+  found <- candidates[utils::file_test("-f", candidates)]
+  if (length(found) > 0) {
+    return(found[1])
   }
 
   stop(
-    "Binaire TypR introuvable.\n",
-    "  - installez le package depuis une release GitHub (binaire inclus), ou\n",
-    "  - installez typr (cargo install typr / Docker / release), ou\n",
-    "  - pointez-le explicitement : options(typr.path = \"/chemin/vers/typr\")",
+    "TypR is not installed, or RStudio cannot find it.\n",
+    "  - Install it: https://github.com/we-data-ch/typr#install\n",
+    "  - Already installed? Run `", if (.Platform$OS.type == "windows") "where" else "which",
+    " typr` in a terminal, then add to your .Rprofile:\n",
+    "      options(typr.path = \"/path/to/typr\")",
     call. = FALSE
   )
 }
 
-#' Version du binaire TypR utilisé
+#' Version of the TypR executable
+#' @return The version of the executable given by [typr_path()], as a string.
+#' @md
 #' @export
 typr_version <- function() {
-  out <- system2(typr_path(), "--version", stdout = TRUE, stderr = TRUE)
+  out <- system2(typr_path(), "--version", stdout = TRUE)
   sub("^\\S+\\s+", "", out[1])
 }
 
-# Avertit si le binaire trouvé n'est pas de la même version que le package.
-# Compilateur et runner sont versionnés ensemble : un écart signale une
-# installation incohérente.
-check_version_match <- function() {
-  pkg <- as.character(utils::packageVersion("typr.runner"))
-  bin <- tryCatch(typr_version(), error = function(e) NA_character_)
-  if (!is.na(bin) && !identical(pkg, bin)) {
-    warning(
-      sprintf("typr.runner %s utilise un binaire typr %s — versions désalignées.", pkg, bin),
+# Runs typr in `dir`, prints its output, and returns its exit code invisibly.
+run_typr <- function(args, dir = getwd()) {
+  exe <- typr_path()
+  old <- setwd(dir)
+  on.exit(setwd(old), add = TRUE)
+
+  # system2() warns on a non-zero exit code; it is reported below instead.
+  out <- suppressWarnings(system2(exe, args, stdout = TRUE, stderr = TRUE))
+  status <- attr(out, "status")
+  if (is.null(status)) status <- 0L
+
+  Encoding(out) <- "UTF-8"
+  cat(out, sep = "\n")
+  if (status != 0L) {
+    message("typr ", args[1], " failed (exit code ", status, ")")
+  }
+  invisible(status)
+}
+
+# Path of the file open in the source editor, or NULL (none, or never saved).
+active_file <- function() {
+  if (!rstudioapi::isAvailable()) return(NULL)
+  path <- rstudioapi::getSourceEditorContext()$path
+  if (is.null(path) || !nzchar(path)) return(NULL)
+  path.expand(path)
+}
+
+# Closest folder containing TypR/main.ty, from `dir` upwards, or NULL. The typr
+# project commands only work from that folder.
+find_root <- function(dir) {
+  dir <- normalizePath(dir, winslash = "/", mustWork = FALSE)
+  repeat {
+    if (file.exists(file.path(dir, "TypR", "main.ty"))) return(dir)
+    parent <- dirname(dir)
+    if (parent == dir) return(NULL)
+    dir <- parent
+  }
+}
+
+# Root of the project of the open file, else of the working directory.
+project_root <- function() {
+  file <- active_file()
+  root <- if (!is.null(file)) find_root(dirname(file))
+  if (is.null(root)) root <- find_root(getwd())
+  if (is.null(root)) {
+    stop(
+      "No TypR project found (no TypR/main.ty above the open file or ", getwd(), ").\n",
+      "Create one with typr.runner::new(\"path/to/project\").",
       call. = FALSE
     )
   }
-  invisible(NULL)
-}
-
-# Exécute une sous-commande typr, dans le bon répertoire de travail.
-run_typr <- function(args, dir = NULL) {
-  check_version_match()
-  exe <- typr_path()
-
-  if (!is.null(dir)) {
-    old <- setwd(dir)
-    on.exit(setwd(old), add = TRUE)
-  }
-
-  result <- system2(exe, args, stdout = TRUE, stderr = TRUE)
-  cat(paste(result, collapse = "\n"), "\n")
-  invisible(result)
-}
-
-# Répertoire du document actif dans RStudio, ou NULL.
-active_document_dir <- function(require_saved = TRUE) {
-  context <- rstudioapi::getActiveDocumentContext()
-  if (is.null(context$path) || context$path == "") {
-    if (require_saved) {
-      rstudioapi::showDialog(
-        title = "Error",
-        message = "Select an opened and saved file"
-      )
-      return(NULL)
-    }
-    return(getwd())
-  }
-  dirname(context$path)
+  root
 }
 
 #' Create a TypR project
-#' @param path Chemin du projet à créer
+#' @param path Path of the project to create. Its last component is the name of
+#'   the project; the parent folder must exist.
+#' @return The exit code of `typr`, invisibly.
+#' @md
 #' @export
 new <- function(path) {
-  run_typr(c("new", shQuote(path)))
+  parent <- dirname(path.expand(path))
+  if (!dir.exists(parent)) {
+    stop("The folder does not exist: ", parent, call. = FALSE)
+  }
+  run_typr(c("new", shQuote(basename(path))), dir = parent)
 }
 
-#' Run the current TypR file
+#' Run the TypR file open in the editor
+#' @return The exit code of `typr`, invisibly.
+#' @md
 #' @export
 run_file <- function() {
-  context <- rstudioapi::getActiveDocumentContext()
-  if (is.null(context$path) || context$path == "") {
-    rstudioapi::showDialog(title = "Error", message = "Select an opened and saved file")
-    return(invisible(NULL))
+  file <- active_file()
+  if (is.null(file) || !grepl("\\.ty$", file)) {
+    stop("Open a saved `.ty` file in the editor first.", call. = FALSE)
   }
-  run_typr(shQuote(basename(context$path)), dir = dirname(context$path))
+  run_typr(c("run", shQuote(basename(file))), dir = dirname(file))
 }
 
-#' Run the TypR project
-#' @export
-run <- function() {
-  dir <- active_document_dir(require_saved = FALSE)
-  if (is.null(dir)) return(invisible(NULL))
-  run_typr("run", dir = dir)
-}
+#' Run, build, check or test the current TypR project
+#'
+#' The project is the one of the file open in the editor or, failing that, of
+#' the working directory.
+#'
+#' @return The exit code of `typr`, invisibly.
+#' @md
+#' @name project
+NULL
 
-#' Build the TypR project
+#' @rdname project
 #' @export
-build <- function() {
-  dir <- active_document_dir(require_saved = FALSE)
-  if (is.null(dir)) return(invisible(NULL))
-  run_typr("build", dir = dir)
-}
+run <- function() run_typr("run", dir = project_root())
 
-#' Check the TypR project
+#' @rdname project
 #' @export
-check <- function() {
-  dir <- active_document_dir(require_saved = FALSE)
-  if (is.null(dir)) return(invisible(NULL))
-  run_typr("check", dir = dir)
-}
+build <- function() run_typr("build", dir = project_root())
 
-#' Test the TypR project
+#' @rdname project
 #' @export
-test <- function() {
-  dir <- active_document_dir(require_saved = FALSE)
-  if (is.null(dir)) return(invisible(NULL))
-  run_typr("test", dir = dir)
-}
+check <- function() run_typr("check", dir = project_root())
+
+#' @rdname project
+#' @export
+test <- function() run_typr("test", dir = project_root())

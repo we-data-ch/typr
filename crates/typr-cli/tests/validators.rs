@@ -195,18 +195,51 @@ cat("p-error-expected =>", p_error$expected, "\n")
             assert!(message.contains(expected), "{label}: got `{message}`");
         }
     }
-    assert!(stdout.contains("role-kind => not_in_set"), "missing role kind:\n{stdout}");
+    assert!(
+        stdout.contains("role-kind => not_in_set"),
+        "missing role kind:\n{stdout}"
+    );
     assert!(stdout.contains("role-path =>"), "missing role path:\n{stdout}");
-    assert!(stdout.contains("age-expected => >= 0"), "missing age expected:\n{stdout}");
-    assert!(stdout.contains("age-message => Validation failed for type Age: value -1"), "missing bare value message:\n{stdout}");
-    assert!(stdout.contains("p-age => integer"), "refined alias not coerced:\n{stdout}");
-    assert!(stdout.contains("p-tags => integer 1,2"), "array elements not coerced:\n{stdout}");
-    assert!(stdout.contains("p-empty => character 0"), "empty array changed:\n{stdout}");
-    assert!(stdout.contains("p-list => integer 1,2"), "list input not coerced:\n{stdout}");
-    assert!(stdout.contains("p-bad-kind => cannot_convert"), "bad array element kind missing:\n{stdout}");
-    assert!(stdout.contains("p-bad-path => tags[2]"), "bad array element path wrong:\n{stdout}");
-    assert!(stdout.contains("p-error-kind => cannot_convert"), "wrong coercion kind:\n{stdout}");
+    assert!(
+        stdout.contains("age-expected => >= 0"),
+        "missing age expected:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("age-message => Validation failed for type Age: value -1"),
+        "missing bare value message:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-age => integer"),
+        "refined alias not coerced:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-tags => integer 1,2"),
+        "array elements not coerced:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-empty => character 0"),
+        "empty array changed:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-list => integer 1,2"),
+        "list input not coerced:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-bad-kind => cannot_convert"),
+        "bad array element kind missing:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-bad-path => tags[2]"),
+        "bad array element path wrong:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("p-error-kind => cannot_convert"),
+        "wrong coercion kind:\n{stdout}"
+    );
     assert!(stdout.contains("p-error-path => age"), "wrong coercion path:\n{stdout}");
-    assert!(stdout.contains("p-error-expected => integer"), "wrong coercion expected:\n{stdout}");
+    assert!(
+        stdout.contains("p-error-expected => integer"),
+        "wrong coercion expected:\n{stdout}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

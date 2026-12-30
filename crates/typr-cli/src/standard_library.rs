@@ -1143,6 +1143,43 @@ pub fn standard_library() {
     println!("Run `cargo build` to embed the new binaries into the compiler.");
 }
 
+/// Helper to extract function name from a `@name: ...` or `@extern pkg::name: ...` signature line.
+#[cfg(test)]
+fn unwrap_signature_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix('@')?;
+    let rest = &rest[extern_args_len(rest)..];
+    let (head, _) = rest.split_once(':')?;
+    let name = head
+        .strip_prefix("extern ")
+        .map(|n| n.rsplit("::").next().unwrap_or(n))
+        .unwrap_or(head)
+        .trim();
+    let name = name.trim_end_matches(':').trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(unwrap_backtick_name(name))
+    }
+}
+
+/// Helper to extract the exact raw function name string (keeping backticks) from a `@name: ...` line.
+fn extract_raw_signature_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix('@')?;
+    let rest = &rest[extern_args_len(rest)..];
+    let (head, _) = rest.split_once(':')?;
+    let name = head
+        .strip_prefix("extern ")
+        .map(|n| n.rsplit("::").next().unwrap_or(n))
+        .unwrap_or(head)
+        .trim();
+    let name = name.trim_end_matches(':').trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1722,11 +1759,9 @@ mod tests {
     fn tier_consistency_blacklisted_or_t3_names_not_in_t1_sources() {
         let t3_blacklisted = [
             "c",
-            "lapply",
             "sapply",
             "rep",
             "str",
-            "length",
             "list",
             "try",
             "unlist",
@@ -1735,10 +1770,7 @@ mod tests {
             "UseMethod",
             "inherits",
             "oldClass",
-            "invisible",
             "capture.output",
-            "paste",
-            "paste0",
             "unclass",
             "exists",
             "vector",
@@ -1841,41 +1873,5 @@ mod tests {
             errors.len(),
             errors.join("\n")
         );
-    }
-}
-
-/// Helper to extract function name from a `@name: ...` or `@extern pkg::name: ...` signature line.
-fn unwrap_signature_name(line: &str) -> Option<String> {
-    let rest = line.strip_prefix('@')?;
-    let rest = &rest[extern_args_len(rest)..];
-    let (head, _) = rest.split_once(':')?;
-    let name = head
-        .strip_prefix("extern ")
-        .map(|n| n.rsplit("::").next().unwrap_or(n))
-        .unwrap_or(head)
-        .trim();
-    let name = name.trim_end_matches(':').trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(unwrap_backtick_name(name))
-    }
-}
-
-/// Helper to extract the exact raw function name string (keeping backticks) from a `@name: ...` line.
-fn extract_raw_signature_name(line: &str) -> Option<String> {
-    let rest = line.strip_prefix('@')?;
-    let rest = &rest[extern_args_len(rest)..];
-    let (head, _) = rest.split_once(':')?;
-    let name = head
-        .strip_prefix("extern ")
-        .map(|n| n.rsplit("::").next().unwrap_or(n))
-        .unwrap_or(head)
-        .trim();
-    let name = name.trim_end_matches(':').trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
     }
 }

@@ -109,7 +109,10 @@ mod tests {
     fn test_signature_function1() {
         let res = FluentParser::new().push("@f: (int) -> int;").run().check_typing("f");
         let integer = builder::integer_type_default();
-        assert_eq!(res, builder::function_type(&[integer.clone()], integer))
+        assert_eq!(
+            res,
+            builder::function_type(std::slice::from_ref(&integer), integer.clone())
+        )
     }
 
     #[test]
@@ -117,7 +120,7 @@ mod tests {
         let res = FluentParser::new().push("@f: (int) -> bool;").run().check_typing("f");
         let integer = builder::integer_type_default();
         let boolean = builder::boolean_type();
-        assert_eq!(res, builder::function_type(&[integer.clone()], boolean))
+        assert_eq!(res, builder::function_type(std::slice::from_ref(&integer), boolean))
     }
 
     #[test]

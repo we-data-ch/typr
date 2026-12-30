@@ -19,7 +19,7 @@ use std::collections::HashSet;
 /// set itself or any equality/subtyping decision.
 fn sorted_fields(fields: &HashSet<ArgumentType>) -> Vec<&ArgumentType> {
     let mut v: Vec<&ArgumentType> = fields.iter().collect();
-    v.sort_by(|a, b| a.get_argument_str().cmp(&b.get_argument_str()));
+    v.sort_by_key(|a| a.get_argument_str());
     v
 }
 

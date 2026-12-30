@@ -873,6 +873,7 @@ impl WithLang2 for Type {
 /// - `empty_elem_type`: the element type used when the container is empty ("Empty" or "Any")
 /// - `reduce`: whether to alias-reduce element types before checking homogeneity
 /// - `generalize`: whether to generalize the element type when all elements share a type
+///
 /// `x$a <- v` / `x.a <- v` on a variable of anonymous record type: the field
 /// takes the (widened) type of `v`, as a variable does on reassignment
 /// (cases/0065). Without it, `let x <- list(a = 1); x$a <- 5;` left `x` typed
@@ -2121,7 +2122,7 @@ fn typing_r_function(context: &Context, expr: &Lang) -> TypeContext {
         .enumerate()
         .map(|(i, _)| ArgumentType::new(&format!("_{}", i), &builder::any_type()))
         .collect();
-    let func_type = Type::Function(params, Box::new(builder::any_type()), h.clone());
+    let func_type = Type::Function(params, Box::default(), h.clone());
     TypeContext::new(func_type, expr.clone(), context.clone())
 }
 
@@ -2941,6 +2942,52 @@ pub fn merge_record_fields_override(base: &[ArgumentType], overrides: &[Argument
     result
 }
 
+/// Length of a literal range `a:b` / `a:s:b` (parsed as `seq(a, b, step)`), `None` for anything else.
+fn literal_range_len(member: &Lang) -> Option<i32> {
+    let Lang::FunctionApp {
+        identifier, arguments, ..
+    } = member
+    else {
+        return None;
+    };
+    match (&**identifier, arguments.as_slice()) {
+        (
+            Lang::Variable { name, .. },
+            [Lang::Integer { value: a, .. }, Lang::Integer { value: b, .. }, Lang::Integer { value: step, .. }],
+        ) if name == "seq" && *step != 0 && (b - a) / step >= 0 => Some((b - a) / step + 1),
+        _ => None,
+    }
+}
+
+/// Result type of comparing `t1` with `t2` when at least one side is a
+/// one-dimensional vector and the element types are comparable: a vector of
+/// booleans whose length is that of the vector side(s). `None` otherwise.
+fn vectorized_comparison(context: &Context, t1: &Type, t2: &Type) -> Option<Type> {
+    let split = |t: &Type| match t {
+        Type::Vec(vt, _, e, h) if !matches!(**e, Type::Vec(..)) => {
+            Some((vt.clone(), t.vec_length()?, (**e).clone(), h.clone()))
+        }
+        _ => None,
+    };
+    let (s1, s2) = (split(t1), split(t2));
+    let (e1, e2) = (
+        s1.as_ref().map_or_else(|| t1.clone(), |s| reduce_type(context, &s.2)),
+        s2.as_ref().map_or_else(|| t2.clone(), |s| reduce_type(context, &s.2)),
+    );
+    let numeric = |t: &Type| matches!(t, Type::Integer(..) | Type::Number(..));
+    if s1.is_none() && s2.is_none()
+        || !(e1 == e2 || numeric(&e1) && numeric(&e2) || e1.is_subtype(&e2, context).0 || e2.is_subtype(&e1, context).0)
+    {
+        return None;
+    }
+    let (vt, n, _, h) = match (s1, s2) {
+        (Some((vt, n1, _, h)), Some((_, n2, _, _))) => (vt, if n1 == n2 { n1 } else { builder::any_type() }, (), h),
+        (Some((vt, n, _, h)), None) | (None, Some((vt, n, _, h))) => (vt, n, (), h),
+        (None, None) => return None,
+    };
+    Some(Type::vec(vt, n, builder::boolean_type(), h))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::utils::fluent_parser::FluentParser;
@@ -3282,14 +3329,6 @@ mod tests {
         assert!(
             !result.has_errors(),
             "Simple type alias without generics should not have errors"
-        );
-    }
-
-    #[test]
-    fn test_alias_catching_generics_no_error() {
-        assert!(
-            true,
-            "Placeholder test - generics in type aliases need proper tag type support"
         );
     }
 
@@ -5491,50 +5530,4 @@ p"#;
              from mod.rs — verify typing() still matches every Lang variant explicitly"
         );
     }
-}
-
-/// Length of a literal range `a:b` / `a:s:b` (parsed as `seq(a, b, step)`), `None` for anything else.
-fn literal_range_len(member: &Lang) -> Option<i32> {
-    let Lang::FunctionApp {
-        identifier, arguments, ..
-    } = member
-    else {
-        return None;
-    };
-    match (&**identifier, arguments.as_slice()) {
-        (
-            Lang::Variable { name, .. },
-            [Lang::Integer { value: a, .. }, Lang::Integer { value: b, .. }, Lang::Integer { value: step, .. }],
-        ) if name == "seq" && *step != 0 && (b - a) / step >= 0 => Some((b - a) / step + 1),
-        _ => None,
-    }
-}
-
-/// Result type of comparing `t1` with `t2` when at least one side is a
-/// one-dimensional vector and the element types are comparable: a vector of
-/// booleans whose length is that of the vector side(s). `None` otherwise.
-fn vectorized_comparison(context: &Context, t1: &Type, t2: &Type) -> Option<Type> {
-    let split = |t: &Type| match t {
-        Type::Vec(vt, _, e, h) if !matches!(**e, Type::Vec(..)) => {
-            Some((vt.clone(), t.vec_length()?, (**e).clone(), h.clone()))
-        }
-        _ => None,
-    };
-    let (s1, s2) = (split(t1), split(t2));
-    let (e1, e2) = (
-        s1.as_ref().map_or_else(|| t1.clone(), |s| reduce_type(context, &s.2)),
-        s2.as_ref().map_or_else(|| t2.clone(), |s| reduce_type(context, &s.2)),
-    );
-    let numeric = |t: &Type| matches!(t, Type::Integer(..) | Type::Number(..));
-    if s1.is_none() && s2.is_none()
-        || !(e1 == e2 || numeric(&e1) && numeric(&e2) || e1.is_subtype(&e2, context).0 || e2.is_subtype(&e1, context).0)
-    {
-        return None;
-    }
-    let (vt, n, _, h) = match (s1, s2) {
-        (Some((vt, n1, _, h)), Some((_, n2, _, _))) => (vt, if n1 == n2 { n1 } else { builder::any_type() }, (), h),
-        (Some((vt, n, _, h)), None) | (None, Some((vt, n, _, h))) => (vt, n, (), h),
-        (None, None) => return None,
-    };
-    Some(Type::vec(vt, n, builder::boolean_type(), h))
 }

@@ -259,7 +259,6 @@ mod generated_files {
 
 mod typing {
     use super::*;
-    use typr_core::utils::builder;
 
     #[test]
     fn integer_type() {

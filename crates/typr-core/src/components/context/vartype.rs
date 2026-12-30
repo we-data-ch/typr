@@ -566,7 +566,7 @@ impl VarType {
     pub fn get_type_anotation_no_parentheses(&self, t: &Type) -> String {
         match t {
             // `Lovable@A` is transpiled as its bound; the id is type-checker only.
-            Type::Bounded(_, bound, _) => return self.get_type_anotation_no_parentheses(bound),
+            Type::Bounded(_, bound, _) => self.get_type_anotation_no_parentheses(bound),
             Type::Boolean(_, _) => "logical".to_string(),
             Type::Integer(_, _) => "integer".to_string(),
             Type::Number(_, _) => "number".to_string(),
@@ -586,7 +586,7 @@ impl VarType {
     pub fn get_class_unquoted(&self, t: &Type) -> String {
         match t {
             // `Lovable@A` is transpiled as its bound; the id is type-checker only.
-            Type::Bounded(_, bound, _) => return self.get_class_unquoted(bound),
+            Type::Bounded(_, bound, _) => self.get_class_unquoted(bound),
             Type::Integer(_, _) => "integer".to_string(),
             Type::Char(_, _) => "character".to_string(),
             Type::Boolean(_, _) => "logical".to_string(),

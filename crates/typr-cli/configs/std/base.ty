@@ -800,6 +800,83 @@
 @identical: (x: Any, y: Any) -> bool;
 
 # ============================================================
+# INTEROPERABILITY — Dynamic base/utils helpers
+# ============================================================
+
+#! pkg: base
+#! tier: T1
+#! param x: character string or dynamic R object
+#! ret: TRUE if the string is non-empty
+@nzchar: (x: char) -> bool;
+@nzchar: (x: Any) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param x: object to inspect
+#! ret: TRUE if at least one element is NA
+@anyNA: (x: [#N, T]) -> bool;
+@anyNA: (x: Any) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! ret: TRUE for exactly TRUE values
+@isTRUE: (x: Any) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! ret: TRUE if x is an R environment
+@is_environment: (x: Any) -> bool;
+@`is.environment`: (x: Any) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! ret: TRUE if path identifies a directory
+@dir_exists: (path: Any) -> bool;
+@`dir.exists`: (path: Any) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! ret: number of elements
+@length: (x: Any) -> int;
+
+#! pkg: base
+#! tier: T1
+#! ret: concatenated character string
+@paste0: (...values: Any) -> char;
+@paste: (...values: Any) -> char;
+
+#! pkg: base
+#! tier: T1
+#! ret: reconstructed R object
+@structure: (...values: Any) -> Any;
+
+#! pkg: base
+#! tier: T1
+#! ret: suppressed function result
+@suppressWarnings: (x: Any) -> Any;
+
+#! pkg: base
+#! tier: T1
+#! ret: invoked R function result
+@do_call: (what: Any, args: Any) -> Any;
+@`do.call`: (what: Any, args: Any) -> Any;
+
+#! pkg: base
+#! tier: T1
+#! ret: data frame
+@data_frame: (...values: Any) -> Any;
+@`data.frame`: (...values: Any) -> Any;
+
+#! pkg: base
+#! tier: T1
+#! ret: namespace environment or inspection result
+@isNamespace: (x: Any) -> bool;
+@requireNamespace: (...values: Any) -> bool;
+@loadedNamespaces: () -> [#N, char];
+@parent_frame: () -> Any;
+@`parent.frame`: () -> Any;
+
+# ============================================================
 # VECTOR UTILITIES
 # ============================================================
 

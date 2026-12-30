@@ -1488,7 +1488,7 @@ impl ErrorMsg for TypeError {
                         e.target
                     ))
                     .pos_text("declared here")
-                    .help(format!("{}", e.reason))
+                    .help(e.reason.to_string())
                     .build()
             }
             TypeError::SpreadNonRecord(typ, help_data) => {

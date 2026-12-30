@@ -615,7 +615,7 @@ fn strip_comments(source: &str) -> String {
                 None => {
                     if c == '"' || c == '\'' {
                         quote = Some(c);
-                    } else if c == '#' && chars.get(i + 1).map_or(true, |n| !n.is_alphanumeric()) {
+                    } else if c == '#' && chars.get(i + 1).is_none_or(|n| !n.is_alphanumeric()) {
                         end = i;
                         break;
                     }

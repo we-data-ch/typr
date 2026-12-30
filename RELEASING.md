@@ -98,7 +98,7 @@ tag vX.Y.Z
      │                   × x86_64/aarch64)
    │   └─ release .... GitHub Release + SHA-256 checksums
    │        ├─ docker ..... image from the Linux binary, tags X.Y.Z + latest
-   │        ├─ rstudio .... R tarball with the fresh binaries embedded
+   │        ├─ rstudio .... R source tarball (no binary), attached to the release
    │        └─ docs ....... repository_dispatch → site rebuild
    │
     ├─ crates-io ...... typr-core → typr-lsp → typr-cli → typr
@@ -230,8 +230,8 @@ had not run `scoop update` for a year would see an ever longer list of manifests
 
 ## No binaries in the repository
 
-The RStudio runner binaries are assembled by the CI at the time of building
-the tarball, never committed. The former `typr_runner` repository weighed 140 MB of `.git`
+The RStudio runner contains no binary, neither in the repository nor in the release
+tarball: it calls the `typr` installed on the user's system. The former `typr_runner` repository weighed 140 MB of `.git`
 for 100 KB of source, because of 33 "[auto] updated binaries" commits.
 The `coherence` job in `ci.yml` fails if a binary reappears in the index.
 

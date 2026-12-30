@@ -12,6 +12,7 @@
 #! ret: previous working directory
 #! example: setwd("/tmp")
 @setwd: (path: char) -> char;
+@setwd: (path: Any) -> Any;
 
 #! pkg: base
 #! tier: T1

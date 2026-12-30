@@ -1601,7 +1601,7 @@ mod tests {
     fn test_fabrice0() {
         let arr1 = ltype("[1, T]".into()).unwrap().1;
         let arr2 = ltype("[1, 1]".into()).unwrap().1;
-        assert_eq!(arr2.is_subtype(&arr1, &Context::default()).0, true);
+        assert!(arr2.is_subtype(&arr1, &Context::default()).0);
     }
 
     #[test]

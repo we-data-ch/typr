@@ -8,7 +8,7 @@ use crate::components::r#type::Type;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-const BLACKLIST: [&str; 60] = [
+const BLACKLIST: [&str; 55] = [
     "test_that",
     "expect_true",
     "`+`",
@@ -49,11 +49,9 @@ const BLACKLIST: [&str; 60] = [
     "character",
     "logical",
     "UseMethod",
-    "length",
     "sapply",
     "inherits",
     "all",
-    "lapply",
     "unlist",
     "array",
     "cat",
@@ -61,14 +59,11 @@ const BLACKLIST: [&str; 60] = [
     "str",
     "oldClass",
     "stop",
-    "invisible",
     "capture__output",
-    "paste0",
     "unclass",
     "exists",
     "vector",
     "tags",
-    "paste",
 ];
 
 /// Check if a function name is not in the blacklist of reserved/special functions

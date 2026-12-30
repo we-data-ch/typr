@@ -59,12 +59,22 @@ let normalize <- fn(x: [num], na.rm: bool = false): [num] {
 
 ## Install
 
+One-line install (from the [main site](https://we-data-ch.github.io/typr.github.io/)):
+
+```bash
+# Linux / macOS
+curl -fsSL https://we-data-ch.github.io/typr.github.io/install/install.sh | sh
+
+# Windows (PowerShell)
+irm https://we-data-ch.github.io/typr.github.io/install/install.ps1 | iex
+```
+
 | Channel | Command |
 |---|---|
 | Cargo | `cargo install typr` |
 | Binaries | [latest release](https://github.com/we-data-ch/typr/releases/latest) — Linux, macOS, Windows (x86_64 + aarch64) |
 | Docker | `docker run --rm -it fabricehategekimana/typr:latest` |
-| RStudio / Positron | `typr.runner_*.tar.gz` from the [latest release](https://github.com/we-data-ch/typr/releases/latest) |
+| RStudio / Positron | `typr.runner_*.tar.gz` from the [latest release](https://github.com/we-data-ch/typr/releases/latest) (needs `typr` installed) |
 | VS Code / Positron | search **TypR** in the Marketplace |
 | Vim / Neovim | `typr-vim-*.tar.gz` from the [latest release](https://github.com/we-data-ch/typr/releases/latest), or a plugin manager — see [editors/vim](editors/vim) |
 

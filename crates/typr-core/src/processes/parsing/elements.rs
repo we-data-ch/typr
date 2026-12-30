@@ -1231,11 +1231,7 @@ fn else_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 fn else_exp_impl(s: Span) -> IResult<Span, Lang> {
-    let res = (
-        terminated(tag("else"), multispace0),
-        branch_block,
-    )
-        .parse(s);
+    let res = (terminated(tag("else"), multispace0), branch_block).parse(s);
     match res {
         Ok((s, (_else, exp))) => Ok((s, exp)),
         Err(r) => Err(r),

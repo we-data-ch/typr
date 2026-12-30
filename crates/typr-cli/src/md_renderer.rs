@@ -79,7 +79,7 @@ fn render_node_entry(out: &mut String, node: &Node) {
 
     // One-line description (ret_doc or coercion_notes)
     let desc = meta
-        .and_then(|m| m.ret_doc.as_ref().map(|d| d.as_str()).or(m.coercion_notes.as_deref()))
+        .and_then(|m| m.ret_doc.as_deref().or(m.coercion_notes.as_deref()))
         .unwrap_or("");
 
     // First example (truncated to one line, stripping # noplayground prefix)
@@ -167,7 +167,7 @@ fn render_signature(node: &Node) -> String {
 /// Truncate a description to the first sentence, max `max_len` chars.
 fn truncate_sentence(desc: &str, max_len: usize) -> String {
     // Find the first sentence-ending punctuation or newline.
-    let end = desc.find(|c: char| c == '.' || c == '\n').unwrap_or(desc.len());
+    let end = desc.find(['.', '\n']).unwrap_or(desc.len());
     let sentence = &desc[..end];
     if sentence.len() > max_len {
         // Use ASCII "..." to keep byte-length predictable.

@@ -976,10 +976,9 @@ fn extract_diagnostic_from_panic(panic_info: &Box<dyn std::any::Any + Send>, con
 
     let message = if let Some(s) = panic_info.downcast_ref::<String>() {
         s.as_str()
-    } else if let Some(s) = panic_info.downcast_ref::<&str>() {
-        *s
     } else {
-        return None;
+        let s = panic_info.downcast_ref::<&str>()?;
+        *s
     };
 
     let range = extract_position_from_error(message, content)

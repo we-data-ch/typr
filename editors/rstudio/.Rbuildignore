@@ -1,0 +1,7 @@
+^img$
+^TypR$
+^tests/test\.ty$
+^zoxide\.nu$
+^.*\.tar\.gz$
+^.*\.Rcheck$
+^inst/bin$

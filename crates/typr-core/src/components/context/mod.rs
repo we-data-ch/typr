@@ -1006,7 +1006,7 @@ impl Context {
                         if facets::interface_facet(self, other_elem).is_some()
                             && elem.is_subtype_raw(other_elem, self) =>
                     {
-                        Some(self.get_class(&other_typ))
+                        Some(self.get_class(other_typ))
                     }
                     _ => None,
                 })

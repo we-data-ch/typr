@@ -1178,7 +1178,7 @@ fn literal_index(t: &Type) -> Option<i64> {
 /// - `length(x)`, `x : [N, T]`  -> the literal `N`
 /// - `rev(x)`                   -> `x`'s own type (same length, same elements)
 /// - `head(x, k)` / `tail(x, k)`, literal `k`, `x : [N, T]`
-///                              -> `[min(N, k), T]` (`[max(N + k, 0), T]` for `k < 0`)
+///   -> `[min(N, k), T]` (`[max(N + k, 0), T]` for `k < 0`)
 fn known_effect_call(var: &Var, context: &Context, parameters: &[Lang]) -> Option<Type> {
     let name = var.get_name();
     let arity = match name.as_str() {
@@ -2272,7 +2272,7 @@ mod tests {
             .type_next()
             .transpile_next();
         let r_code = fp.get_r_code();
-        let code = r_code.iter().last().unwrap().clone();
+        let code = r_code.iter().next_back().unwrap().clone();
         // Step ③ (unification_arrays.md): `[1, 2, 3]` is a bare atomic
         // vector and `*` is natively element-wise in R, so the lifted call
         // is emitted directly (no vec_apply/vapply wrapper).

@@ -148,23 +148,25 @@ fn coercion_base(context: &Context, typ: &Type, visited: &mut HashSet<String>) -
             for member in members {
                 let base = coercion_base(context, &member, visited);
                 if let Some(base) = base {
-                    let same = match (&result, base) {
-                        (None, _) => true,
-                        (Some(CoercionBase::Int), CoercionBase::Int)
-                        | (Some(CoercionBase::Num), CoercionBase::Num)
-                        | (Some(CoercionBase::Bool), CoercionBase::Bool)
-                        | (Some(CoercionBase::Char), CoercionBase::Char) => true,
-                        _ => false,
-                    };
+                    let same = matches!(
+                        (&result, base),
+                        (None, _)
+                            | (Some(CoercionBase::Int), CoercionBase::Int)
+                            | (Some(CoercionBase::Num), CoercionBase::Num)
+                            | (Some(CoercionBase::Bool), CoercionBase::Bool)
+                            | (Some(CoercionBase::Char), CoercionBase::Char)
+                    );
                     if !same {
                         return None;
                     }
                     result = Some(base);
-                } else if matches!(member, Type::Integer(Tint::Unknown, _)
-                    | Type::Number(Tnum::Unknown, _)
-                    | Type::Boolean(Tbool::Unknown, _)
-                    | Type::Char(Tchar::Unknown, _))
-                {
+                } else if matches!(
+                    member,
+                    Type::Integer(Tint::Unknown, _)
+                        | Type::Number(Tnum::Unknown, _)
+                        | Type::Boolean(Tbool::Unknown, _)
+                        | Type::Char(Tchar::Unknown, _)
+                ) {
                     return None;
                 }
             }
@@ -176,26 +178,23 @@ fn coercion_base(context: &Context, typ: &Type, visited: &mut HashSet<String>) -
 }
 
 fn coerce_field(context: &Context, type_name: &str, name: &str, typ: &Type, lines: &mut Vec<String>) {
-    match typ {
-        Type::Vec(_, _, element, _) => {
-            let mut visited = HashSet::new();
-            if let Some(base) = coercion_base(context, element, &mut visited) {
-                if matches!(base, CoercionBase::Int | CoercionBase::Num | CoercionBase::Bool) {
-                    let helper = match base {
-                        CoercionBase::Int => "typr_coerce_int",
-                        CoercionBase::Num => "typr_coerce_num",
-                        CoercionBase::Bool => "typr_coerce_bool",
-                        CoercionBase::Char => unreachable!(),
-                    };
-                    lines.push(format!(
-                        "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- typr_coerce_each(x[[\"{}\"]], {}, \"{}\", \"{}\")",
-                        name, name, name, name, helper, escape_r_string_content(type_name), name
-                    ));
-                    return;
-                }
+    if let Type::Vec(_, _, element, _) = typ {
+        let mut visited = HashSet::new();
+        if let Some(base) = coercion_base(context, element, &mut visited) {
+            if matches!(base, CoercionBase::Int | CoercionBase::Num | CoercionBase::Bool) {
+                let helper = match base {
+                    CoercionBase::Int => "typr_coerce_int",
+                    CoercionBase::Num => "typr_coerce_num",
+                    CoercionBase::Bool => "typr_coerce_bool",
+                    CoercionBase::Char => unreachable!(),
+                };
+                lines.push(format!(
+                    "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- typr_coerce_each(x[[\"{}\"]], {}, \"{}\", \"{}\")",
+                    name, name, name, name, helper, escape_r_string_content(type_name), name
+                ));
+                return;
             }
         }
-        _ => {}
     }
 
     let mut visited = HashSet::new();
@@ -208,7 +207,13 @@ fn coerce_field(context: &Context, type_name: &str, name: &str, typ: &Type, line
         };
         lines.push(format!(
             "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- {}(x[[\"{}\"]], \"{}\", \"{}\")",
-            name, name, name, helper, name, escape_r_string_content(type_name), name
+            name,
+            name,
+            name,
+            helper,
+            name,
+            escape_r_string_content(type_name),
+            name
         ));
     }
 }
@@ -263,7 +268,7 @@ impl Checker<'_> {
             "if (!{condition}) typr_fail(\"{}\", \"{}\", \"wrong_class\", \"{}\", {}, \"{}\")",
             escape_r_string_content(self.type_name),
             escape_r_string_content(&target.path),
-            escape_r_string_content(&message.trim_start_matches("must be of class ").to_string()),
+            escape_r_string_content(message.trim_start_matches("must be of class ")),
             actual,
             text
         )
