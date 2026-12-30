@@ -889,10 +889,11 @@ fn render_help(cmd: &clap::Command) -> String {
     // Options section
     out.push_str("\n\x1b[4mOptions:\x1b[0m\n\n");
     out.push_str("  -t, --target <TARGET>  Target platform [default: r]\n");
-    out.push_str("  -a, --all              Include developer tools in this help (also: -ha)\n");
-    out.push_str("  -d, --dev              Show only developer tools (also: -hd)\n");
     out.push_str("  -h, --help             Print help\n");
     out.push_str("  -V, --version          Print version\n");
+    out.push_str("\n  Help modifiers (combine with -h):\n");
+    out.push_str("    -a, --all            Include developer tools in help (-ha)\n");
+    out.push_str("    -d, --dev            Show only developer tools (-hd)\n");
 
     // Collect visible subcommands into HelpEntry structs.
     let mut entries: Vec<HelpEntry> = Vec::new();
