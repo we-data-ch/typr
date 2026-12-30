@@ -46,11 +46,11 @@ const GREY: &str = "\x1b[90m";
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
-const EXPECT_SKELETON: &str = "# Règles oracle (grep). Décommente et adapte :\n\
-    #[[rule]]\n#file = \"R/main.R\"\n#must_contain = \"motif attendu\"\n\
-    #[[rule]]\n#file = \"R/main.R\"\n#must_not_contain = \"motif interdit\"\n\
-    # Cas layer=\"r-run\" (cmd=\"run\") : file = \"@run\" grep le stdout+stderr de\n\
-    # l'exécution R réelle plutôt qu'un fichier généré, ex. :\n\
+const EXPECT_SKELETON: &str = "# Oracle rules (grep). Uncomment and adapt:\n\
+    #[[rule]]\n#file = \"R/main.R\"\n#must_contain = \"expected pattern\"\n\
+    #[[rule]]\n#file = \"R/main.R\"\n#must_not_contain = \"forbidden pattern\"\n\
+    # For layer=\"r-run\" (cmd=\"run\"): file = \"@run\" greps the stdout+stderr of\n\
+    # the real R execution instead of a generated file, e.g.:\n\
     #[[rule]]\n#file = \"@run\"\n#must_not_contain = \"no applicable method\"\n\
     #[[rule]]\n#file = \"@run\"\n#must_contain = \"42\"\n";
 
@@ -245,11 +245,11 @@ fn resolve_case(id: &str) -> PathBuf {
         })
         .collect();
     if hits.is_empty() {
-        eprintln!("{RED}Aucun cas ne correspond à '{id}'{RESET}");
+        eprintln!("{RED}No case matches '{id}'{RESET}");
         std::process::exit(1);
     }
     if hits.len() > 1 {
-        eprintln!("{YELLOW}Plusieurs cas correspondent à '{id}':{RESET}");
+        eprintln!("{YELLOW}Multiple cases match '{id}':{RESET}");
         for h in &hits {
             eprintln!("  {}", h.display());
         }
@@ -305,7 +305,7 @@ fn build_sandbox(case: &Path, target: Option<&str>) -> Sandbox {
     let tmp = unique_tmp();
     let work = tmp.join("work");
     if let Err(e) = copy_dir(&repro, &work) {
-        eprintln!("{RED}Impossible de copier le repro de {}: {e}{RESET}", case.display());
+        eprintln!("{RED}Could not copy the repro of {}: {e}{RESET}", case.display());
         std::process::exit(1);
     }
     let exe = std::env::current_exe().expect("current exe path");
@@ -322,7 +322,7 @@ fn build_sandbox(case: &Path, target: Option<&str>) -> Sandbox {
     if bundled_cache.is_dir() {
         let cache_work = tmp.join("cache");
         if let Err(e) = copy_dir(&bundled_cache, &cache_work) {
-            eprintln!("{RED}Impossible de copier le cache de {}: {e}{RESET}", case.display());
+            eprintln!("{RED}Could not copy the cache of {}: {e}{RESET}", case.display());
             std::process::exit(1);
         }
         command.env("XDG_CACHE_HOME", &cache_work);
@@ -345,7 +345,7 @@ fn build_sandbox(case: &Path, target: Option<&str>) -> Sandbox {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         },
         Err(e) => {
-            eprintln!("{RED}Échec de l'exécution de typr {}: {e}{RESET}", meta.cmd);
+            eprintln!("{RED}Failed to run typr {}: {e}{RESET}", meta.cmd);
             std::process::exit(1);
         }
     }
@@ -384,7 +384,7 @@ fn check_rules(case: &Path, sb: &Sandbox) -> Vec<RuleResult> {
                 if !target.exists() {
                     return RuleResult {
                         ok: false,
-                        msg: format!("{} absent (non généré)", r.file),
+                        msg: format!("{} missing (not generated)", r.file),
                     };
                 }
                 std::fs::read_to_string(&target).unwrap_or_default()
@@ -392,17 +392,20 @@ fn check_rules(case: &Path, sb: &Sandbox) -> Vec<RuleResult> {
             if let Some(p) = &r.must_contain {
                 RuleResult {
                     ok: content.contains(p),
-                    msg: format!("{} doit contenir « {} »", r.file, p),
+                    msg: format!("{} must contain \"{}\"", r.file, p),
                 }
             } else if let Some(p) = &r.must_not_contain {
                 RuleResult {
                     ok: !content.contains(p),
-                    msg: format!("{} ne doit PAS contenir « {} »", r.file, p),
+                    msg: format!("{} must NOT contain \"{}\"", r.file, p),
                 }
             } else {
                 RuleResult {
                     ok: false,
-                    msg: format!("règle invalide pour {} (ni must_contain ni must_not_contain)", r.file),
+                    msg: format!(
+                        "invalid rule for {} (neither must_contain nor must_not_contain)",
+                        r.file
+                    ),
                 }
             }
         })
@@ -531,7 +534,7 @@ pub fn run(filter: Option<String>, status: Option<String>, keep: bool) {
         .collect();
 
     if dirs.is_empty() {
-        println!("Aucun cas à rejouer.");
+        println!("No cases to replay.");
         return;
     }
 
@@ -616,9 +619,9 @@ pub fn run(filter: Option<String>, status: Option<String>, keep: bool) {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("  ");
-    println!("\nRésumé : {summary}");
+    println!("\nSummary: {summary}");
     if any_regress {
-        println!("{RED}Régression détectée.{RESET}");
+        println!("{RED}Regression detected.{RESET}");
         std::process::exit(1);
     }
 }
@@ -640,7 +643,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
     let id = format!("{:04}", n);
     let dir = cases.join(format!("{id}-{slug}"));
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("{RED}Impossible de créer {}: {e}{RESET}", dir.display());
+        eprintln!("{RED}Could not create {}: {e}{RESET}", dir.display());
         std::process::exit(1);
     }
 
@@ -649,7 +652,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
         // dragging .uvr/.git/large caches from a real project into the catalog.
         Some(src) => {
             if let Err(e) = copy_repro_curated(&PathBuf::from(&src), &dir.join("repro")) {
-                eprintln!("{RED}Impossible de copier {src}: {e}{RESET}");
+                eprintln!("{RED}Could not copy {src}: {e}{RESET}");
                 std::process::exit(1);
             }
         }
@@ -662,7 +665,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
 
     let today = current_date();
     let meta = CaseMeta {
-        title: format!("TODO: décrire {slug}"),
+        title: format!("TODO: describe {slug}"),
         cmd: cmd.to_string(),
         layer: layer.to_string(),
         status: "open".to_string(),
@@ -681,7 +684,7 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
     let _ = std::fs::write(dir.join("expect.toml"), EXPECT_SKELETON);
     let _ = std::fs::write(
         dir.join("expect.md"),
-        format!("# {slug}\n\n## Ce qui DEVRAIT se passer\n\nTODO\n"),
+        format!("# {slug}\n\n## What SHOULD happen\n\nTODO\n"),
     );
 
     // capture observed.txt
@@ -690,14 +693,14 @@ pub fn add(slug: &str, from: Option<String>, cmd: &str, layer: &str) {
     let _ = std::fs::write(
         dir.join("observed.txt"),
         format!(
-            "# exit={}\n\n## stdout/stderr\n{}\n{}\n\n## R généré\n{}\n",
+            "# exit={}\n\n## stdout/stderr\n{}\n{}\n\n## Generated R\n{}\n",
             sb.exit, sb.stdout, sb.stderr, r_dump
         ),
     );
     cleanup(&sb.work, false);
 
-    println!("Cas créé : {}", dir.display());
-    println!("  → édite case.toml (title, layer), expect.toml (règles), expect.md.");
+    println!("Case created: {}", dir.display());
+    println!("  → edit case.toml (title, layer), expect.toml (rules), expect.md.");
 }
 
 pub fn freeze(id: &str) {
@@ -719,7 +722,7 @@ pub fn freeze(id: &str) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Err(e) = std::fs::copy(&src, &dst) {
-            eprintln!("{YELLOW}Avertissement: golden {rel} non figé: {e}{RESET}");
+            eprintln!("{YELLOW}Warning: golden {rel} not frozen: {e}{RESET}");
         }
     }
     cleanup(&sb.work, false);
@@ -728,7 +731,7 @@ pub fn freeze(id: &str) {
     meta.status = "fixed".to_string();
     let _ = std::fs::write(case.join("case.toml"), toml::to_string(&meta).unwrap_or_default());
 
-    println!("Golden figé pour {} :", basename(&case));
+    println!("Golden frozen for {}:", basename(&case));
     for f in &files {
         println!("  {f}");
     }
@@ -749,7 +752,7 @@ pub fn show(id: &str) {
     }
     let rp = case.join("expect.toml");
     if let Ok(s) = std::fs::read_to_string(&rp) {
-        println!("\n── expect.toml (règles) ──");
+        println!("\n── expect.toml (rules) ──");
         print!("{s}");
     }
 }
@@ -761,9 +764,7 @@ pub fn show(id: &str) {
 pub fn snapshot(slug_arg: Option<String>) {
     let project = PathBuf::from(".");
     if !project.join("TypR/main.ty").exists() {
-        eprintln!(
-            "{RED}Pas de TypR/main.ty ici : lance `typr case snapshot` depuis la racine d'un projet TypR.{RESET}"
-        );
+        eprintln!("{RED}No TypR/main.ty here: run `typr case snapshot` from the root of a TypR project.{RESET}");
         std::process::exit(1);
     }
 
@@ -799,12 +800,12 @@ pub fn snapshot(slug_arg: Option<String>) {
     let bundle = project.join(format!("{slug}.case"));
     let _ = std::fs::remove_dir_all(&bundle);
     if let Err(e) = std::fs::create_dir_all(&bundle) {
-        eprintln!("{RED}Impossible de créer {}: {e}{RESET}", bundle.display());
+        eprintln!("{RED}Could not create {}: {e}{RESET}", bundle.display());
         std::process::exit(1);
     }
     let repro = bundle.join("repro");
     if let Err(e) = copy_repro_curated(&project, &repro) {
-        eprintln!("{RED}Échec du snapshot des sources: {e}{RESET}");
+        eprintln!("{RED}Failed to snapshot the sources: {e}{RESET}");
         std::process::exit(1);
     }
 
@@ -841,17 +842,17 @@ pub fn snapshot(slug_arg: Option<String>) {
     // observed.txt = a captured build of the snapshot.
     let _ = std::fs::write(bundle.join("observed.txt"), capture_observed(&repro));
 
-    println!("{GREEN}Snapshot créé : {}{RESET}", bundle.display());
+    println!("{GREEN}Snapshot created: {}{RESET}", bundle.display());
     if created_case_md {
-        println!("  .case.md créé à la racine — complète-le, puis relance pour rafraîchir le bundle.");
+        println!("  .case.md created at the root — fill it in, then re-run to refresh the bundle.");
     }
     if markers.is_empty() {
-        println!("  (aucun marqueur #@case ; ajoute `#@case slug: description` près du code fautif)");
+        println!("  (no #@case markers; add `#@case slug: description` near the faulty code)");
     } else {
-        println!("  {} marqueur(s) #@case capturé(s).", markers.len());
+        println!("  {} #@case marker(s) captured.", markers.len());
     }
     println!(
-        "  → déplace `{}` dans <repo-typr>/cases/ (en NNNN-{slug}), puis édite expect.toml (anomalies → règles).",
+        "  → move `{}` into <typr-repo>/cases/ (as NNNN-{slug}), then edit expect.toml (anomalies → rules).",
         bundle.display()
     );
 }
@@ -923,10 +924,10 @@ fn build_case_md_skeleton(markers: &[Marker]) -> String {
         .iter()
         .map(|m| m.desc.clone())
         .find(|d| !d.is_empty())
-        .unwrap_or_else(|| "TODO: titre du bug".to_string());
+        .unwrap_or_else(|| "TODO: bug title".to_string());
     let mut s = format!(
-        "# {title}\n\n## Ce qui devrait se passer\n\nTODO\n\n\
-         ## Anomalies (→ règles expect.toml)\n\n- TODO: ce qui est faux dans le R généré\n"
+        "# {title}\n\n## What should happen\n\nTODO\n\n\
+         ## Anomalies (→ expect.toml rules)\n\n- TODO: what is wrong in the generated R\n"
     );
     if !markers.is_empty() {
         s.push('\n');
@@ -977,13 +978,13 @@ fn capture_observed(repro: &Path) -> String {
         .output()
     {
         Ok(o) => format!(
-            "# exit={}\n\n## stdout/stderr\n{}\n{}\n\n## R généré\n{}\n",
+            "# exit={}\n\n## stdout/stderr\n{}\n{}\n\n## Generated R\n{}\n",
             o.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&o.stdout),
             String::from_utf8_lossy(&o.stderr),
             dump_generated_r(&work),
         ),
-        Err(e) => format!("# build n'a pas pu démarrer: {e}\n"),
+        Err(e) => format!("# build could not start: {e}\n"),
     };
     let _ = std::fs::remove_dir_all(&tmp);
     result

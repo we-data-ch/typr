@@ -31,14 +31,23 @@ struct Cli {
     #[arg(short, long, value_name = "TARGET", default_value = "r")]
     target: Option<String>,
 
+    /// Show all commands, including developer tools
+    #[arg(long = "all", short = 'a')]
+    show_all: bool,
+
+    /// Show only developer commands
+    #[arg(long = "dev", short = 'd')]
+    show_dev: bool,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Type-check a file, or the whole project when none is given, without
-    /// emitting R. The command you run most often while editing.
+    // === DAILY WORKFLOW ===
+    /// Type-check a file, or the whole project when none is given, without emitting R.
+    #[command(display_order = 0)]
     Check {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
@@ -47,8 +56,8 @@ enum Commands {
         #[arg(long, value_name = "TARGET")]
         target: Option<String>,
     },
-    /// Transpile TypR to R (or to another target) — the core build step. With
-    /// no file, builds the project's `TypR/main.ty`.
+    /// Transpile TypR to R (or to another target).
+    #[command(display_order = 1)]
     Build {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
@@ -82,8 +91,8 @@ enum Commands {
         #[arg(long, value_name = "PLATFORM")]
         platform: Option<String>,
     },
-    /// Build then execute the program with Rscript. With no file, runs the
-    /// project's `TypR/main.ty`.
+    /// Build then execute the program with Rscript.
+    #[command(display_order = 2)]
     Run {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
@@ -107,24 +116,29 @@ enum Commands {
         platform: Option<String>,
     },
     /// Build in test mode, then run the testthat suite through devtools.
+    #[command(display_order = 3)]
     Test {
         /// Profile R execution with Rprof and print a summary.
         #[arg(long)]
         profile: bool,
     },
     /// Start an interactive REPL with syntax highlighting.
+    #[command(display_order = 4)]
     Repl,
     /// Create a new TypR/R package project, with a uvr environment by default.
+    #[command(display_order = 5)]
     New {
         name: String,
         /// Do not set up a uvr environment (`uvr.toml`, `.uvr/library`).
         #[arg(long)]
         no_uvr: bool,
     },
+    // === PROJECT MANAGEMENT ===
     /// Install the R packages TypR needs (devtools, roxygen2, testthat).
+    #[command(display_order = 10)]
     Init,
-    /// Install R when it is missing, using rig in user mode (no administrator
-    /// rights). Asks before downloading anything; `--yes` skips the question.
+    /// Install R when it is missing, using rig in user mode.
+    #[command(display_order = 11)]
     SetupR {
         /// A rig version spec: `release`, `oldrel`, `4.4`, `4.4.3`.
         #[arg(long, value_name = "SPEC")]
@@ -136,11 +150,8 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
-    /// Replace this `typr` with a release published on GitHub (the latest stable
-    /// by default), after checking its SHA-256 against the release's
-    /// `checksums.txt`. Asks first; refuses a binary installed by Cargo,
-    /// Homebrew, Scoop, mise, asdf or Docker. Exit codes: 0 up to date or
-    /// upgraded, 1 update available (`--check`), 2 failed.
+    /// Replace this `typr` with a release published on GitHub.
+    #[command(display_order = 12)]
     Upgrade {
         /// Install nothing; exit 1 when an update is available.
         #[arg(long)]
@@ -162,48 +173,53 @@ enum Commands {
         force: bool,
     },
     /// Install or uninstall the project's R dependencies.
+    #[command(display_order = 13)]
     Pkg {
         #[command(subcommand)]
         pkg_command: PkgCommands,
     },
-    /// Add an R package as a dependency and resolve its external type
-    /// definition into `typr.lock` when one is available.
-    Use { package_name: String },
-    /// List every Type Definition the `we-data-ch/registry` index has for a
-    /// package, ranked exactly as `typr types add`/`typr use` would pick
-    /// among them (registry.md §8.3, §13 J3) — a survey of the alternatives,
-    /// not a selection. Never fails a build: an unreachable registry or an
-    /// unlisted package are reported, not treated as errors.
+    /// Add an R package as a dependency and resolve its external type definition.
+    #[command(display_order = 14)]
+    Use {
+        #[arg(value_name = "PACKAGE")]
+        package_name: String,
+    },
+    // === ADVANCED ===
+    /// List Type Definitions available in the registry for a package.
+    #[command(display_order = 20)]
     Search { package: String },
-    /// Generate a `.ty` type definition for an *installed* R package by
-    /// introspecting its exports (arity, argument names, presence of `...`),
-    /// entirely at `#! tier: T3` — see `typR/registry.md` §6. Never fails a
-    /// build: a generated definition types every parameter and return value
-    /// as `Any`.
+    /// Generate a `.ty` type definition for an installed R package.
+    #[command(display_order = 21)]
     GenTypes {
         package: String,
         /// Directory to write `<package>.generated.ty` into (default: `ty/`).
         #[arg(long, short, value_name = "DIR")]
         out: Option<PathBuf>,
     },
-    /// Resolve, cache, and vendor external Type Definitions for R packages —
-    /// see `typR/registry.md` §7 and `rfcs/0031-external-type-definitions.md`.
+    /// Resolve, cache, and vendor external Type Definitions for R packages.
+    #[command(display_order = 22)]
     Types {
         #[command(subcommand)]
         types_command: TypesCommands,
     },
     /// Remove build artifacts and the `.typr_cache` directory.
+    #[command(display_order = 19)]
     Clean,
     /// Generate .Rd documentation from the typed sources via SPG.
+    #[command(display_order = 15)]
     Document,
     /// Build documentation (.Rd via SPG) then generate a pkgdown website.
+    #[command(display_order = 16)]
     Pkgdown,
     /// Load the package into R with `devtools::load_all`.
+    #[command(display_order = 17)]
     Load,
     /// Run CRAN-style package checks (`devtools::check`).
+    #[command(display_order = 18)]
     Cran,
-    /// Inspect the compilation pipeline stage by stage: the AST, the typed
-    /// context, the generated R, or the file layout (pass flags to narrow it).
+    // === DEVELOPER TOOLS (hidden by default) ===
+    /// Inspect the compilation pipeline stage by stage.
+    #[command(display_order = 90, hide = true)]
     Debug {
         #[arg(value_name = "FILE")]
         file: PathBuf,
@@ -218,15 +234,14 @@ enum Commands {
         #[arg(short, long)]
         files: bool,
     },
-    /// Print the typed intermediate representation of a file (rfcs/0032-compilation-targets.md,
-    /// Step 2): what a non-R backend reads. A debugging aid, not a build step; the text form is
-    /// not stable. Constructs with no portable meaning show up as `unsupported (...)`.
+    /// Print the typed intermediate representation of a file.
+    #[command(display_order = 91, hide = true)]
     Ir {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
-    /// Print the type declarations of a file as a versioned JSON schema: refinements, literal
-    /// unions, nesting, `na`, and the `#!` annotations above each type. Reads no data.
+    /// Print the type declarations of a file as a versioned JSON schema.
+    #[command(display_order = 92, hide = true)]
     Schema {
         /// Defaults to the project's `TypR/main.ty`.
         #[arg(value_name = "FILE")]
@@ -235,10 +250,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Emit the block-graph view of a file (`visualization_graph_v2.md`): the program broken
-    /// into typed blocks with their ports, wires, and cross-block `Ref`/`HasType`/`TypePosition`
-    /// relations — for code review and understanding, not for building. `typr graph diff` (see
-    /// `typr graph diff --help`) compares two versions of a program instead of viewing one.
+    /// Emit the block-graph view of a file.
+    #[command(display_order = 93, hide = true)]
     Graph {
         #[command(subcommand)]
         graph_command: Option<GraphCommands>,
@@ -258,32 +271,26 @@ enum Commands {
         projection: Option<String>,
     },
     /// Generate a Semantic Package Graph (spg.json) from the current project.
+    #[command(display_order = 94, hide = true)]
     Spg {
         /// Output path (default: spg.json).
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
     },
-    /// Inspect or invalidate the R-name cache (.typr_cache/r_names.json), the
-    /// table of which R functions are S3/S4-generic that `typr build` uses to
-    /// decide whether shadowing a name needs a generated `.default` fallback.
+    /// Inspect or clear the R-name cache.
+    #[command(display_order = 95, hide = true)]
     Cache {
         #[command(subcommand)]
         cache_command: CacheCommands,
     },
-    /// Regenerate the standard library's .bin files from configs/std/*.ty
-    /// (default, no subcommand); `typr std doc` instead emits its documented
-    /// entities as an SPG-shaped JSON graph.
+    /// Regenerate the standard library's .bin files from configs/std/*.ty.
+    #[command(display_order = 96, hide = true)]
     Std {
         #[command(subcommand)]
         std_command: Option<StdCommands>,
     },
-    /// Print the syntax manifest — the single source of truth for TypR's
-    /// lexemes — or render an editor grammar from it.
-    ///
-    /// The grammars under `editors/` are generated, never hand-edited: keeping
-    /// six hand-written copies in sync is what let `impl`/`trait`/`struct` (Rust
-    /// keywords TypR has never had) get colored while `opaque`, `module`,
-    /// `record` and the kind sigils got nothing.
+    /// Print the syntax manifest or render an editor grammar from it.
+    #[command(display_order = 97, hide = true)]
     Syntax {
         /// Print the manifest as JSON. This is the default with no `--target`.
         #[arg(long)]
@@ -303,34 +310,32 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
-    /// Reproducible bug catalog (see cases/ and cases/README.md).
+    /// Manage the reproducible bug catalog (see cases/ and cases/README.md).
+    #[command(display_order = 98, hide = true)]
     Case {
         #[command(subcommand)]
         case_command: CaseCommands,
     },
-    /// Architecture decision log: browse, record and revise decisions (see decisions/README.md).
+    /// Browse, record and revise architecture decisions (see decisions/README.md).
+    #[command(display_order = 99, hide = true)]
     Decision {
         #[command(subcommand)]
         decision_command: DecisionCommands,
     },
-    /// The project ledger: spec, RFCs, decisions and cases tied together (rfcs/0037-project-ledger.md).
+    /// Manage the project ledger: spec, RFCs, decisions and cases tied together.
+    #[command(display_order = 100, hide = true)]
     Ledger {
         #[command(subcommand)]
         ledger_command: LedgerCommands,
     },
-    /// Type-directed generative fuzzing (soundness_transpilation.md Phase B
-    /// Stage 2): generate well-typed programs, run them under `--checked`
-    /// through a real R execution, catalog genuine failures.
+    /// Generate well-typed programs and catalog failures (type-directed fuzzing).
+    #[command(display_order = 101, hide = true)]
     Fuzz {
         #[command(subcommand)]
         fuzz_command: FuzzCommands,
     },
-    /// Learn TypR step by step, like vimtutor: short lessons you complete in
-    /// your editor, graded by the compiler, each one leading into the docs.
-    ///
-    /// `typr tutor` creates a `typr-tutor/` folder (or resumes it) and tells
-    /// you which file to open. To learn with an AI assistant instead, connect
-    /// it to `typr mcp` and use its `tutor` prompt: same lessons, same grading.
+    /// Learn TypR step by step, like vimtutor.
+    #[command(display_order = 102, hide = true)]
     Tutor {
         #[command(subcommand)]
         tutor_command: Option<TutorCommands>,
@@ -338,10 +343,11 @@ enum Commands {
         #[arg(long, global = true, value_name = "DIR", default_value = "typr-tutor")]
         dir: PathBuf,
     },
-    /// Start a Language Server Protocol server over stdio for editor integration.
+    /// Start a Language Server Protocol server over stdio.
+    #[command(display_order = 103, hide = true)]
     Lsp,
-    /// Start an MCP server over stdio, exposing the compiler to AI agents
-    /// (`check` and `build` tools — see crates/typr-mcp).
+    /// Start an MCP server over stdio, exposing the compiler to AI agents.
+    #[command(display_order = 104, hide = true)]
     Mcp,
 }
 
@@ -708,9 +714,199 @@ fn skips_r_deps_check(command: &Option<Commands>) -> bool {
     )
 }
 
+/// A command entry for the custom help display: name, usage args, description.
+struct HelpEntry {
+    name: String,
+    args: String,
+    about: String,
+    section: HelpSection,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HelpSection {
+    Daily,
+    Project,
+    Advanced,
+    Developer,
+}
+
+impl HelpSection {
+    fn heading(self) -> &'static str {
+        match self {
+            HelpSection::Daily => "Daily workflow",
+            HelpSection::Project => "Project management",
+            HelpSection::Advanced => "Advanced",
+            HelpSection::Developer => "Developer tools",
+        }
+    }
+
+    /// Derive the section from the clap display_order.
+    fn from_display_order(order: usize) -> Self {
+        match order {
+            0..=9 => HelpSection::Daily,
+            10..=19 => HelpSection::Project,
+            20..=89 => HelpSection::Advanced,
+            _ => HelpSection::Developer,
+        }
+    }
+}
+
+/// Build a quarto-style help string from the clap `Command`.
+fn render_help(cmd: &clap::Command) -> String {
+    let version = cmd.get_version().unwrap_or("?");
+    let about = cmd.get_about().map(|a| a.to_string()).unwrap_or_default();
+
+    let mut out = String::new();
+    out.push_str(&format!("\nUsage:   typr [OPTIONS] [FILE] [COMMAND]\n"));
+    out.push_str(&format!("Version: {version}\n"));
+    out.push_str(&format!("\n\x1b[4mDescription:\x1b[0m\n\n  {about}\n"));
+
+    // Options section
+    out.push_str("\n\x1b[4mOptions:\x1b[0m\n\n");
+    out.push_str("  -t, --target <TARGET>  [default: r]\n");
+    out.push_str("  -a, --all, -ha         Show all commands, including developer tools\n");
+    out.push_str("  -d, --dev, -hd         Show only developer commands\n");
+    out.push_str("  -h, --help             Print help\n");
+    out.push_str("  -V, --version          Print version\n");
+
+    // Collect visible subcommands into HelpEntry structs.
+    let mut entries: Vec<HelpEntry> = Vec::new();
+    for sub in cmd.get_subcommands() {
+        if sub.is_hide_set() {
+            continue;
+        }
+        let name = sub.get_name().to_string();
+        if name == "help" {
+            continue;
+        }
+        let order = sub.get_display_order();
+        let section = HelpSection::from_display_order(order);
+        let about = sub.get_about().map(|a| a.to_string()).unwrap_or_default();
+
+        // Build the usage args string from positional arguments.
+        let mut args = String::new();
+        for pos in sub.get_positionals() {
+            let val = pos
+                .get_value_names()
+                .map(|names| names.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "))
+                .unwrap_or_else(|| pos.get_id().to_string().to_uppercase());
+            if pos.is_required_set() {
+                args.push_str(&format!(" <{val}>"));
+            } else {
+                args.push_str(&format!(" [{val}]"));
+            }
+        }
+
+        entries.push(HelpEntry {
+            name,
+            args,
+            about,
+            section,
+        });
+    }
+
+    // Sort by section, then by display_order (already sorted by clap).
+    entries.sort_by_key(|e| e.section);
+
+    // Render commands grouped by section.
+    let sections = [
+        HelpSection::Daily,
+        HelpSection::Project,
+        HelpSection::Advanced,
+        HelpSection::Developer,
+    ];
+
+    // Compute column widths for alignment.
+    let max_name_args = entries.iter().map(|e| e.name.len() + e.args.len()).max().unwrap_or(0) + 2; // padding
+
+    out.push_str("\n\x1b[4mCommands:\x1b[0m\n");
+
+    for section in &sections {
+        let section_entries: Vec<&HelpEntry> = entries.iter().filter(|e| e.section == *section).collect();
+        if section_entries.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n  \x1b[4m{}:\x1b[0m\n\n", section.heading()));
+        for entry in &section_entries {
+            let name_args = format!("{}{}", entry.name, entry.args);
+            let desc = &entry.about;
+            // Wrap description at 80 chars, aligned continuation.
+            let first_line_budget = 80.min(desc.len());
+            let first_line = &desc[..first_line_budget];
+            out.push_str(&format!(
+                "  {:<width$} - {}\n",
+                name_args,
+                first_line,
+                width = max_name_args
+            ));
+            if desc.len() > 80 {
+                let indent = " ".repeat(max_name_args + 5); // 2 + name_args + " - "
+                let rest = &desc[80..];
+                for chunk in rest.as_bytes().chunks(80) {
+                    let line = std::str::from_utf8(chunk).unwrap_or("");
+                    out.push_str(&format!("{}{}\n", indent, line));
+                }
+            }
+        }
+    }
+
+    out.push_str("\n\x1b[4mArguments:\x1b[0m\n\n  [FILE]\n");
+    out
+}
+
 /// Main entry point for the CLI
 pub fn start() {
-    let cli = Cli::parse();
+    use clap::CommandFactory;
+
+    // Check raw args for --all/--dev before clap parses, so we can
+    // conditionally unhide developer subcommands.
+    // Handles both separate flags (-h -a) and combined short flags (-ha).
+    let raw_args: Vec<String> = std::env::args().collect();
+    let wants_all = raw_args.iter().any(|a| {
+        a == "--all" || a == "-a" || (a.starts_with('-') && !a.starts_with("--") && a.contains('a') && a.contains('h'))
+    });
+    let wants_dev = raw_args.iter().any(|a| {
+        a == "--dev" || a == "-d" || (a.starts_with('-') && !a.starts_with("--") && a.contains('d') && a.contains('h'))
+    });
+
+    let mut cmd = Cli::command();
+    if wants_all {
+        for sub in cmd.get_subcommands_mut() {
+            if sub.is_hide_set() {
+                *sub = sub.clone().hide(false);
+            }
+        }
+    } else if wants_dev {
+        for sub in cmd.get_subcommands_mut() {
+            if sub.is_hide_set() {
+                *sub = sub.clone().hide(false);
+            } else {
+                *sub = sub.clone().hide(true);
+            }
+        }
+    }
+
+    // Intercept top-level help to print styled output with ANSI underlines.
+    // Clap's override_help strips ANSI codes, so we print and exit ourselves.
+    // Only intercept when no subcommand is given: typr -h, typr --help,
+    // typr -ha, typr -hd, typr --help --all, etc.
+    // Do NOT intercept typr check --help (subcommand help).
+    let non_flag_args: Vec<&String> = raw_args.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
+    let wants_help = raw_args
+        .iter()
+        .skip(1)
+        .any(|a| a == "--help" || a == "-h" || a == "-ha" || a == "-hd")
+        && non_flag_args.is_empty();
+    if wants_help {
+        let help_text = render_help(&cmd);
+        print!("{help_text}");
+        std::process::exit(0);
+    }
+
+    let cli = {
+        use clap::FromArgMatches;
+        Cli::from_arg_matches(&cmd.get_matches()).unwrap_or_else(|e| e.exit())
+    };
 
     if !skips_r_deps_check(&cli.command) {
         crate::r_deps::warn_if_missing();
