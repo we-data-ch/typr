@@ -140,6 +140,7 @@ fn collect_inlay_hints(lang: &Lang, context: &Context, content: &str, hints: &mu
 
         Lang::Return { value, .. }
         | Lang::Not { value, .. }
+        | Lang::Neg { value, .. }
         | Lang::Tag { value, .. }
         | Lang::TestBlock { value, .. }
         | Lang::KeyValue { value, .. } => {

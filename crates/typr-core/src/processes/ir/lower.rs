@@ -413,6 +413,26 @@ impl Lowerer<'_> {
                 },
             },
             Lang::Not { value, .. } => self.mk(l, K::Not(self.boxed(value))),
+            // `-x` is `-1 * x`, not `0 - x`: the latter loses the sign of a zero.
+            Lang::Neg { value, .. } => {
+                let operand = self.boxed(value);
+                let elem = match &operand.ty {
+                    IrType::Vector(t) => &**t,
+                    t => t,
+                };
+                let minus_one = match elem {
+                    IrType::Int => Expr::new(K::Int(-1), IrType::Int),
+                    _ => Expr::new(K::Num(-1.0), IrType::Num),
+                };
+                self.mk(
+                    l,
+                    K::Binary {
+                        op: BinOp::Mul,
+                        lhs: Box::new(minus_one),
+                        rhs: operand,
+                    },
+                )
+            }
             Lang::If {
                 condition,
                 if_block,

@@ -86,8 +86,8 @@ fn is_vectorizable_expr(context: &Context, expr: &Lang) -> bool {
     match expr {
         Lang::Integer { .. } | Lang::Number { .. } | Lang::Bool { .. } | Lang::Char { .. } => true,
         Lang::Variable { .. } => true,
-        // R's `!` is element-wise.
-        Lang::Not { value, .. } => is_vectorizable_expr(context, value),
+        // R's `!` and unary `-` are element-wise.
+        Lang::Not { value, .. } | Lang::Neg { value, .. } => is_vectorizable_expr(context, value),
         Lang::Operator { operator, lhs, rhs, .. } => {
             is_vectorized_op(operator) && is_vectorizable_expr(context, lhs) && is_vectorizable_expr(context, rhs)
         }

@@ -79,6 +79,7 @@ fn walk_for_quick_fix(lang: &Lang, find: &mut impl FnMut(&Lang) -> Option<QuickF
 
         Lang::Return { value, .. }
         | Lang::Not { value, .. }
+        | Lang::Neg { value, .. }
         | Lang::Tag { value, .. }
         | Lang::TestBlock { value, .. }
         | Lang::KeyValue { value, .. } => walk_for_quick_fix(value, find),
@@ -239,6 +240,7 @@ fn find_match_for_quick_fix(
 
         Lang::Return { value, .. }
         | Lang::Not { value, .. }
+        | Lang::Neg { value, .. }
         | Lang::Tag { value, .. }
         | Lang::TestBlock { value, .. }
         | Lang::KeyValue { value, .. } => find_match_for_quick_fix(value, ast, context, content, range, locals),

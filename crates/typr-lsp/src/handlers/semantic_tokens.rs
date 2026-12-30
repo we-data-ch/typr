@@ -490,6 +490,7 @@ fn collect_semantic_tokens(lang: &Lang, context: &Context, content: &str, tokens
 
         Lang::Return { value, .. }
         | Lang::Not { value, .. }
+        | Lang::Neg { value, .. }
         | Lang::TestBlock { value, .. }
         | Lang::KeyValue { value, .. } => {
             collect_semantic_tokens(value, context, content, tokens);

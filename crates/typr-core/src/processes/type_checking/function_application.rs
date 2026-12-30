@@ -915,6 +915,13 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             value: Box::new(substitute_type_in_lang(exp, subs)),
             help_data: h.clone(),
         },
+        Lang::Neg {
+            value: exp,
+            help_data: h,
+        } => Lang::Neg {
+            value: Box::new(substitute_type_in_lang(exp, subs)),
+            help_data: h.clone(),
+        },
         Lang::Scope {
             body: exprs,
             help_data: h,

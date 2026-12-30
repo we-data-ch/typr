@@ -946,6 +946,16 @@ impl Lang {
             Lang::TypeConstructor { .. } => ("".to_string(), cont.clone()),
             Lang::KeyValue { key: k, value: v, .. } => (format!("{} = {}", k, v.to_r(cont).0), cont.clone()),
             Lang::Not { value: exp, .. } => (format!("!{}", exp.to_r(cont).0), cont.clone()),
+            Lang::Neg { value: exp, .. } => {
+                let operand = exp.to_r(cont).0;
+                // R's unary minus binds tighter than `|>`, which casts are emitted with.
+                let operand = if operand.contains("|>") {
+                    format!("({operand})")
+                } else {
+                    operand
+                };
+                (format!("-{operand}"), cont.clone())
+            }
             Lang::Loop { body, .. } => (format!("while (TRUE) {{\n{}\n}}", body.to_r(cont).0), cont.clone()),
             Lang::Break(_) => ("break".to_string(), cont.clone()),
             Lang::Next(_) => ("next".to_string(), cont.clone()),
@@ -1677,6 +1687,14 @@ impl Lang {
             } else {
                 format!("{}[[length({}) + {}L]]", exp_str, exp_str, offset)
             }
+        } else if let Some(offset) = val.get_members_if_array().and_then(|members| match members.as_slice() {
+            // `v[-i]` counts from the end too, like `v[-1]`.
+            [Lang::Neg { value, .. }] if matches!(reduce_type(cont, &typing(cont, value).value), Type::Integer(..)) => {
+                Some(value.to_r(cont).0)
+            }
+            _ => None,
+        }) {
+            format!("{}[[length({}) + 1L - {}]]", exp_str, exp_str, offset)
         } else {
             let (val_str, _) = val.to_simple_r(cont);
             // `v[1:3]` / `v[mask]` select a sub-vector: single bracket
