@@ -23,7 +23,8 @@ fn project(name: &str, source: &str) -> PathBuf {
 
 /// The format is a contract with external tools. After a deliberate change,
 /// regenerate with `typr schema crates/typr-cli/tests/data/schema.ty` and bump
-/// `SCHEMA_VERSION` if a consumer could break.
+/// `SCHEMA_VERSION` if a consumer could break. Keep `@COMPILER_VERSION@` in place
+/// of the version, which changes at every release.
 #[test]
 fn the_export_is_stable() {
     let dir = project("stable", include_str!("data/schema.ty"));
@@ -31,7 +32,7 @@ fn the_export_is_stable() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        include_str!("data/schema.json")
+        include_str!("data/schema.json").replace("@COMPILER_VERSION@", env!("CARGO_PKG_VERSION"))
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
