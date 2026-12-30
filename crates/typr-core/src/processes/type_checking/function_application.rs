@@ -1176,9 +1176,9 @@ fn literal_index(t: &Type) -> Option<i64> {
 }
 
 /// Declared effects of a few base-R primitives on a vector's length
-/// (refined_types_plan.md, phase 7). These functions live in `base.ty`, which
-/// is doc-only, so the compiler sees them as untyped (`Any`); the effect is
-/// hard-coded here and applied only to a result that is otherwise `Any`.
+/// (refined_types_plan.md, phase 7). The effect is hard-coded here and applied
+/// only to a result that is otherwise `Any`, or that the standard
+/// signature leaves unrefined (see `result_accepts_effect`).
 /// Every other function keeps the conservative default: its declared return
 /// type, with no refinement.
 ///
@@ -1214,6 +1214,35 @@ fn known_effect_call(var: &Var, context: &Context, parameters: &[Lang]) -> Optio
     }
 }
 
+/// Whether a call's declared result may be sharpened by `known_effect_call`:
+/// `Any`, or what the standard signatures of `length` (`int`) and `head`/`tail`
+/// (`[#M, T]`) leave unknown. The latter only while nothing more specific than
+/// those signatures is in scope: a `length` or `head` the user defines on their
+/// own type returns whatever it wants.
+fn result_accepts_effect(var: &Var, result: &Type, context: &Context) -> bool {
+    let name = var.get_name();
+    let only_standard = |accepts: fn(&Type) -> bool| {
+        context
+            .typing_context
+            .entries_named(&name)
+            .iter()
+            .all(|(v, _)| accepts(&v.get_type()))
+    };
+    match result {
+        Type::Any(_) => true,
+        Type::Integer(crate::components::r#type::tint::Tint::Unknown, _) if name == "length" => {
+            only_standard(Type::is_any)
+        }
+        Type::Vec(..) if name == "head" || name == "tail" => {
+            result.vec_length().is_some_and(|n| literal_index(&n).is_none())
+                && only_standard(|t| {
+                    t.is_any() || matches!(t, Type::Vec(_, _, e, _) if matches!(**e, Type::Generic(..)))
+                })
+        }
+        _ => false,
+    }
+}
+
 pub fn apply_from_variable(var: Var, context: &Context, parameters: &[Lang], h: &HelpData) -> TypeContext {
     thread_local! {
         static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -1230,7 +1259,7 @@ pub fn apply_from_variable(var: Var, context: &Context, parameters: &[Lang], h: 
     }
     let mut result = apply_from_variable_inner(var.clone(), context, parameters, h);
     DEPTH.with(|d| d.set(d.get() - 1));
-    if matches!(result.value, Type::Any(_)) {
+    if result_accepts_effect(&var, &result.value, context) {
         if let Some(len) = known_effect_call(&var, context, parameters) {
             result.value = len;
         }
@@ -2146,6 +2175,35 @@ mod tests {
             .check_typing("div([10, 20], [2, 4])");
         let expected = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, expected);
+    }
+
+    #[test]
+    fn known_length_effects_survive_the_standard_signatures() {
+        let ty = |last: &str| {
+            crate::utils::fluent_parser::FluentParser::new()
+                .push("let a: [5, int] <- [1, 2, 3, 4, 5];")
+                .run()
+                .push(last)
+                .run()
+                .get_last_type()
+                .pretty()
+        };
+        assert_eq!(ty("length(a);"), "5");
+        assert_eq!(ty("head(a, 2);"), "[2, int]");
+        assert_eq!(ty("tail(a, 9);"), "[5, int]");
+    }
+
+    #[test]
+    fn user_defined_length_keeps_its_declared_type() {
+        let t = crate::utils::fluent_parser::FluentParser::new()
+            .push("let length <- fn(v: [#N, int]): int { 42 };")
+            .run()
+            .push("let a: [5, int] <- [1, 2, 3, 4, 5];")
+            .run()
+            .push("length(a);")
+            .run()
+            .get_last_type();
+        assert_eq!(t.pretty(), "int");
     }
 
     // --- Unary function: (int) -> bool lifted with [3, int] ---

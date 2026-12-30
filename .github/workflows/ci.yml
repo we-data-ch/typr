@@ -188,7 +188,7 @@ jobs:
       - name: Install R and the packages the cases exercise
         run: |
           sudo apt-get update
-          sudo apt-get install -y r-base-core
+          sudo apt-get install -y r-base-core r-cran-testthat
           sudo Rscript -e "install.packages(c('R6','S7','Matrix'), repos='https://cloud.r-project.org')"
 
       - name: Install air (formats the generated R code)

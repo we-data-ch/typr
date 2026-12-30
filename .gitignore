@@ -36,6 +36,8 @@
 *.dSYM/
 core
 core.*
+# ...but not the source of an external type definition (cases/*/cache/)
+!core.ty
 vgcore.*
 
 # Environment files

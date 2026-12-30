@@ -171,7 +171,7 @@ const ZERO_ARITY_STDLIB_EXEMPT: &[&str] = &["dir", "getwd"];
 /// roxygen2 then sees the primitive bound to the documented name and dies on
 /// `class(val) <- c("s3generic", "function")` ("cannot set an attribute on a
 /// 'builtin'").
-const INTERNAL_GENERIC_PRIMITIVES: &[&str] = &["names", "dim", "dimnames", "length", "lengths"];
+const INTERNAL_GENERIC_PRIMITIVES: &[&str] = &["names", "dim", "dimnames", "length", "lengths", "anyNA"];
 
 /// Whether `name` is a base primitive that dispatches S3 internally, and so
 /// must never get a `UseMethod` stub in `generic_functions.R`.
@@ -345,6 +345,8 @@ mod tests {
         assert!(p.auto_defaults.is_empty());
         assert!(p.render_auto_defaults().is_empty());
         assert!(is_internal_generic_primitive("names"));
+        // Every generated validator calls `anyNA`: a stub breaks them all.
+        assert!(is_internal_generic_primitive("anyNA"));
     }
 
     #[test]
