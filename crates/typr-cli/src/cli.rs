@@ -46,8 +46,22 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     // === DAILY WORKFLOW ===
+    /// Create a new TypR/R package project, with a uvr environment by default.
+    #[command(
+        display_order = 0,
+        after_help = "Examples:\n  typr new mypackage\n  typr new mypackage --no-uvr\n\nThe project is created in ./mypackage/ with a uvr environment\n(devtools, testthat, usethis installed automatically)."
+    )]
+    New {
+        name: String,
+        /// Do not set up a uvr environment (`uvr.toml`, `.uvr/library`).
+        #[arg(long)]
+        no_uvr: bool,
+    },
     /// Type-check a file, or the whole project when none is given, without emitting R.
-    #[command(display_order = 0)]
+    #[command(
+        display_order = 1,
+        after_help = "Examples:\n  typr check\n  typr check src/main.ty\n  typr check --target r\n\nWith no FILE, checks the whole project (TypR/main.ty)."
+    )]
     Check {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
@@ -57,7 +71,10 @@ enum Commands {
         target: Option<String>,
     },
     /// Transpile TypR to R (or to another target).
-    #[command(display_order = 1)]
+    #[command(
+        display_order = 2,
+        after_help = "Examples:\n  typr build\n  typr build src/main.ty\n  typr build --test\n  typr build --target rust\n\nWith no FILE, builds the project's TypR/main.ty."
+    )]
     Build {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
@@ -92,7 +109,10 @@ enum Commands {
         platform: Option<String>,
     },
     /// Build then execute the program with Rscript.
-    #[command(display_order = 2)]
+    #[command(
+        display_order = 3,
+        after_help = "Examples:\n  typr run\n  typr run src/main.ty\n  typr run --profile\n\nWith no FILE, runs the project's TypR/main.ty."
+    )]
     Run {
         #[arg(value_name = "FILE")]
         file: Option<PathBuf>,
@@ -116,29 +136,33 @@ enum Commands {
         platform: Option<String>,
     },
     /// Build in test mode, then run the testthat suite through devtools.
-    #[command(display_order = 3)]
+    #[command(
+        display_order = 4,
+        after_help = "Examples:\n  typr test\n  typr test --profile\n\nBuilds the project in test mode and runs the testthat suite."
+    )]
     Test {
         /// Profile R execution with Rprof and print a summary.
         #[arg(long)]
         profile: bool,
     },
     /// Start an interactive REPL with syntax highlighting.
-    #[command(display_order = 4)]
+    #[command(
+        display_order = 5,
+        after_help = "Examples:\n  typr repl\n\nType TypR expressions and see results immediately.\nUse Ctrl+C or `q` to exit."
+    )]
     Repl,
-    /// Create a new TypR/R package project, with a uvr environment by default.
-    #[command(display_order = 5)]
-    New {
-        name: String,
-        /// Do not set up a uvr environment (`uvr.toml`, `.uvr/library`).
-        #[arg(long)]
-        no_uvr: bool,
-    },
-    // === PROJECT MANAGEMENT ===
+    // === SETUP & UPDATES ===
     /// Install the R packages TypR needs (devtools, roxygen2, testthat).
-    #[command(display_order = 10)]
+    #[command(
+        display_order = 10,
+        after_help = "Examples:\n  typr init\n\nRun inside a TypR project. Installs required R packages via uvr.\nIf uvr is not installed, offers to install it first."
+    )]
     Init,
     /// Install R when it is missing, using rig in user mode.
-    #[command(display_order = 11)]
+    #[command(
+        display_order = 11,
+        after_help = "Examples:\n  typr setup-r\n  typr setup-r --version 4.4\n  typr setup-r --yes\n  typr setup-r --check\n\nInstalls R via rig without administrator rights."
+    )]
     SetupR {
         /// A rig version spec: `release`, `oldrel`, `4.4`, `4.4.3`.
         #[arg(long, value_name = "SPEC")]
@@ -151,7 +175,10 @@ enum Commands {
         check: bool,
     },
     /// Replace this `typr` with a release published on GitHub.
-    #[command(display_order = 12)]
+    #[command(
+        display_order = 12,
+        after_help = "Examples:\n  typr upgrade\n  typr upgrade --check\n  typr upgrade --version 0.7.2\n  typr upgrade --channel beta\n\nChecks SHA-256 against the release's checksums.txt before installing."
+    )]
     Upgrade {
         /// Install nothing; exit 1 when an update is available.
         #[arg(long)]
@@ -172,24 +199,37 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
+    // === PROJECT MANAGEMENT ===
     /// Install or uninstall the project's R dependencies.
-    #[command(display_order = 13)]
+    #[command(
+        display_order = 20,
+        after_help = "Examples:\n  typr pkg install\n  typr pkg install dplyr ggplot2\n  typr pkg uninstall\n\nInstalls the project's R dependencies via uvr."
+    )]
     Pkg {
         #[command(subcommand)]
         pkg_command: PkgCommands,
     },
     /// Add an R package as a dependency and resolve its external type definition.
-    #[command(display_order = 14)]
+    #[command(
+        display_order = 21,
+        after_help = "Examples:\n  typr use dplyr\n  typr use ggplot2\n\nAdds the package to uvr.toml and resolves its type definition into typr.lock."
+    )]
     Use {
         #[arg(value_name = "PACKAGE")]
         package_name: String,
     },
     // === ADVANCED ===
     /// List Type Definitions available in the registry for a package.
-    #[command(display_order = 20)]
+    #[command(
+        display_order = 40,
+        after_help = "Examples:\n  typr search dplyr\n  typr search shiny\n\nLists all type definitions the registry has for the package,\nranked as typr use would pick them."
+    )]
     Search { package: String },
     /// Generate a `.ty` type definition for an installed R package.
-    #[command(display_order = 21)]
+    #[command(
+        display_order = 41,
+        after_help = "Examples:\n  typr gen-types dplyr\n  typr gen-types shiny --out ty/\n\nIntrospects the installed package's exports and generates a .ty file."
+    )]
     GenTypes {
         package: String,
         /// Directory to write `<package>.generated.ty` into (default: `ty/`).
@@ -197,29 +237,51 @@ enum Commands {
         out: Option<PathBuf>,
     },
     /// Resolve, cache, and vendor external Type Definitions for R packages.
-    #[command(display_order = 22)]
+    #[command(
+        display_order = 42,
+        after_help = "Examples:\n  typr types add dplyr\n  typr types list\n  typr types update\n  typr types vendor\n\nManages external type definitions: add, update, list, vendor."
+    )]
     Types {
         #[command(subcommand)]
         types_command: TypesCommands,
     },
-    /// Remove build artifacts and the `.typr_cache` directory.
-    #[command(display_order = 19)]
-    Clean,
     /// Generate .Rd documentation from the typed sources via SPG.
-    #[command(display_order = 15)]
+    #[command(
+        display_order = 22,
+        after_help = "Examples:\n  typr document\n\nGenerates .Rd files in man/ from the typed TypR sources."
+    )]
     Document,
     /// Build documentation (.Rd via SPG) then generate a pkgdown website.
-    #[command(display_order = 16)]
+    #[command(
+        display_order = 23,
+        after_help = "Examples:\n  typr pkgdown\n\nBuilds .Rd docs then generates a pkgdown website in docs/."
+    )]
     Pkgdown,
     /// Load the package into R with `devtools::load_all`.
-    #[command(display_order = 17)]
+    #[command(
+        display_order = 24,
+        after_help = "Examples:\n  typr load\n\nLoads the package into an interactive R session for testing."
+    )]
     Load,
     /// Run CRAN-style package checks (`devtools::check`).
-    #[command(display_order = 18)]
+    #[command(
+        display_order = 25,
+        after_help = "Examples:\n  typr cran\n\nRuns devtools::check() to verify the package meets CRAN standards."
+    )]
     Cran,
+    /// Remove build artifacts and the `.typr_cache` directory.
+    #[command(
+        display_order = 26,
+        after_help = "Examples:\n  typr clean\n\nRemoves generated R files and the .typr_cache directory."
+    )]
+    Clean,
     // === DEVELOPER TOOLS (hidden by default) ===
     /// Inspect the compilation pipeline stage by stage.
-    #[command(display_order = 90, hide = true)]
+    #[command(
+        display_order = 90,
+        hide = true,
+        after_help = "Examples:\n  typr debug src/main.ty\n  typr debug src/main.ty --ast\n  typr debug src/main.ty --types\n  typr debug src/main.ty --r\n\nShows the AST, typed context, generated R, or file layout."
+    )]
     Debug {
         #[arg(value_name = "FILE")]
         file: PathBuf,
@@ -235,13 +297,21 @@ enum Commands {
         files: bool,
     },
     /// Print the typed intermediate representation of a file.
-    #[command(display_order = 91, hide = true)]
+    #[command(
+        display_order = 91,
+        hide = true,
+        after_help = "Examples:\n  typr ir src/main.ty\n\nPrints the typed IR (rfcs/0032-compilation-targets.md, Step 2).\nFor debugging, not a build step."
+    )]
     Ir {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
     /// Print the type declarations of a file as a versioned JSON schema.
-    #[command(display_order = 92, hide = true)]
+    #[command(
+        display_order = 92,
+        hide = true,
+        after_help = "Examples:\n  typr schema\n  typr schema src/main.ty\n  typr schema --json\n\nPrints type declarations as versioned JSON schema."
+    )]
     Schema {
         /// Defaults to the project's `TypR/main.ty`.
         #[arg(value_name = "FILE")]
@@ -251,7 +321,11 @@ enum Commands {
         json: bool,
     },
     /// Emit the block-graph view of a file.
-    #[command(display_order = 93, hide = true)]
+    #[command(
+        display_order = 93,
+        hide = true,
+        after_help = "Examples:\n  typr graph src/main.ty\n  typr graph src/main.ty --format dot\n  typr graph diff old.ty new.ty\n\nEmits the block-graph view (visualization_graph_v2.md).\nUse diff to compare two versions."
+    )]
     Graph {
         #[command(subcommand)]
         graph_command: Option<GraphCommands>,
@@ -271,26 +345,42 @@ enum Commands {
         projection: Option<String>,
     },
     /// Generate a Semantic Package Graph (spg.json) from the current project.
-    #[command(display_order = 94, hide = true)]
+    #[command(
+        display_order = 94,
+        hide = true,
+        after_help = "Examples:\n  typr spg\n  typr spg --output graph.json\n\nGenerates spg.json from the current project."
+    )]
     Spg {
         /// Output path (default: spg.json).
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
     },
     /// Inspect or clear the R-name cache.
-    #[command(display_order = 95, hide = true)]
+    #[command(
+        display_order = 95,
+        hide = true,
+        after_help = "Examples:\n  typr cache show\n  typr cache show map\n  typr cache refresh\n  typr cache clear\n\nManages the R-name cache (.typr_cache/r_names.json)."
+    )]
     Cache {
         #[command(subcommand)]
         cache_command: CacheCommands,
     },
     /// Regenerate the standard library's .bin files from configs/std/*.ty.
-    #[command(display_order = 96, hide = true)]
+    #[command(
+        display_order = 96,
+        hide = true,
+        after_help = "Examples:\n  typr std\n  typr std doc\n  typr std doc --format md\n\nRegenerates the standard library's .bin files."
+    )]
     Std {
         #[command(subcommand)]
         std_command: Option<StdCommands>,
     },
     /// Print the syntax manifest or render an editor grammar from it.
-    #[command(display_order = 97, hide = true)]
+    #[command(
+        display_order = 97,
+        hide = true,
+        after_help = "Examples:\n  typr syntax\n  typr syntax --json\n  typr syntax --target tmlanguage\n  typr syntax --write\n  typr syntax --check\n\nPrints the syntax manifest or renders editor grammars."
+    )]
     Syntax {
         /// Print the manifest as JSON. This is the default with no `--target`.
         #[arg(long)]
@@ -311,31 +401,51 @@ enum Commands {
         check: bool,
     },
     /// Manage the reproducible bug catalog (see cases/ and cases/README.md).
-    #[command(display_order = 98, hide = true)]
+    #[command(
+        display_order = 98,
+        hide = true,
+        after_help = "Examples:\n  typr case list\n  typr case run\n  typr case add my-bug\n  typr case show 0042\n\nManages the reproducible bug catalog."
+    )]
     Case {
         #[command(subcommand)]
         case_command: CaseCommands,
     },
     /// Browse, record and revise architecture decisions (see decisions/README.md).
-    #[command(display_order = 99, hide = true)]
+    #[command(
+        display_order = 99,
+        hide = true,
+        after_help = "Examples:\n  typr decision list\n  typr decision show 0012\n  typr decision add \"Use uvr for env management\"\n  typr decision check\n\nManages the architecture decision log."
+    )]
     Decision {
         #[command(subcommand)]
         decision_command: DecisionCommands,
     },
     /// Manage the project ledger: spec, RFCs, decisions and cases tied together.
-    #[command(display_order = 100, hide = true)]
+    #[command(
+        display_order = 100,
+        hide = true,
+        after_help = "Examples:\n  typr ledger status\n  typr ledger verdicts\n  typr ledger check\n\nManages the project ledger (rfcs/0037-project-ledger.md)."
+    )]
     Ledger {
         #[command(subcommand)]
         ledger_command: LedgerCommands,
     },
     /// Generate well-typed programs and catalog failures (type-directed fuzzing).
-    #[command(display_order = 101, hide = true)]
+    #[command(
+        display_order = 101,
+        hide = true,
+        after_help = "Examples:\n  typr fuzz run\n  typr fuzz run 100\n  typr fuzz stats\n\nGenerates well-typed programs and catalogs genuine failures."
+    )]
     Fuzz {
         #[command(subcommand)]
         fuzz_command: FuzzCommands,
     },
+    // === LEARNING & INTEGRATION (visible by default) ===
     /// Learn TypR step by step, like vimtutor.
-    #[command(display_order = 102, hide = true)]
+    #[command(
+        display_order = 60,
+        after_help = "Examples:\n  typr tutor\n  typr tutor list\n  typr tutor check\n  typr tutor hint\n\nCreates a typr-tutor/ folder with lessons graded by the compiler."
+    )]
     Tutor {
         #[command(subcommand)]
         tutor_command: Option<TutorCommands>,
@@ -343,12 +453,19 @@ enum Commands {
         #[arg(long, global = true, value_name = "DIR", default_value = "typr-tutor")]
         dir: PathBuf,
     },
-    /// Start a Language Server Protocol server over stdio.
-    #[command(display_order = 103, hide = true)]
-    Lsp,
     /// Start an MCP server over stdio, exposing the compiler to AI agents.
-    #[command(display_order = 104, hide = true)]
+    #[command(
+        display_order = 61,
+        after_help = "Examples:\n  typr mcp\n\nStarts an MCP server for AI agent integration (check and build tools).\nSee crates/typr-mcp for configuration."
+    )]
     Mcp,
+    /// Start a Language Server Protocol server over stdio.
+    #[command(
+        display_order = 103,
+        hide = true,
+        after_help = "Examples:\n  typr lsp\n\nStarts an LSP server for editor integration."
+    )]
+    Lsp,
 }
 
 #[derive(Subcommand, Debug)]
@@ -725,8 +842,10 @@ struct HelpEntry {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum HelpSection {
     Daily,
+    Setup,
     Project,
     Advanced,
+    Learning,
     Developer,
 }
 
@@ -734,8 +853,10 @@ impl HelpSection {
     fn heading(self) -> &'static str {
         match self {
             HelpSection::Daily => "Daily workflow",
+            HelpSection::Setup => "Setup & updates",
             HelpSection::Project => "Project management",
             HelpSection::Advanced => "Advanced",
+            HelpSection::Learning => "Learning & integration",
             HelpSection::Developer => "Developer tools",
         }
     }
@@ -744,8 +865,10 @@ impl HelpSection {
     fn from_display_order(order: usize) -> Self {
         match order {
             0..=9 => HelpSection::Daily,
-            10..=19 => HelpSection::Project,
-            20..=89 => HelpSection::Advanced,
+            10..=19 => HelpSection::Setup,
+            20..=39 => HelpSection::Project,
+            40..=59 => HelpSection::Advanced,
+            60..=79 => HelpSection::Learning,
             _ => HelpSection::Developer,
         }
     }
@@ -760,6 +883,8 @@ fn render_help(cmd: &clap::Command) -> String {
     out.push_str(&format!("\nUsage:   typr [OPTIONS] [FILE] [COMMAND]\n"));
     out.push_str(&format!("Version: {version}\n"));
     out.push_str(&format!("\n\x1b[4mDescription:\x1b[0m\n\n  {about}\n"));
+    out.push_str("  Repository: https://github.com/we-data-ch/typr\n");
+    out.push_str("\n  New to TypR? Run `typr tutor` to learn step by step.\n");
 
     // Options section
     out.push_str("\n\x1b[4mOptions:\x1b[0m\n\n");
@@ -811,8 +936,10 @@ fn render_help(cmd: &clap::Command) -> String {
     // Render commands grouped by section.
     let sections = [
         HelpSection::Daily,
+        HelpSection::Setup,
         HelpSection::Project,
         HelpSection::Advanced,
+        HelpSection::Learning,
         HelpSection::Developer,
     ];
 
@@ -850,7 +977,8 @@ fn render_help(cmd: &clap::Command) -> String {
         }
     }
 
-    out.push_str("\n\x1b[4mArguments:\x1b[0m\n\n  [FILE]\n");
+    out.push_str("\n\x1b[4mArguments:\x1b[0m\n\n");
+    out.push_str("  [FILE]   Optional file or directory. <ANGLE> = required, [SQUARE] = optional.\n");
     out
 }
 
