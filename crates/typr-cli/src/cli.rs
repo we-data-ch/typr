@@ -888,9 +888,9 @@ fn render_help(cmd: &clap::Command) -> String {
 
     // Options section
     out.push_str("\n\x1b[4mOptions:\x1b[0m\n\n");
-    out.push_str("  -t, --target <TARGET>  [default: r]\n");
-    out.push_str("  -a, --all, -ha         Show all commands, including developer tools\n");
-    out.push_str("  -d, --dev, -hd         Show only developer commands\n");
+    out.push_str("  -t, --target <TARGET>  Target platform [default: r]\n");
+    out.push_str("  -a, --all              Include developer tools in this help (also: -ha)\n");
+    out.push_str("  -d, --dev              Show only developer tools (also: -hd)\n");
     out.push_str("  -h, --help             Print help\n");
     out.push_str("  -V, --version          Print version\n");
 
@@ -935,8 +935,8 @@ fn render_help(cmd: &clap::Command) -> String {
 
     // Render commands grouped by section.
     let sections = [
-        HelpSection::Daily,
         HelpSection::Setup,
+        HelpSection::Daily,
         HelpSection::Project,
         HelpSection::Advanced,
         HelpSection::Learning,
