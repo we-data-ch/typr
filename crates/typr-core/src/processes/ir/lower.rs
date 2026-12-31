@@ -19,6 +19,7 @@ use crate::components::r#type::tnumber::Tnum;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::Type;
 use crate::processes::transpiling::refinement_checks::format_loc;
+use crate::processes::type_checking::function_application::split_function_array;
 use crate::processes::type_checking::type_recorder::{with_recording, SpanKey, TypeTable};
 use crate::processes::type_checking::typing;
 use ExprKind as K;
@@ -340,6 +341,10 @@ impl Lowerer<'_> {
             } => {
                 let args: Vec<Expr> = arguments.iter().map(|a| self.expr(a)).collect();
                 let mut func = self.expr(identifier);
+                let callee = self.types.get(&SpanKey::from(&identifier.get_help_data()));
+                if callee.is_some_and(|t| split_function_array(self.context, t).is_some()) {
+                    return self.unsupported(l, "a call on an array of functions");
+                }
                 // `function_application` resolves the callee without calling `typing()` on it, so
                 // the table has no entry for it. Its type at this call site is the instantiated
                 // signature: what the arguments are, and what the call returned.

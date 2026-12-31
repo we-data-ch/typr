@@ -2,6 +2,7 @@ use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
+use crate::processes::type_checking::check_array_literal;
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
 use crate::processes::type_checking::type_arithmetic::refinement_error;
@@ -9,6 +10,7 @@ use crate::processes::type_checking::vectorizability::is_vectorizable_function;
 use crate::processes::type_checking::Context;
 use crate::processes::type_checking::HelpData;
 use crate::processes::type_checking::Lang;
+use crate::processes::type_checking::LiteralVerdict;
 use crate::processes::type_checking::TypeContext;
 use crate::processes::type_checking::Var;
 
@@ -217,6 +219,21 @@ pub fn let_expression(
         && matches!(typed.value, Type::Record(..))
     {
         typed.value = Type::Exact(Box::new(typed.value.clone()), typed.value.get_help_data());
+    }
+    // An annotated array literal is checked element by element, not through the
+    // type inferred from its first element.
+    if !ty.is_empty() {
+        match check_array_literal(&new_context, exp, ty) {
+            Some(LiteralVerdict::Fits(literal_type)) => {
+                typed.value = literal_type;
+                typed.errors.clear();
+            }
+            Some(LiteralVerdict::Mismatch(error)) => {
+                typed.value = ty.reduce(&typed.context);
+                typed.errors = vec![error];
+            }
+            None => {}
+        }
     }
     if !ty.is_empty() && !typed.has_errors() {
         match coerce_to(&typed.value, ty, &typed.context) {

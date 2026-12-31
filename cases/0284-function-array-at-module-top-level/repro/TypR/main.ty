@@ -1,0 +1,3 @@
+mod ops;
+use ops::fs;
+print(fs.map(fn(f: (int) -> int): int { f(10) }));

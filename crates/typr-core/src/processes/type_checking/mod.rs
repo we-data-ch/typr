@@ -854,8 +854,198 @@ pub fn match_types_to_generic(ctx: &Context, type1: &Type, type2: &Type) -> Opti
     get_gen_type(&type1, &type2).and_then(collect)
 }
 
-fn are_homogenous_types(types: &[Type]) -> bool {
-    types.windows(2).all(|w| w[0].to_category() == w[1].to_category())
+/// Do these element types agree well enough to share one element type?
+/// Takes the *raw* types: reducing them first would erase the names that tell
+/// `Point` from `Size`.
+fn are_homogenous_types(context: &Context, types: &[Type]) -> bool {
+    let Some(first) = types.first() else {
+        return true;
+    };
+    // Compare with a named type as soon as one is seen: an anonymous record
+    // matches both `Point` and `Size`, which do not match each other.
+    let mut reference = first;
+    types.iter().skip(1).all(|t| {
+        let same = same_homogeneous_type(context, reference, t);
+        if !matches!(reference, Type::Alias(..)) && matches!(t, Type::Alias(..)) {
+            reference = t;
+        }
+        same
+    })
+}
+
+/// Do the raw types carry the same name (or no name at all)? Then the first
+/// one can stand for the array without being reduced.
+fn share_nominal_type(types: &[Type]) -> bool {
+    types.windows(2).all(|w| match (&w[0], &w[1]) {
+        (Type::Alias(left, _, _, _), Type::Alias(right, _, _, _)) => left == right,
+        (left, right) => left.to_category() == right.to_category(),
+    })
+}
+
+/// Compare the structure that matters when inferring one element type for a
+/// homogeneous container. Most types retain the historical category-based
+/// comparison, but functions and records need their inner structure checked:
+/// `Function` alone is not enough to distinguish `(int) -> int` from
+/// `(char) -> char`, and `Record` alone is not enough to distinguish records
+/// with different fields. Function parameter names remain deliberately
+/// irrelevant, as they are in function subtyping (decision 0033). Two named
+/// records are different types even when their fields are the same: S3 dispatch
+/// goes by the name.
+fn same_homogeneous_type(context: &Context, left: &Type, right: &Type) -> bool {
+    match (left, right) {
+        (Type::Alias(left_name, left_params, _, _), Type::Alias(right_name, right_params, _, _))
+            if left_name == right_name =>
+        {
+            let is_open = |t: &Type| matches!(t, Type::Generic(..) | Type::Empty(_) | Type::Any(_));
+            left_params
+                .iter()
+                .zip(right_params.iter())
+                .all(|(l, r)| is_open(l) || is_open(r) || same_homogeneous_type(context, l, r))
+        }
+        (Type::Alias(..), _) | (_, Type::Alias(..)) => {
+            let (reduced_left, reduced_right) = (left.reduce(context), right.reduce(context));
+            let both_named = matches!((left, right), (Type::Alias(..), Type::Alias(..)));
+            if both_named && matches!((&reduced_left, &reduced_right), (Type::Record(..), Type::Record(..))) {
+                return false;
+            }
+            // An alias that does not reduce (opaque) is only itself.
+            if matches!(reduced_left, Type::Alias(..)) || matches!(reduced_right, Type::Alias(..)) {
+                return reduced_left.to_category() == reduced_right.to_category();
+            }
+            same_homogeneous_type(context, &reduced_left, &reduced_right)
+        }
+        (Type::Function(left_args, left_ret, _), Type::Function(right_args, right_ret, _)) => {
+            left_args.len() == right_args.len()
+                && left_args.iter().zip(right_args.iter()).all(|(left_arg, right_arg)| {
+                    same_signature_type(context, &left_arg.get_type(), &right_arg.get_type())
+                })
+                && same_signature_type(context, left_ret, right_ret)
+        }
+        (Type::Record(left_fields, _), Type::Record(right_fields, _)) => {
+            left_fields.len() == right_fields.len()
+                && left_fields.iter().all(|left_field| {
+                    right_fields
+                        .iter()
+                        .find(|right_field| right_field.get_argument_str() == left_field.get_argument_str())
+                        .is_some_and(|right_field| {
+                            same_homogeneous_type(context, &left_field.get_type(), &right_field.get_type())
+                        })
+                })
+        }
+        _ => left.reduce(context).to_category() == right.reduce(context).to_category(),
+    }
+}
+
+/// Equality of two types inside the signatures of an array of functions. The
+/// first signature stands for all of them when the array is called, so a
+/// category is not enough here: `([3, int]) -> int` is not `([2, int]) -> int`.
+/// Names still matter for aliases, as in [`same_homogeneous_type`].
+fn same_signature_type(context: &Context, left: &Type, right: &Type) -> bool {
+    match (left, right) {
+        (Type::Vec(left_kind, left_len, left_elem, _), Type::Vec(right_kind, right_len, right_elem, _)) => {
+            matches!(left_kind, VecType::DataFrame) == matches!(right_kind, VecType::DataFrame)
+                && left_len == right_len
+                && same_signature_type(context, left_elem, right_elem)
+        }
+        (Type::Alias(..), _) | (_, Type::Alias(..)) | (Type::Function(..), Type::Function(..)) => {
+            same_homogeneous_type(context, left, right)
+                && (left == right || {
+                    let (reduced_left, reduced_right) = (left.reduce(context), right.reduce(context));
+                    matches!(reduced_left, Type::Alias(..) | Type::Function(..))
+                        || same_signature_type(context, &reduced_left, &reduced_right)
+                })
+        }
+        (Type::Record(left_fields, _), Type::Record(right_fields, _)) => {
+            left_fields.len() == right_fields.len()
+                && left_fields.iter().all(|left_field| {
+                    right_fields.iter().any(|right_field| {
+                        right_field.get_argument_str() == left_field.get_argument_str()
+                            && same_signature_type(context, &left_field.get_type(), &right_field.get_type())
+                    })
+                })
+        }
+        _ => left == right,
+    }
+}
+
+/// What an annotation says of an array literal.
+pub enum LiteralVerdict {
+    /// Every element fits: the type of the literal.
+    Fits(Type),
+    /// This element does not.
+    Mismatch(TypRError),
+}
+
+/// Check each element of an array literal against the element type of its
+/// annotation, as if it were bound on its own. The type inferred for the whole
+/// literal cannot tell: it only describes the first element.
+///
+/// `None` when this has nothing to add: not an array literal, a scalar element
+/// type (homogeneity already covers it), an element with an error of its own,
+/// or one that needs a runtime check.
+pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> Option<LiteralVerdict> {
+    use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, Coercion};
+
+    let Lang::Array { value: exprs, .. } = exp else {
+        return None;
+    };
+    let Type::Vec(kind, _, elem, _) = annotation.reduce(context) else {
+        return None;
+    };
+    let is_open_or_scalar = matches!(
+        elem.unrefined(),
+        Type::Any(_)
+            | Type::Generic(..)
+            | Type::Empty(_)
+            | Type::Integer(..)
+            | Type::Number(..)
+            | Type::Char(..)
+            | Type::Boolean(..)
+    );
+    if exprs.is_empty() || matches!(kind, VecType::DataFrame) || is_open_or_scalar {
+        return None;
+    }
+
+    let mut decided = true;
+    for expr in exprs {
+        let found = match check_array_literal(context, expr, &elem) {
+            Some(LiteralVerdict::Fits(typ)) => typ,
+            Some(mismatch) => return Some(mismatch),
+            None => {
+                let typed = typing(context, expr);
+                if !typed.errors.is_empty() {
+                    return None;
+                }
+                let closed = matches!(expr, Lang::List { spreads, .. } if spreads.is_empty());
+                match typed.value {
+                    record @ Type::Record(..) if closed && matches!(*elem, Type::Exact(..)) => {
+                        let h = record.get_help_data();
+                        Type::Exact(Box::new(record), h)
+                    }
+                    other => other,
+                }
+            }
+        };
+        match coerce_to(&found, &elem, context) {
+            Coercion::Static => {}
+            Coercion::Runtime(_) => decided = false,
+            Coercion::Reject if field_obligations(expr, &found, &elem, context).is_some() => decided = false,
+            Coercion::Reject => {
+                return Some(LiteralVerdict::Mismatch(TypRError::type_error(TypeError::Let(
+                    (*elem).clone().set_help_data(annotation.get_help_data()),
+                    found.set_help_data(expr.get_help_data()),
+                ))));
+            }
+        }
+    }
+    decided.then(|| {
+        LiteralVerdict::Fits(Type::vec(
+            kind,
+            builder::integer_type(exprs.len() as i32),
+            (*elem).clone(),
+            exp.get_help_data(),
+        ))
+    })
 }
 
 trait WithLang2 {
@@ -944,7 +1134,7 @@ fn typing_container(
             .parse::<Type>()
             .unwrap()
             .set_help_data(h.clone())
-    } else if are_homogenous_types(&types) {
+    } else if are_homogenous_types(context, &raw_types) && (reduce || share_nominal_type(&raw_types)) {
         // `reduce` exists so a *mixed* nominal/anonymous-record literal
         // (`[Point:{...}, :{x=1,y=2}]`) still unifies once both sides reduce
         // to the same structural shape — it isn't meant to erase the nominal
@@ -954,7 +1144,7 @@ fn typing_container(
         // to `list{x:int,y:int}`) breaks any later interface-method dispatch
         // keyed on the alias name (`Context::get_functions_from_type` looks
         // up by nominal type, not structural shape).
-        let representative = if are_homogenous_types(&raw_types) {
+        let representative = if share_nominal_type(&raw_types) {
             &raw_types[0]
         } else {
             &types[0]
@@ -976,7 +1166,17 @@ fn typing_container(
             other => other,
         }
     } else {
-        errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
+        let first = &raw_types[0];
+        let mixed_signature = raw_types.iter().all(Type::is_function).then(|| {
+            raw_types
+                .iter()
+                .find(|t| !same_homogeneous_type(context, first, t))
+                .unwrap_or(first)
+        });
+        errors.push(TypRError::Type(match mixed_signature {
+            Some(other) => TypeError::MixedFunctionSignatures(first.clone(), other.clone(), h.clone()),
+            None => TypeError::WrongExpression(h.clone()),
+        }));
         format!("{}[{}, Any]", type_prefix, exprs.len())
             .parse::<Type>()
             .unwrap()
@@ -1061,13 +1261,13 @@ fn try_concat_tuples(types: &[Type], h: &HelpData) -> Option<Type> {
 
 /// Rule 3 — homogeneous scalar vector: every argument is a scalar of the same
 /// type `T`. Result: `Vec[n, T]`. Never captures vectors, records or tuples.
-fn try_homogeneous_scalars(types: &[Type], n: usize, h: &HelpData) -> Option<Type> {
+fn try_homogeneous_scalars(context: &Context, types: &[Type], n: usize, h: &HelpData) -> Option<Type> {
     if !types.iter().all(is_scalar_type) {
         return None;
     }
     let elem = if let Some(any) = types.iter().find(|t| matches!(t, Type::Any(_))) {
         any.clone()
-    } else if are_homogenous_types(types) {
+    } else if are_homogenous_types(context, types) {
         types[0].clone().generalize()
     } else {
         return None;
@@ -1100,7 +1300,7 @@ fn typing_vector(context: &Context, expr: &Lang, exprs: &[Lang], h: &HelpData) -
         t
     } else if let Some(t) = try_concat_tuples(&types, h) {
         t
-    } else if let Some(t) = try_homogeneous_scalars(&types, exprs.len(), h) {
+    } else if let Some(t) = try_homogeneous_scalars(context, &types, exprs.len(), h) {
         t
     } else {
         // Rule 4 — no rule applies: incompatible arguments for c(...).
@@ -3079,6 +3279,171 @@ mod tests {
     fn test_c_rejects_mixed_scalar_types() {
         let result = check_source("c(1, \"b\")");
         assert!(result.has_errors(), "Expected an error for mixed scalar types");
+    }
+
+    #[test]
+    fn test_array_rejects_functions_with_different_parameter_types() {
+        let result = check_source("let fs <- [fn(x: int): int { x }, fn(x: char): char { x }];");
+        assert!(result.has_errors(), "Expected an error for mixed function signatures");
+    }
+
+    #[test]
+    fn test_array_of_functions_compares_whole_parameter_types() {
+        for (left, right) in [("[3, int]", "[2, int]"), ("[3, int]", "[3, char]"), ("[int]", "[char]")] {
+            let src = format!("let fs <- [fn(v: {left}): int {{ 1 }}, fn(v: {right}): int {{ 1 }}];");
+            let result = check_source(&src);
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [TypRError::Type(TypeError::MixedFunctionSignatures(..))]
+                ),
+                "{src}: {:?}",
+                result.errors
+            );
+            assert_eq!(result.errors[0].code(), "T010");
+        }
+        let same = check_source("let fs <- [fn(v: [3, int]): int { 1 }, fn(w: [3, int]): int { 1 }];");
+        assert!(!same.has_errors(), "{:?}", same.errors);
+    }
+
+    #[test]
+    fn test_array_rejects_functions_with_different_arity_or_return_type() {
+        let arity = check_source("let fs <- [fn(x: int): int { x }, fn(x: int, y: int): int { x }];");
+        assert!(arity.has_errors(), "Expected an error for different function arity");
+
+        let return_type = check_source("let fs <- [fn(x: int): int { x }, fn(x: int): char { \"x\" }];");
+        assert!(
+            return_type.has_errors(),
+            "Expected an error for different function return types"
+        );
+    }
+
+    #[test]
+    fn test_array_accepts_functions_with_different_parameter_names() {
+        let result = check_source("let fs <- [fn(x: int): int { x }, fn(y: int): int { y }];");
+        assert!(
+            !result.has_errors(),
+            "Parameter names must not affect function homogeneity: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn test_array_rejects_records_with_different_fields() {
+        let result = check_source("let records <- [:{a = 1}, :{b = \"x\"}];");
+        assert!(
+            result.has_errors(),
+            "Expected an error for records with different fields"
+        );
+    }
+
+    #[test]
+    fn test_array_rejects_two_named_records_with_equal_fields() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let a <- [Point:{x=1,y=2}, Size:{x=3,y=4}];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_rejects_two_named_records_around_an_anonymous_one() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let a <- [Point:{x=1,y=2}, :{x=0,y=0}, Size:{x=3,y=4}];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_rejects_named_records_with_different_fields() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let a <- [Cube:{x=3,y=4,z=5}, Point:{x=1,y=2}];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_accepts_a_named_record_and_its_anonymous_shape() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let a <- [Point:{x=1,y=2}, :{x=3,y=4}];");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_accepts_one_named_record() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let a <- [Point:{x=1,y=2}, Point:{x=3,y=4}]; let b: [2, Point] <- a;");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_rejects_functions_over_different_named_records() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let fs <- [fn(p: Point): int { 1 }, fn(c: Cube): int { 2 }];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_rejects_functions_over_named_records_with_equal_fields() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let fs <- [fn(p: Point): int { 1 }, fn(s: Size): int { 2 }];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_array_accepts_functions_over_one_named_record() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let fs <- [fn(p: Point): int { 1 }, fn(q: Point): int { 2 }];");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_checks_every_record() {
+        let result = check_source("type Point <- list { x: int, y: int }; type Size <- list { x: int, y: int }; type Cube <- list { x: int, y: int, z: int }; let a: [2, Point] <- [Point:{x=1,y=2}, :{b=\"x\"}];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_accepts_wider_records() {
+        let result = check_source("let a: [2, list{x: int}] <- [:{x=1}, :{x=2,y=3}];");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_checks_every_function() {
+        let result = check_source("let fs: [2, (int) -> int] <- [fn(x: int): int { x }, fn(x: char): char { x }];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_accepts_matching_functions() {
+        let result = check_source("let fs: [2, (int) -> int] <- [fn(x: int): int { x }, fn(y: int): int { y }];");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_checks_every_tag() {
+        let result = check_source("type Shape <- .Circle(int) | .Sq(int); let a: [2, Shape] <- [.Circle(1), .Foo(2)];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_checks_every_payload() {
+        let result =
+            check_source("type Shape <- .Circle(int) | .Sq(int); let a: [2, Shape] <- [.Circle(1), .Sq(\"x\")];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_accepts_the_tags_of_a_union() {
+        let result = check_source("type Shape <- .Circle(int) | .Sq(int); let a: [2, Shape] <- [.Circle(1), .Sq(2)];");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_checks_every_row() {
+        let result = check_source("let a: [2, [2, int]] <- [[1, 2], [1, 2, 3]];");
+        assert!(result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_accepts_rows_of_any_length() {
+        let result = check_source("let a: [2, [int]] <- [[1, 2], [1, 2, 3]];");
+        assert!(!result.has_errors(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn test_annotated_array_checks_its_own_length() {
+        let result = check_source("let a: [3, list{x: int}] <- [:{x=1}, :{x=2}];");
+        assert!(result.has_errors(), "{:?}", result.errors);
     }
 
     #[test]

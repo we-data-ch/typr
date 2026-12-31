@@ -1,0 +1,14 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (8 ms)
+  Type checking... done (34 ms)
+  Transpiling... done (202 ms)
+  Writing R files... done (61 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans UseMethod("app", x) : 
+  pas de méthode pour 'app' applicable pour un objet de classe "c('function', 'Function1', 'Any')"
+Appels : load_module -> sys.source -> eval -> eval -> app
+Exécution arrêtée

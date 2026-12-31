@@ -1,0 +1,8 @@
+title = "Un tableau de fonctions de signatures différentes passe le typage, typé d'après son premier élément"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

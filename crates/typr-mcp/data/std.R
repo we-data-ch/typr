@@ -882,6 +882,19 @@ map.default <- function(a, f, ...) {
 
 map.State <- function(s, f, ...) state(f(s$value))
 
+#' @title Appel d'un tableau de fonctions : `fs(x)`
+#'
+#' @description
+#' Chaque fonction reçoit les mêmes arguments. `list(...)` les évalue une seule
+#' fois, avant le premier appel, même si `fs` est vide. Les appels partent de
+#' l'environnement de l'appelant : c'est là que `UseMethod` trouve les méthodes
+#' d'un projet, que `std.R` ne voit pas.
+typr_call_each <- function(fs, ...) {
+  args <- list(...)
+  caller <- parent.frame()
+  map(fs, function(f) do.call(f, args, quote = TRUE, envir = caller))
+}
+
 filter.typed_vec <- function(a, f, ...) {
   structure(
     list(data = Filter(f, a$data)),

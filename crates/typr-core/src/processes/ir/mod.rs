@@ -527,4 +527,10 @@ let total <- area(.Circle(2.0)) + 1.5;
         let p = lower("# hello\n@target(r, rust)\nlet x <- 1;");
         assert_eq!(p.body.len(), 1, "{p}");
     }
+
+    #[test]
+    fn a_call_on_an_array_of_functions_is_unsupported() {
+        let program = lower("let f <- fn(x: int): int { x }; let fs <- [f, f]; let r <- fs(1); let s <- f(1);");
+        assert_eq!(program.unsupported().len(), 1);
+    }
 }

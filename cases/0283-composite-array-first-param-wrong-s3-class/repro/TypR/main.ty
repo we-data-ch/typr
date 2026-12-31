@@ -1,0 +1,4 @@
+type Point <- list { x: int, y: int };
+let ps <- [Point:{ x = 1, y = 2 }, Point:{ x = 3, y = 4 }];
+let shifted <- fn(gs: [#N, Point], k: int): [#N, int] { gs.map(fn(p: Point): int { p$x + k }) };
+print(shifted(ps, 5));

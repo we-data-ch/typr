@@ -1,0 +1,8 @@
+title = "Un littéral `[[1, 2], [3, 4]]` est aplati en 4 scalaires : `map` parcourt les valeurs, pas les lignes"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

@@ -1,0 +1,32 @@
+let f1 <- fn(x: int): int { x + 1 };
+let f2 <- fn(y: int): int { y * 2 };
+let fs <- [f1, f2];
+let r: [2, int] <- fs(10);
+print(r);
+
+let add <- fn(x: int, y: int): int { x + y };
+let mul <- fn(x: int, y: int): int { x * y };
+let ops <- [add, mul];
+print(ops(10, 3));
+
+# the array argument is passed whole
+let total <- fn(v: [3, int]): int { sum(v) };
+let first <- fn(v: [3, int]): int { v[1] };
+let stats <- [total, first];
+print(stats([1, 2, 3]));
+
+# through a parameter
+let app <- fn(x: int, gs: [#N, (int) -> int]): [#N, int] { gs(x) };
+print(app(5, fs));
+
+# the argument is evaluated once
+let noisy <- fn(x: int): int { print("evaluated"); x };
+print(fs(noisy(20)));
+
+# composite results
+type Point <- list { x: int, y: int };
+let on_x <- fn(n: int): Point { Point:{ x = n, y = 0 } };
+let on_y <- fn(n: int): Point { Point:{ x = 0, y = n } };
+let axes <- [on_x, on_y];
+let points: [2, Point] <- axes(7);
+print(points.map(fn(p: Point): int { p$x }));

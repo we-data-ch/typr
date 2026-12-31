@@ -25,6 +25,7 @@ use crate::components::r#type::Type;
 use crate::processes::transpiling::translatable::Translatable;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
+use crate::processes::type_checking::function_application::array_of_functions;
 use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
@@ -1313,6 +1314,24 @@ impl Lang {
                 return ControlFlow::Break(retyped.to_r(cont));
             }
             let var = Var::try_from(exp.clone()).unwrap();
+
+            // `fs(10)` on an array of functions (rfcs/0000-call-array-of-functions.md).
+            if cont.get_functions_from_name(&var.get_name()).is_empty() {
+                if let Some((_, signature)) = array_of_functions(cont, &var) {
+                    let (fs, cont1) = exp.to_r(cont);
+                    let args = FunctionType::try_from(signature)
+                        .map(|t| t.get_param_types())
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|t| reduce_type(cont, t))
+                        .zip(vals.iter())
+                        .map(|(t, val)| set_related_type_if_variable((val, &t)))
+                        .collect::<Vec<_>>();
+                    let (args, cont2) = Translatable::from(cont1).join(&args, ", ").into();
+                    let args = if args.is_empty() { args } else { format!(", {}", args) };
+                    return ControlFlow::Break((format!("typr_call_each({}{})", fs, args), cont2));
+                }
+            }
 
             let (exp_str, cont1) = exp.to_r(cont);
             // Callee may be resolved purely structurally (e.g. an interface

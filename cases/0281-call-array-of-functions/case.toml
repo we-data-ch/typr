@@ -1,0 +1,8 @@
+title = "Appeler un tableau de fonctions applique chaque fonction aux mêmes arguments"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

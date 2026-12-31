@@ -222,9 +222,13 @@ fn base_let_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
                 },
             ),
         )) if !params.is_empty() => {
+            // `params[0]` is already the function's first dispatch
+            // parameter. Preserve it when it is itself a function: calling
+            // `app` dispatches on the callback value, not on the callback's
+            // first argument.
             let newvar = Var::from_language(pat_var[0].clone())
                 .unwrap()
-                .set_type(params[0].1.clone());
+                .set_type_raw(params[0].1.clone());
             if let Lang::Variable { name, help_data, .. } = &pat_var[0] {
                 if name.chars().next().is_some_and(|c| c.is_uppercase()) {
                     push_parse_error(SyntaxError::LetInsteadOfType {
@@ -1890,6 +1894,30 @@ pub fn parse(s: Span) -> ParseResult {
     let res = base_parse(s.clone());
     match res {
         Ok((remaining, v)) => {
+            // A trailing expression (no ';') can leave end-of-file comments
+            // unconsumed because `base_parse` only tries comments in its
+            // statement loop. Consume them here so a file can end with a comment.
+            let mut remaining = remaining;
+            let mut value = v;
+            loop {
+                let before = *remaining.fragment();
+                let trimmed = before.trim_start_matches([' ', '\t', '\r', '\n']);
+                if trimmed.is_empty() {
+                    remaining = Span::new_extra("", remaining.extra.clone());
+                    break;
+                }
+                if !trimmed.starts_with('#') && !trimmed.starts_with("//") {
+                    break;
+                }
+                match alt((comment, wrong_comment)).parse(remaining.clone()) {
+                    Ok((rest, mut comments)) => {
+                        value.append(&mut comments);
+                        remaining = rest;
+                    }
+                    Err(_) => break,
+                }
+            }
+
             if !remaining.fragment().is_empty() {
                 let element = remaining.fragment().lines().next().unwrap_or("").trim().to_string();
                 let line = remaining.location_line();
@@ -1901,8 +1929,8 @@ pub fn parse(s: Span) -> ParseResult {
                 });
             }
             ParseResult::new(Lang::Lines {
-                value: v.clone(),
-                help_data: v.into(),
+                value: value.clone(),
+                help_data: value.into(),
             })
         }
         Err(_) => panic!("Can't parse string {}", s),

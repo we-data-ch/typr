@@ -22,13 +22,16 @@ validate_Box <- function(x) {
   required_fields <- c("v")
   missing_fields <- setdiff(required_fields, names(x))
   if (length(missing_fields) > 0) {
-    stop(paste0(
+    missing <- missing_fields[[1]]
+    message <- paste0(
       "Validation failed for type Box: missing fields: ",
       paste(missing_fields, collapse = ", ")
-    ))
+    )
+    typr_fail("Box", missing, "missing_field", missing, "missing", message)
   }
   x
 }
+
 #' @method id default
 `id.default` <- (function(x) {
   {
@@ -47,8 +50,8 @@ validate_Box <- function(x) {
 }) |>
   as.Generic()
 
-#' @method apply default
-`apply.default` <- (function(f, x) {
+#' @method apply Function12
+`apply.Function12` <- (function(f, x) {
   {
     f(x)
   } |>
@@ -65,9 +68,9 @@ validate_Box <- function(x) {
       } |>
         as.Integer()
     }) |>
-      as.Function3()
+      as.Function4()
   } |>
-    as.Function3()
+    as.Function4()
 }) |>
   as.Generic()
 

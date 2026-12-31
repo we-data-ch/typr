@@ -1,15 +1,3 @@
-# --- Fonctions Système ---
-
-sys.info      <- function() Sys.info()
-sys.getenv    <- function() Sys.getenv()
-sys.setenv    <- function(var, val) Sys.setenv(var = val)
-sys.time      <- function() Sys.time()
-sys.date      <- function() Sys.Date()
-sys.sleep     <- function(n) Sys.sleep(n)
-sys.which     <- function(s) Sys.which(s)
-sys.timezone  <- function() Sys.timezone()
-sys.setlocale <- function() Sys.setlocale()
-
 # --- Utilitaires de Typage ---
 
 #' @title Ajout d'une structure de classe
@@ -55,6 +43,8 @@ typr_spread_record <- function(explicit, spread) {
 }
 
 #' @title Contrat de type runtime pour le mode `typr build --checked`
+#'
+#' @description
 #' (soundness_transpilation.md Phase A). Jamais un mode de production : un
 #' oracle sémantique pour lab/ et cases/. `expected` est soit une chaîne
 #' `typeof` simple ("integer"/"double"/"character"/"logical"/"list"), soit
@@ -82,19 +72,26 @@ typr_assert_type <- function(x, expected, loc, what) {
 }
 
 #' @title Vérifications des types raffinés (`[int] & length(3)`, `int & (> 0)`)
+#'
+#' @description
 #' Émises par le compilateur seulement là où il n'a pas pu prouver le
 #' raffinement. Elles renvoient `x` pour s'insérer dans n'importe quelle
 #' expression ; `all()`/`isTRUE()` les rendent sûres face aux vecteurs et aux NA.
+# The "length" of a refined value: the row count of a data frame (its
+# `length()` is the number of columns), `length()` for anything else.
+typr_refine_size <- function(x) if (is.data.frame(x)) nrow(x) else length(x)
+
 typr_refine_length <- function(x, n, loc) {
-  if (!isTRUE(length(x) == n)) {
+  len <- typr_refine_size(x)
+  if (!isTRUE(len == n)) {
     stop(sprintf("Type refinement violation at %s: expected length %d, got %d",
-                 loc, n, length(x)), call. = FALSE)
+                 loc, n, len), call. = FALSE)
   }
   x
 }
 
 typr_refine_length_range <- function(x, lo, lo_open, hi, hi_open, loc) {
-  n <- length(x)
+  n <- typr_refine_size(x)
   ok <- (if (lo_open) n > lo else n >= lo) && (if (hi_open) n < hi else n <= hi)
   if (!isTRUE(ok)) {
     stop(sprintf("Type refinement violation at %s: length %d is out of bounds %s%s, %s%s",
@@ -114,6 +111,139 @@ typr_refine_value <- function(x, lo, lo_open, hi, hi_open, loc) {
                  if (hi_open || is.infinite(hi)) ")" else "]"), call. = FALSE)
   }
   x
+}
+
+# --- Validateurs générés (validate_<Type>) ---
+
+# Validation and coercion failures use structured R conditions. The message
+# stays byte-for-byte compatible with the existing generated validators.
+typr_fail <- function(type, path, kind, expected, actual, message) {
+  stop(structure(
+    class = c(paste0("typr_", kind, "_error"), "typr_validation_error", "error", "condition"),
+    list(message = message, call = NULL,
+         type = type, path = path, kind = kind,
+         expected = expected, actual = actual)
+  ))
+}
+
+typr_coercion_fail <- function(type, path, expected, actual, message) {
+  stop(structure(
+    class = c("typr_cannot_convert_error", "typr_coercion_error", "error", "condition"),
+    list(message = message, call = NULL,
+         type = type, path = path, kind = "cannot_convert",
+         expected = expected, actual = actual)
+  ))
+}
+
+typr_coerce_int <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA_integer_)
+  if (is.integer(x)) return(x)
+  if (is.numeric(x) && length(x) == 1L && is.finite(x) && x == trunc(x) &&
+      x >= -.Machine$integer.max && x <= .Machine$integer.max) return(as.integer(x))
+  if (is.character(x) && length(x) == 1L && grepl("^[+-]?[0-9]+$", x)) {
+    y <- suppressWarnings(as.numeric(x))
+    if (!is.na(y) && is.finite(y) && y == trunc(y) &&
+        y >= -.Machine$integer.max && y <= .Machine$integer.max) return(as.integer(y))
+  }
+  typr_coercion_fail(type, path, "integer", format(x),
+                     sprintf("Coercion failed for type %s: field '%s': cannot convert %s to integer",
+                             type, path, format(x)))
+}
+
+typr_coerce_num <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA_real_)
+  if (is.numeric(x)) return(as.numeric(x))
+  if (is.character(x) && length(x) == 1L) {
+    y <- suppressWarnings(as.numeric(x))
+    if (!is.na(y) && !is.nan(y)) return(y)
+  }
+  typr_coercion_fail(type, path, "numeric", format(x),
+                     sprintf("Coercion failed for type %s: field '%s': cannot convert %s to numeric",
+                             type, path, format(x)))
+}
+
+typr_coerce_bool <- function(x, type = "", path = "") {
+  if (length(x) == 1L && is.na(x)) return(NA)
+  if (is.logical(x)) return(x)
+  if (is.character(x) && length(x) == 1L && x %in% c("TRUE", "FALSE")) {
+    return(as.logical(x))
+  }
+  typr_coercion_fail(type, path, "logical", format(x),
+                     sprintf("Coercion failed for type %s: field '%s': cannot convert %s to logical",
+                             type, path, format(x)))
+}
+
+typr_coerce_each <- function(x, helper, type = "", path = "") {
+  if (is.null(x) || identical(x, NA)) return(x)
+  if (is.data.frame(x)) return(x)
+  elements <- as.list(typr_elements(x))
+  for (i in seq_along(elements)) {
+    element_path <- sprintf("%s[%d]", path, i)
+    elements[[i]] <- helper(elements[[i]], type, element_path)
+  }
+  if (length(elements) == 0L) return(x)
+  out <- unlist(elements, use.names = FALSE)
+  if (!is.null(names(x))) names(out) <- names(x)
+  out
+}
+
+# Préfixe l'échec d'un raffinement par le type et le champ concernés.
+typr_check_refinement <- function(type, path, expected, what, check, actual = NULL) {
+  tryCatch(check, error = function(e) {
+    if (is.null(actual)) actual <- ""
+    if (nzchar(path)) {
+      message <- paste0(what, ": ", conditionMessage(e))
+    } else {
+      detail <- sub("^.*: (value|length) ", "\\1 ", conditionMessage(e))
+      message <- sprintf("Validation failed for type %s: %s", type, detail)
+    }
+    typr_fail(type, path, "refinement", expected, format(actual), message)
+  })
+}
+
+typr_check_enum <- function(type, path, x, allowed, what) {
+  bad <- x[!is.na(x) & !(x %in% allowed)]
+  if (length(bad) > 0L) {
+    show <- function(v) if (is.character(v)) paste0("\"", v, "\"") else as.character(v)
+    message <- sprintf("%s must be one of %s, got %s",
+                       what, paste(show(allowed), collapse = ", "), show(bad[1L]))
+    typr_fail(type, path, "not_in_set",
+              paste("one of", paste(show(allowed), collapse = ", ")),
+              show(bad[1L]), message)
+  }
+}
+
+typr_check_fields <- function(x, fields, what) {
+  missing_fields <- setdiff(fields, names(x))
+  if (length(missing_fields) > 0L) {
+    stop(sprintf("%s is missing fields: %s",
+                 what, paste(missing_fields, collapse = ", ")), call. = FALSE)
+  }
+}
+
+# Les valeurs non `NA` d'un champ `T | na`, ou NULL s'il n'y en a aucune.
+typr_present <- function(x) {
+  if (!is.atomic(x)) return(x)
+  x <- x[!is.na(x)]
+  if (length(x) == 0L) NULL else x
+}
+
+typr_unwrap <- function(x) if (inherits(x, "typed_vec")) x$data else x
+
+# Un tableau d'atomiques sous forme de vecteur (`typed_vec` ou liste venue de JSON).
+typr_atomic <- function(x) {
+  x <- typr_unwrap(x)
+  if (is.list(x) && all(vapply(x, function(e) is.atomic(e) && length(e) == 1L, logical(1)))) {
+    unlist(x)
+  } else {
+    x
+  }
+}
+
+# Les enregistrements d'un tableau. Un data frame se contrôle d'un bloc.
+typr_elements <- function(x) {
+  x <- typr_unwrap(x)
+  if (is.data.frame(x)) list(x) else x
 }
 
 # --- Génériques S3 ---
@@ -155,7 +285,8 @@ min.default <- function(a, ...) base::min(a, ...)
 replace.default <- function(a, ...) base::replace(a, ...)
 append.default <- function(a, ...) base::append(a, ...)
 plot.default <- function(a, ...) base::plot(a, ...)
-expect_equal.default <- function(a, ...) testthat::expect_equal(a, ...)
+# RFC-0033 rule 4: forwarders that look at the representation erase TypR's tags first.
+expect_equal.default <- function(a, b, ...) testthat::expect_equal(erase(a), erase(b), ...)
 # `cat` is a plain (non-S3-generic) base-R function; the `.default` is both the
 # UseMethod fallback and where TypR's own boxing is peeled off each argument so
 # `cat("x:", x)` prints bare values, not `attr(,"class")` noise.
@@ -184,10 +315,12 @@ tolower.default    <- function(a, ...) base::tolower(a)
 toupper.default    <- function(a, ...) base::toupper(a)
 startsWith.default <- function(a, b, ...) base::startsWith(a, b)
 endsWith.default   <- function(a, b, ...) base::endsWith(a, b)
+join.default       <- function(a, s, ...) base::paste(a, collapse = s)
+contains.default   <- function(a, b, ...) base::grepl(a, b, fixed = TRUE)
 grepl.default      <- function(a, b, ...) base::grepl(a, b, ...)
 setwd.default      <- function(a, ...) base::setwd(a)
 unlink.default     <- function(a, ...) base::unlink(a, ...) == 0L
-system2.default <- function(command, args, stdout, stderr, stdin, ...) {
+system2.default <- function(command, args = character(), stdout = "", stderr = "", stdin = "", ...) {
   base::system2(command, args = args, stdout = stdout, stderr = stderr, stdin = stdin, ...)
 }
 
@@ -204,6 +337,12 @@ version.default <- function(x, ...) {
 apply.default <- function(X, ...) {
   # Si MARGIN est présent, c'est probablement un appel à base::apply
   args <- list(...)
+  # A TypR higher-order call may dispatch here when the closure's concrete
+  # FunctionN class differs from the generic signature's class. In that case
+  # `apply` means invoking the closure, not base R's matrix apply.
+  if (is.function(X)) {
+    return(do.call(X, args))
+  }
   if (is.numeric(X) || is.array(X) || is.matrix(X)) {
     return(do.call(base::apply, c(list(X), args)))
   }
@@ -218,7 +357,12 @@ get.default <- function(a, name, ...) {
 # R iterates them natively in `for (x in ...)`.
 as_vec.default <- function(x, ...) x
 
-set_at.default <- function(a, i, val) replace(a, i, val)
+# `replace` would grow the vector past its end and pad it with `NA`, which an `int` must never
+# hold: an index out of range is an error, as for `v[i]`.
+set_at.default <- function(a, i, val) {
+  if (i < 1 || i > length(a)) stop("subscript out of bounds")
+  replace(a, i, val)
+}
 
 get.data <- function(a, name) {
   a$data[[1]]
@@ -772,11 +916,12 @@ filter.default <- function(a, f, ...) {
 # lexical scope) finds our shadowing `unique.default` again and recurses
 # forever (confirmed with a minimal repro: "C stack usage ... too close to
 # the limit"). Call the base *method* directly instead of the generic.
-unique.default <- function(a, ...) base:::unique.default(a, ...)
+unique.default <- function(a, ...) base:::unique.default(erase(a), ...)
 sort.default <- function(a, ...) base:::sort.default(a, ...)
 
 #' @title Invoke an implicit typeclass method (`eq`, `compare`, …) by name
 #'
+#' @description
 #' `unique.typed_vec`/`sort.typed_vec` live in std.R, sourced by
 #' `load_module.R` into their own isolated environment (`parent = baseenv()`)
 #' — a project file that `@include`s std.R gets a one-way COPY of its
@@ -876,6 +1021,41 @@ to_native.list <- function(x, ...) {
 to_native.Some  <- function(x, ...) to_native(x$body)
 to_native.None  <- function(x, ...) NULL
 to_native.State <- function(x, ...) to_native(get.State(x))
+
+# --- Erasure at the native boundary (RFC erasure-at-the-native-boundary) ---
+# erase: removes TypR's own S3 tags and `typed_dim`, recursively in lists, and keeps every
+# other class (factor, data.frame, Date, R6, S4...). It only removes tags, it never changes the
+# shape: unwrapping Option / typed_vec stays the job of `to_native`.
+# `.typr_registry` is a registry: the base tags are declared here, the generated types.R appends
+# the project's own.
+# The registry lives in an environment: `load_module` evaluates each file in its own environment
+# and copies bindings across, so a plain vector extended by types.R would stay invisible to `erase`.
+.typr_registry <- new.env(parent = emptyenv())
+.typr_registry$tags <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
+                         "Tag", "Tuple", "Option", "Some", "None")
+.typr_register_tags <- function(tags) {
+  .typr_registry$tags <- union(.typr_registry$tags, tags)
+  invisible(NULL)
+}
+
+erase <- function(x) {
+  # S4 objects, environments (R6...) and functions carry no TypR tag: leave them untouched.
+  if (isS4(x) || is.environment(x) || is.function(x)) return(x)
+  cl <- oldClass(x)
+  if (is.list(x)) {
+    if (is.data.frame(x)) return(x)
+    oldClass(x) <- NULL
+    for (i in seq_along(x)) { e <- x[[i]]; if (!is.null(e)) x[[i]] <- erase(e) }
+  } else if (is.null(cl)) {
+    return(x)
+  }
+  attr(x, "typed_dim") <- NULL
+  cl <- cl[!(cl %in% .typr_registry$tags)]
+  # what is left may be the implicit class ("integer", "list"...): drop it
+  if (length(cl) && all(cl %in% c(typeof(x), mode(x), "list", "numeric"))) cl <- NULL
+  oldClass(x) <- cl
+  x
+}
 
 from_native <- function(x, ...) UseMethod("from_native")
 

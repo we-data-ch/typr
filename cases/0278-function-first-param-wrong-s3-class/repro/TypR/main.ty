@@ -1,0 +1,4 @@
+let f1 <- fn(x: int): int { x + 1 };
+let app <- fn(f: (int) -> int, x: int): int { f(x) };
+let r <- app(f1, 10);
+print(r);

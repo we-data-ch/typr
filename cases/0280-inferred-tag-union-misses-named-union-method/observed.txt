@@ -1,0 +1,14 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (4 ms)
+  Type checking... done (22 ms)
+  Transpiling... done (118 ms)
+  Writing R files... done (43 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans UseMethod("f", x) : 
+  pas de méthode pour 'f' applicable pour un objet de classe "c('Circle', 'Union0', 'Tag', 'list')"
+Appels : load_module -> sys.source -> eval -> eval -> print -> f
+Exécution arrêtée

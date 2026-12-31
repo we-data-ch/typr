@@ -1,0 +1,15 @@
+# exit=1
+
+## stdout/stderr
+warning: missing R package(s): devtools
+         Run typr init to install them.
+  Parsing... done (13 ms)
+  Type checking... done (93 ms)
+  Transpiling... done (287 ms)
+  Writing R files... done (42 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans eval(quote({ : objet 'f1' introuvable
+Appels : load_module ... eval -> eval -> eval -> as.Array0 -> struct -> typed_vec
+Exécution arrêtée
+

@@ -337,6 +337,12 @@ version.default <- function(x, ...) {
 apply.default <- function(X, ...) {
   # Si MARGIN est présent, c'est probablement un appel à base::apply
   args <- list(...)
+  # A TypR higher-order call may dispatch here when the closure's concrete
+  # FunctionN class differs from the generic signature's class. In that case
+  # `apply` means invoking the closure, not base R's matrix apply.
+  if (is.function(X)) {
+    return(do.call(X, args))
+  }
   if (is.numeric(X) || is.array(X) || is.matrix(X)) {
     return(do.call(base::apply, c(list(X), args)))
   }
@@ -881,6 +887,19 @@ map.default <- function(a, f, ...) {
 }
 
 map.State <- function(s, f, ...) state(f(s$value))
+
+#' @title Appel d'un tableau de fonctions : `fs(x)`
+#'
+#' @description
+#' Chaque fonction reçoit les mêmes arguments. `list(...)` les évalue une seule
+#' fois, avant le premier appel, même si `fs` est vide. Les appels partent de
+#' l'environnement de l'appelant : c'est là que `UseMethod` trouve les méthodes
+#' d'un projet, que `std.R` ne voit pas.
+typr_call_each <- function(fs, ...) {
+  args <- list(...)
+  caller <- parent.frame()
+  map(fs, function(f) do.call(f, args, quote = TRUE, envir = caller))
+}
 
 filter.typed_vec <- function(a, f, ...) {
   structure(

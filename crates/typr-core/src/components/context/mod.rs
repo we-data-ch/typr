@@ -1153,16 +1153,6 @@ impl Context {
         let param_types = params
             .iter()
             .map(|arg_typ| reduce_type(self, &arg_typ.get_type()).for_var())
-            .map(|typ| match typ.to_owned() {
-                Type::Function(typs, _, _) => {
-                    if !typs.is_empty() {
-                        typs[0].get_type()
-                    } else {
-                        typ
-                    }
-                }
-                t => t,
-            })
             .collect::<Vec<_>>();
         params
             .iter()

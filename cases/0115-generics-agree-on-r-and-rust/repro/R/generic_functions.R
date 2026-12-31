@@ -18,13 +18,21 @@ as_vec <- function(x, ...) UseMethod('as_vec', x)
 #' @export
 bsystem2 <- function(x, ...) UseMethod('bsystem2', x)
 #' @export
+colMeans <- function(x, ...) UseMethod('colMeans', x)
+#' @export
+colMeans <- function(x, ...) UseMethod('colMeans', x)
+#' @export
+colSums <- function(x, ...) UseMethod('colSums', x)
+#' @export
+colSums <- function(x, ...) UseMethod('colSums', x)
+#' @export
+colnames <- function(x, ...) UseMethod('colnames', x)
+#' @export
 contains <- function(x, ...) UseMethod('contains', x)
 #' @export
 cvec <- function(x, ...) UseMethod('cvec', x)
 #' @export
 derive <- function(x, ...) UseMethod('derive', x)
-#' @export
-dir <- function(x, ...) UseMethod('dir', x)
 #' @export
 dir__create <- function(x, ...) UseMethod('dir__create', x)
 #' @export
@@ -64,7 +72,9 @@ fold <- function(x, ...) UseMethod('fold', x)
 #' @export
 get <- function(x, ...) UseMethod('get', x)
 #' @export
-getwd <- function(x, ...) UseMethod('getwd', x)
+getOption <- function(x, ...) UseMethod('getOption', x)
+#' @export
+head <- function(x, ...) UseMethod('head', x)
 #' @export
 id <- function(x, ...) UseMethod('id', x)
 #' @export
@@ -76,14 +86,14 @@ join <- function(x, ...) UseMethod('join', x)
 #' @export
 levels <- function(x, ...) UseMethod('levels', x)
 #' @export
-list__files <- function(x, ...) UseMethod('list__files', x)
-#' @export
 lvec <- function(x, ...) UseMethod('lvec', x)
 #' @export
 map <- function(x, ...) UseMethod('map', x)
 #' @export
 map <- function(x, ...) UseMethod('map', x)
 #' @export
+merge <- function(x, ...) UseMethod('merge', x)
+#' @export
 minus <- function(x, ...) UseMethod('minus', x)
 #' @export
 minus <- function(x, ...) UseMethod('minus', x)
@@ -91,12 +101,32 @@ minus <- function(x, ...) UseMethod('minus', x)
 mul <- function(x, ...) UseMethod('mul', x)
 #' @export
 mul <- function(x, ...) UseMethod('mul', x)
+#' @export
+ncol <- function(x, ...) UseMethod('ncol', x)
+#' @export
+ncol <- function(x, ...) UseMethod('ncol', x)
 #' @export
 nlevels <- function(x, ...) UseMethod('nlevels', x)
+#' @export
+nrow <- function(x, ...) UseMethod('nrow', x)
+#' @export
+nrow <- function(x, ...) UseMethod('nrow', x)
+#' @export
+nzchar <- function(x, ...) UseMethod('nzchar', x)
 #' @export
 plot <- function(x, ...) UseMethod('plot', x)
 #' @export
 reduce <- function(x, ...) UseMethod('reduce', x)
+#' @export
+rowMeans <- function(x, ...) UseMethod('rowMeans', x)
+#' @export
+rowMeans <- function(x, ...) UseMethod('rowMeans', x)
+#' @export
+rowSums <- function(x, ...) UseMethod('rowSums', x)
+#' @export
+rowSums <- function(x, ...) UseMethod('rowSums', x)
+#' @export
+rownames <- function(x, ...) UseMethod('rownames', x)
 #' @export
 seq <- function(x, ...) UseMethod('seq', x)
 #' @export
@@ -118,6 +148,8 @@ system2 <- function(x, ...) UseMethod('system2', x)
 #' @export
 t <- function(x, ...) UseMethod('t', x)
 #' @export
+tail <- function(x, ...) UseMethod('tail', x)
+#' @export
 to_native <- function(x, ...) UseMethod('to_native', x)
 #' @export
 to_nullable <- function(x, ...) UseMethod('to_nullable', x)
@@ -135,3 +167,35 @@ unwrap_or <- function(x, ...) UseMethod('unwrap_or', x)
 update <- function(x, ...) UseMethod('update', x)
 #' @export
 version <- function(x, ...) UseMethod('version', x)
+
+# ---- Generated `.default` fallbacks (see r_name_lint.rs) ----
+# `colMeans` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'colMeans'").
+colMeans.default <- function(...) base::colMeans(...)
+# `colSums` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'colSums'").
+colSums.default <- function(...) base::colSums(...)
+# `colnames` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'colnames'").
+colnames.default <- function(...) base::colnames(...)
+# `getOption` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'getOption'").
+getOption.default <- function(...) base::getOption(...)
+# `ncol` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'ncol'").
+ncol.default <- function(...) base::ncol(...)
+# `nrow` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'nrow'").
+nrow.default <- function(...) base::nrow(...)
+# `nzchar` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'nzchar'").
+nzchar.default <- function(...) base::nzchar(...)
+# `rowMeans` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'rowMeans'").
+rowMeans.default <- function(...) base::rowMeans(...)
+# `rowSums` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'rowSums'").
+rowSums.default <- function(...) base::rowSums(...)
+# `rownames` is not S3-generic in `base`: without this, the stub above
+# would strand it ("no applicable method for 'rownames'").
+rownames.default <- function(...) base::rownames(...)

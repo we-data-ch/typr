@@ -160,6 +160,14 @@ pub enum TypeError {
     /// the internal `UnknownFunction` placeholder to someone who wrote plain
     /// R — `(function_name, expected_arity, got_arity, position)`.
     UntypedFunctionArity(String, usize, usize, HelpData),
+    /// A call on an array of functions whose arguments don't match the
+    /// signature the functions share —
+    /// `(array_name, signature, call_arg_types, would_match_by_lifting, position)`.
+    FunctionArrayMismatch(String, Type, Vec<Type>, bool, HelpData),
+    /// An array literal of functions with different signatures —
+    /// `(first_signature, other_signature, position)`. Shares its code with
+    /// `WrongExpression`, which reports the other mixed array literals.
+    MixedFunctionSignatures(Type, Type, HelpData),
     /// `T & p` where `T` cannot carry the property `p` (`int & length(3)`).
     /// `(message, position)` — the message comes from `apply_refinements`.
     InvalidRefinement(String, HelpData),
@@ -305,6 +313,8 @@ impl TypeError {
             TypeError::NoMatchingSignature(_, _, _, h) => Some(h.clone()),
             TypeError::NoDispatchImplementation(_, _, _, h) => Some(h.clone()),
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
+            TypeError::FunctionArrayMismatch(_, _, _, _, h) => Some(h.clone()),
+            TypeError::MixedFunctionSignatures(_, _, h) => Some(h.clone()),
             TypeError::InvalidRefinement(_, h) => Some(h.clone()),
             TypeError::UnsatisfiableRefinement(_, h) => Some(h.clone()),
             TypeError::ConflictingBound(_, _, _, h) => Some(h.clone()),
@@ -335,7 +345,7 @@ impl TypeError {
             TypeError::PrivateVariable(..) => "T007",
             TypeError::GenericPatternMatch(..) => "T008",
             TypeError::FieldNotFound(..) => "T009",
-            TypeError::WrongExpression(..) => "T010",
+            TypeError::WrongExpression(..) | TypeError::MixedFunctionSignatures(..) => "T010",
             TypeError::WrongIndexing(..) => "T011",
             TypeError::AliasNotFound(..) => "T012",
             TypeError::AliasNotImported(..) => "T013",
@@ -387,6 +397,7 @@ impl TypeError {
             TypeError::ContractRedeclared(..) => "T064",
             TypeError::ContractMissing(..) => "T065",
             TypeError::ContractMismatch(..) => "T066",
+            TypeError::FunctionArrayMismatch(..) => "T088",
         }
     }
 
@@ -641,6 +652,10 @@ impl TypeError {
                     name, expected, got
                 )
             }
+            TypeError::FunctionArrayMismatch(name, signature, args, _, _) => {
+                function_array_mismatch_text(name, signature, args)
+            }
+            TypeError::MixedFunctionSignatures(first, other, _) => mixed_signatures_text(first, other),
             TypeError::InvalidRefinement(msg, _) | TypeError::UnsatisfiableRefinement(msg, _) => msg.clone(),
             TypeError::ConflictingBound(id, b1, b2, _) => {
                 format!(
@@ -713,6 +728,15 @@ fn node_file_pos(help_data: &HelpData) -> ((String, String), (usize, usize)) {
     let end = help_data.get_end().clamp(offset, text.len());
     let len = text.get(offset..end).map_or(0, |s| s.trim_end().len());
     ((file, text), (offset, len))
+}
+
+fn function_array_mismatch_text(name: &str, signature: &Type, args: &[Type]) -> String {
+    let args = args.iter().map(|t| t.pretty()).collect::<Vec<_>>().join(", ");
+    format!("`{name}` is an array of functions `{signature}`; it cannot be called with ({args}).")
+}
+
+fn mixed_signatures_text(first: &Type, other: &Type) -> String {
+    format!("the functions of this array have different signatures: {first} and {other}.")
 }
 
 // main
@@ -1349,6 +1373,31 @@ impl ErrorMsg for TypeError {
                     ))
                     .pos_text(format!("Called with {} argument(s) here", got))
                     .help("Its body is not type-checked; only the number of arguments is.")
+                    .build()
+            }
+            TypeError::FunctionArrayMismatch(name, signature, args, lifted, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, name.len());
+                let builder = SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(function_array_mismatch_text(&name, &signature, &args))
+                    .pos_text("Called here");
+                if lifted {
+                    builder
+                        .help(
+                            "lifting does not apply here: a call on an array of functions passes its arguments \
+                             whole to each function. To apply every function to every value, map over the values.",
+                        )
+                        .build()
+                } else {
+                    builder.build()
+                }
+            }
+            TypeError::MixedFunctionSignatures(first, other, help_data) => {
+                let (file_data, pos) = node_file_pos(&help_data);
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(mixed_signatures_text(&first, &other))
+                    .pos_text("These functions do not share one signature")
                     .build()
             }
             TypeError::InvalidRefinement(msg, help_data) => {
