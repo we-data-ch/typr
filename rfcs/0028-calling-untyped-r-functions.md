@@ -1,7 +1,7 @@
 - **Status:** accepted
 - **RFC PR:** we-data-ch/typr#28
 - **Tracking issue:** we-data-ch/typr#29
-- **Implemented in:** not yet
+- **Implemented in:** v0.6.0 (PR #30, commit d85f8d9)
 - **Start date:** 2026-09-09
 
 # Calling untyped R functions
