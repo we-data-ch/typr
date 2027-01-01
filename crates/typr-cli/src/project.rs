@@ -788,7 +788,7 @@ pub fn new(name: &str, uvr: bool) {
                 continue;
             }
         }
-        println!("Writing {} in '{:?}'", content.len(), full_path);
+        println!("  {}", file_path);
         if let Err(e) = fs::write(&full_path, content) {
             eprintln!(
                 "Warning: Unable to create parent directory {}: {}",
@@ -798,7 +798,7 @@ pub fn new(name: &str, uvr: bool) {
         }
     }
 
-    println!("Package R '{}' successfully created!", name);
+    println!("Package '{}' created successfully.", name);
 
     if uvr {
         uvr_init(name, &project_path);
@@ -2478,25 +2478,57 @@ pub fn generate_spg(output: Option<PathBuf>) {
 /// Run `cmd` (a uvr/R subprocess), streaming nothing but reporting failures.
 /// Returns `true` on success.
 fn run_cmd(cmd: &crate::toolchain::Cmd, dir: Option<&Path>) -> bool {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
     let mut command = cmd.command();
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
-    match command.output() {
-        Ok(output) if output.status.success() => {
-            if !output.stdout.is_empty() {
-                println!("\n{}", String::from_utf8_lossy(&output.stdout));
-            }
-            true
-        }
-        Ok(output) => {
-            if !output.stderr.is_empty() {
-                eprintln!("\n{}", String::from_utf8_lossy(&output.stderr));
-            }
-            false
-        }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
         Err(e) => {
             eprintln!("Error executing `{}`: {}", cmd.program, e);
+            return false;
+        }
+    };
+
+    // Stream stdout and stderr line by line so the user sees progress.
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || {
+        if let Some(out) = stdout {
+            let reader = BufReader::new(out);
+            for line in reader.lines() {
+                if let Ok(line) = line {
+                    println!("{line}");
+                }
+            }
+        }
+    });
+
+    let stderr_handle = std::thread::spawn(move || {
+        if let Some(err) = stderr {
+            let reader = BufReader::new(err);
+            for line in reader.lines() {
+                if let Ok(line) = line {
+                    eprintln!("{line}");
+                }
+            }
+        }
+    });
+
+    let status = child.wait();
+    let _ = stdout_handle.join();
+    let _ = stderr_handle.join();
+
+    match status {
+        Ok(s) => s.success(),
+        Err(e) => {
+            eprintln!("Error waiting for `{}`: {}", cmd.program, e);
             false
         }
     }
@@ -2509,14 +2541,30 @@ pub const UVR_DEV_PACKAGES: [&str; 3] = ["devtools", "testthat", "usethis"];
 /// project exists either way — but is reported with what to run later.
 pub fn uvr_init(name: &str, project_path: &Path) {
     use crate::toolchain;
-    if let Err(msg) = toolchain::require_r(None).and_then(|_| toolchain::require_uvr()) {
+
+    // Check R first.
+    if let Err(msg) = toolchain::require_r(None) {
         eprintln!(
-            "Warning: {}\nThe project was created without a uvr environment; \
-                   run `uvr init --here {}` once uvr is installed.",
-            msg, name
+            "Warning: {msg}\nThe project was created without a uvr environment; \
+             run `typr setup-r` then `uvr init --here {name}` once R is installed."
         );
         return;
     }
+
+    // Offer to install uvr interactively when it is missing.
+    if !toolchain::uvr_available() {
+        match toolchain::uvr::setup_uvr(false) {
+            Ok(()) => {} // installed, continue
+            Err(msg) => {
+                eprintln!(
+                    "Warning: {msg}\nThe project was created without a uvr environment; \
+                     run `uvr init --here {name}` once uvr is installed."
+                );
+                return;
+            }
+        }
+    }
+
     println!("Initializing uvr...");
     if !run_cmd(&toolchain::init(name, false), Some(project_path)) {
         eprintln!(

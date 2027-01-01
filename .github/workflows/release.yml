@@ -221,8 +221,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # 1b. Binaires macOS — les deux cibles sur une seule machine. GitHub manque
   #     de runners macOS arm64 depuis fin 2026 (actions/runner-images#15291) :
-  #     un job qui n'en obtient pas est annulé après 15 minutes et retient toute
-  #     la release (v0.7.1). Une machine demandée au lieu de deux.
+  #     un job qui n'en obtient pas est annulé après 15 minutes. C'est donc le
+  #     seul job macOS du workflow, et ni la release ni les canaux Linux et
+  #     Windows ne l'attendent : `release-macos` joint ses archives après coup.
   # ---------------------------------------------------------------------------
   build-macos:
     name: Build macOS (x86_64 + aarch64)
@@ -255,16 +256,19 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ env.BINARY_NAME }}-apple-darwin
+          # Hors du motif `typr-*` que le job `release` télécharge : sinon le
+          # contenu de la release dépendrait de qui finit le premier.
+          name: macos-binaries
           path: ${{ env.BINARY_NAME }}-${{ needs.verify.outputs.tag }}-*-apple-darwin.tar.gz
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
-  # 2. Release GitHub — la source dont tous les autres canaux tirent le binaire
+  # 2. Release GitHub — la source dont tous les autres canaux tirent le binaire.
+  #    Linux et Windows seulement : macOS arrive par `release-macos`.
   # ---------------------------------------------------------------------------
   release:
-    name: Create Release
-    needs: [verify, build, build-macos]
+    name: Create Release (Linux + Windows)
+    needs: [verify, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -273,13 +277,28 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: ${{ env.BINARY_NAME }}-*
           path: artifacts
           merge-multiple: true
 
+      # Au rejeu d'un tag, les archives macOS sont peut-être déjà publiées : on
+      # garde leurs lignes, sinon elles seraient sans empreinte jusqu'à ce que
+      # `release-macos` repasse — s'il obtient une machine.
       - name: Generate checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
         run: |
+          set -euo pipefail
+          mkdir -p previous
+          gh release download "$TAG" --pattern checksums.txt --dir previous \
+            || echo "Pas de checksums.txt déjà publié pour $TAG."
           cd artifacts
-          sha256sum * > checksums.txt
+          sha256sum * > ../checksums.txt
+          if [ -f ../previous/checksums.txt ]; then
+            grep -- '-apple-darwin' ../previous/checksums.txt >> ../checksums.txt || true
+          fi
+          mv ../checksums.txt checksums.txt
           cat checksums.txt
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -289,6 +308,39 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(needs.verify.outputs.tag, 'alpha') || contains(needs.verify.outputs.tag, 'beta') || contains(needs.verify.outputs.tag, 'rc') }}
+
+  # ---------------------------------------------------------------------------
+  # 2b. macOS rejoint la release dès que ses binaires existent. Sur Ubuntu : la
+  #     machine macOS est rendue sitôt la compilation finie. Si elle n'est jamais
+  #     venue, `gh run rerun <id> --failed` reprend `build-macos` et la suite.
+  # ---------------------------------------------------------------------------
+  release-macos:
+    name: Attach macOS binaries
+    needs: [verify, release, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-binaries
+          path: macos
+
+      # Les archives d'abord, `checksums.txt` ensuite : il n'annonce jamais une
+      # archive absente. Les anciennes lignes macOS sont remplacées, pas
+      # doublées : `render.sh` refuse deux lignes pour le même nom.
+      - name: Upload the archives, then the completed checksums
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --pattern checksums.txt
+          grep -v -- '-apple-darwin' checksums.txt > merged.txt
+          (cd macos && sha256sum *.tar.gz) >> merged.txt
+          mv merged.txt checksums.txt
+          cat checksums.txt
+          gh release upload "$TAG" macos/*.tar.gz --clobber
+          gh release upload "$TAG" checksums.txt --clobber
 
   # ---------------------------------------------------------------------------
   # 3. crates.io — l'ordre suit le graphe de dépendances.
@@ -660,12 +712,14 @@ jobs:
   #     l'archive réellement téléchargée avant d'être commitées.
   #
   #     Indépendant des autres canaux, comme `vscode` et `vim` : un push refusé
-  #     sur le tap ne doit pas empêcher les binaires d'arriver.
+  #     sur le tap ne doit pas empêcher les binaires d'arriver. Il attend
+  #     `release-macos` parce que la formule exige les empreintes macOS ; d'ici
+  #     là le tap reste sur la version précédente.
   # ---------------------------------------------------------------------------
   brew:
     name: Homebrew tap
-    needs: [verify, release]
-    runs-on: macos-latest
+    needs: [verify, release-macos]
+    runs-on: ubuntu-latest
     # Au niveau du job pour que l'étape de publication puisse tester sa présence
     # dans son propre `if` : un `env` de step n'y est pas visible.
     env:
@@ -708,7 +762,7 @@ jobs:
           curl -fsSfL \
             "https://github.com/${{ github.repository }}/releases/download/$TAG/$ARTIFACT" \
             -o "$ARTIFACT"
-          ACTUAL=$(shasum -a 256 "$ARTIFACT" | cut -d' ' -f1)
+          ACTUAL=$(sha256sum "$ARTIFACT" | cut -d' ' -f1)
           rm -f "$ARTIFACT"
           if ! grep -Fq "$ACTUAL" tap/Formula/typr.rb; then
             echo "::error::l'empreinte de $ARTIFACT ($ACTUAL) ne figure pas dans la formule rendue"
@@ -717,8 +771,9 @@ jobs:
           echo "archive publiée et formule d'accord : $ACTUAL"
 
       # `brew style` et `brew audit` jugent la formule comme le ferait
-      # l'utilisateur, et rien ici ne les remplace : ni ruby ni Homebrew ne
-      # tournent sous Linux. Une formule qu'ils refusent n'est pas committée.
+      # l'utilisateur. Une formule qu'ils refusent n'est pas committée. Homebrew
+      # est préinstallé sur les runners Ubuntu, mais hors du PATH ;
+      # `--os=all --arch=all` lui fait aussi évaluer les blocs macOS.
       #
       # Le fichier est déposé dans un vrai tap (`Library/Taps/<user>/<repo>`) :
       # c'est ce que fait `brew tap`, et c'est ce que rubocop attend pour
@@ -726,13 +781,14 @@ jobs:
       - name: Homebrew accepte la formule
         run: |
           set -euo pipefail
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           TAP_DIR="$(brew --repository)/Library/Taps/we-data-ch/homebrew-typr"
           mkdir -p "$TAP_DIR/Formula"
           cp tap/Formula/typr.rb "$TAP_DIR/Formula/typr.rb"
           cp tap/README.md "$TAP_DIR/README.md"
 
           # Homebrew refuse de charger la formule d'un tap non approuvé : sans
-          # ça `readall` échoue avant l'audit, sur le runner macOS.
+          # ça `readall` échoue avant l'audit.
           brew trust we-data-ch/typr
 
           # `brew readall` va plus loin que `brew style` : il charge la formule
@@ -740,9 +796,9 @@ jobs:
           # pas charger est detectable ici, et nulle part ailleurs.
           # Ces trois commandes prennent un nom de tap ou de formule, pas un
           # chemin : `brew readall "$TAP_DIR"` sort sur « Invalid tap name ».
-          brew readall we-data-ch/typr
+          brew readall --os=all --arch=all we-data-ch/typr
           brew style we-data-ch/typr/typr
-          brew audit --strict --formula we-data-ch/typr/typr
+          brew audit --strict --os=all --arch=all --formula we-data-ch/typr/typr
 
       - name: Pousser la formule vers le tap
         if: env.HOMEBREW_TAP_TOKEN != ''

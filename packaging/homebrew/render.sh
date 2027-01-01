@@ -14,8 +14,8 @@
 # peut pas en diverger.
 #
 # POSIX sh de bout en bout : ni bash, ni ruby. La validation par Homebrew
-# (`brew audit --strict`) ne peut pas tourner ici ; elle est faite par la CI sur
-# un runner macOS, avant le commit vers le tap.
+# (`brew audit --strict`) demande Homebrew ; elle est faite par la CI, avant le
+# commit vers le tap.
 
 set -eu
 
