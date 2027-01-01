@@ -1,0 +1,7 @@
+title = "a locked external Type Definition whose cache is missing degrades to untyped names, never a hard error"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2027-01-01"
+origin = "perso"
+tags = ["external-definitions", "soundness"]

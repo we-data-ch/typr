@@ -1,0 +1,7 @@
+title = "a cached external Type Definition whose digest no longer matches typr.lock degrades to untyped names, never a hard error"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2027-01-01"
+origin = "perso"
+tags = ["external-definitions", "soundness"]
