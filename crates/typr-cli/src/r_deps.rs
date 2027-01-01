@@ -303,15 +303,16 @@ pub fn init() {
     let status = check();
 
     if !status.r_available {
-        eprintln!("{RED}error{RESET}: `Rscript` is not on PATH — install R before running `typr init`.");
+        eprintln!("{RED}error{RESET}: `Rscript` is not on PATH. Run `typr setup-r` to install R.");
         std::process::exit(1);
     }
 
-    // uvr is checked even when every R package is already present: it is the
-    // tool that manages them, so a missing uvr is worth reporting right away.
-    if let Err(msg) = crate::toolchain::require_uvr() {
-        eprintln!("{RED}error{RESET}: {msg}");
-        std::process::exit(1);
+    // Offer to install uvr interactively when it is missing.
+    if !crate::toolchain::uvr_available() {
+        if let Err(msg) = crate::toolchain::uvr::setup_uvr(false) {
+            eprintln!("{RED}error{RESET}: {msg}");
+            std::process::exit(1);
+        }
     }
 
     if status.missing.is_empty() {
