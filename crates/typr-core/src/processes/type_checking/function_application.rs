@@ -1164,10 +1164,11 @@ fn specialize_lambda(
             && expected_params
                 .iter()
                 .all(|p| closure_inference::is_known(&p.get_type()));
+        let depends = closure_inference::depends_on_parameters(lambda_lang);
         let errors = body_tc
             .errors
             .into_iter()
-            .filter(|e| settled && closure_inference::is_operator_error(e))
+            .filter(|e| settled && (depends || closure_inference::is_operator_error(e)))
             .collect();
 
         // Keep the concrete body type when re-typing succeeded; otherwise fall
@@ -1765,6 +1766,31 @@ fn apply_function_array(
     }
 }
 
+/// A call of an open closure has the type its body has with the arguments.
+fn call_open_closure(mut call: TypeContext, var: &Var, context: &Context, types: &[Type], h: &HelpData) -> TypeContext {
+    let Some(closure) = context.open_closures.get(&var.get_name()) else {
+        return call;
+    };
+    let types: Vec<Type> = types.iter().map(|t| t.clone().generalize()).collect();
+    // An `Any` argument, or one not settled yet, says nothing of the result.
+    if call.has_errors() || !types.iter().all(closure_inference::is_known) {
+        return call;
+    }
+    let typed = closure.typed_with(&types);
+    if let Type::Function(_, ret, _) = &typed.value {
+        call.value = ret.as_ref().clone().set_help_data(h.clone());
+    }
+    if typed.has_errors() {
+        call.errors.extend(typed.errors);
+        call.errors.push(TypRError::type_error(TypeError::open_closure_call(
+            &var.get_name(),
+            &closure.assignment(&types),
+            h.clone(),
+        )));
+    }
+    call
+}
+
 /// The argument types when each closure takes its parameter types from the
 /// function type `sig` expects there. `None` when that says nothing new, or
 /// when the body of a closure does not accept those types.
@@ -1778,7 +1804,15 @@ fn type_closures_as_expected(
     let mut result = types.to_vec();
     let mut changed = false;
     for (i, arg) in args.iter().enumerate() {
-        let (Lang::Lambda { parameters, .. }, Some(wanted)) = (arg, expected.get(i)) else {
+        let (closure_context, lambda) = match arg {
+            Lang::Lambda { .. } => (context, arg),
+            Lang::Variable { name, .. } => match context.open_closures.get(name) {
+                Some(open) => (&open.context, &open.lambda),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let (Lang::Lambda { parameters, .. }, Some(wanted)) = (lambda, expected.get(i)) else {
             continue;
         };
         let has_known_params = matches!(reduce_type(context, wanted), Type::Function(params, _, _)
@@ -1787,7 +1821,7 @@ fn type_closures_as_expected(
         if !has_known_params {
             continue;
         }
-        let closure = closure_inference::typing_closure(context, arg, Some(wanted));
+        let closure = closure_inference::typing_closure(closure_context, lambda, Some(wanted));
         if closure.has_errors() {
             return None;
         }
@@ -1836,7 +1870,7 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
         );
     }
     if let Some(call) = match_call(&all_signatures, FILTERS, &types, &expanded_parameters, &var, context) {
-        return build_success(
+        let result = build_success(
             &var,
             &call.signature,
             call.parameters,
@@ -1845,6 +1879,7 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
             &call.context,
             h,
         );
+        return call_open_closure(result, &var, context, &types, h);
     }
     // No signature takes a closure of unknown parameter types: retry with the
     // types its body implies.
@@ -1923,6 +1958,18 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
             )));
         }
         None if !declared_signatures.is_empty() => {
+            for argument in &expanded_parameters {
+                let Lang::Variable { name, .. } = argument else {
+                    continue;
+                };
+                if let Some(lines) = context.open_closures.get(name).and_then(|c| c.signatures()) {
+                    errors.push(TypRError::type_error(TypeError::open_closure_signatures(
+                        name,
+                        &lines,
+                        argument.get_help_data(),
+                    )));
+                }
+            }
             // The name IS bound to function signature(s) — the call just
             // doesn't match any of them (wrong arity or argument types).
             // Reporting `FunctionNotFound` here reads as "the variable
@@ -2037,6 +2084,29 @@ fn specialize_lambdas(
     let fun_params = fun_typ.get_param_types();
 
     for (i, (param, param_type)) in params.iter().zip(types.iter()).enumerate() {
+        if let Lang::Variable { name, .. } = param {
+            let (Some(open), Some(Type::Function(wanted, _, _))) = (
+                context.open_closures.get(name),
+                fun_params.get(i).map(|t| reduce_type(context, t)),
+            ) else {
+                continue;
+            };
+            let wanted_types: Vec<Type> = wanted.iter().map(|a| a.get_type()).collect();
+            if !wanted_types.iter().all(closure_inference::is_known) {
+                continue;
+            }
+            let typed = open.typed_with(&wanted_types);
+            if typed.has_errors() {
+                errors.extend(typed.errors);
+                errors.push(TypRError::type_error(TypeError::open_closure_call(
+                    name,
+                    &open.assignment(&wanted_types),
+                    param.get_help_data(),
+                )));
+            } else if let Type::Function(_, ret, h) = typed.value {
+                new_types[i] = Type::Function(wanted, ret, h);
+            }
+        }
         if let Lang::Lambda { .. } = param {
             if let Some(expected_type) = fun_params.get(i) {
                 let (specialized_lang, specialized_type, specialized_errors) =

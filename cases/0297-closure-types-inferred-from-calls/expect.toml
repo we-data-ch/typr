@@ -1,0 +1,18 @@
+[[rule]]
+file = "@run"
+must_contain = "cat Tom"
+[[rule]]
+file = "@run"
+must_contain = "dog 4"
+[[rule]]
+file = "@run"
+must_contain = "field 5"
+[[rule]]
+file = "@run"
+must_contain = "single hi"
+[[rule]]
+file = "@run"
+must_contain = "passed 6"
+[[rule]]
+file = "@run"
+must_contain = "alias 7"

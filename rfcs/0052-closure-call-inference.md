@@ -1,7 +1,7 @@
-- **Status:** draft
-- **RFC PR:** we-data-ch/typr#0000
-- **Tracking issue:** —
-- **Implemented in:** not yet
+- **Status:** accepted
+- **RFC PR:** n/a (validated in session)
+- **Tracking issue:**
+- **Implemented in:**
 - **Start date:** 2026-12-31
 
 # Closure types inferred from the functions they call
@@ -32,7 +32,8 @@ map([true, false], { ball(a) });  # accepted, then fails in R
 ```
 
 `ball(true)` is rejected, so wrapping a call in a closure loses the check. A single implementation does
-not help: `{ tolower(a) }` is `(T0) -> any` too, and `map([1, 2], { tolower(a) })` is accepted. Neither
+not help: with `let shout <- fn(s: char): char { s };`, `{ shout(a) }` is `(T0) -> any` too, and
+`map([1, 2], { shout(a) })` is accepted. Neither
 does a field: `{ a$age }` is `(T0) -> any`, and calling it with `3` is accepted.
 
 ## Guide-level explanation
@@ -40,9 +41,10 @@ does a field: `{ a$age }` is `(T0) -> any`, and calling it with `3` is accepted.
 "A closure accepts what its body accepts."
 
 ```typr
-let lower <- { tolower(a) };      # (char) -> char
-lower("ABC");                     # char
-lower(3);                         # error
+let shout <- fn(s: char): char { s };
+let echo <- { shout(a) };         # (char) -> char
+echo("ABC");                      # char
+echo(3);                          # error
 
 let play <- { ball(a) };
 play(cat);                        # char
@@ -149,25 +151,24 @@ The closure 'play' cannot be exported: its parameter 'a' has no type.
 No existing witness changes. New witnesses:
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect compiles
-#@pending RFC-0000
-let lower <- { tolower(a) };
-let word: char <- lower("ABC");
+let shout <- fn(s: char): char { s };
+let echo <- { shout(a) };
+let word: char <- echo("ABC");
 ```
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect rejects
-#@pending RFC-0000
-let lower <- { tolower(a) };
-lower(3);
+let shout <- fn(s: char): char { s };
+let echo <- { shout(a) };
+echo(3);
 ```
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect compiles
-#@pending RFC-0000
 type Cat <- list { name: char };
 type Dog <- list { age: int };
 let ball <- fn(x: Cat): char { x$name };
@@ -178,9 +179,8 @@ let age: int <- play(Dog:{ age = 3 });
 ```
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect rejects
-#@pending RFC-0000
 type Cat <- list { name: char };
 type Dog <- list { age: int };
 let ball <- fn(x: Cat): char { x$name };
@@ -190,26 +190,23 @@ play(true);
 ```
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect compiles
-#@pending RFC-0000
 type Dog <- list { age: int };
 let years <- { a$age };
 let age: int <- years(Dog:{ age = 3 });
 ```
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect rejects
-#@pending RFC-0000
 let years <- { a$age };
 years(3);
 ```
 
 ```typr
-#@witness RFC-0000
+#@witness RFC-0052
 #@expect rejects
-#@pending RFC-0000
 module tools { @pub let years <- { a$age }; };
 ```
 
@@ -259,8 +256,8 @@ exported.
 
 ## Implementation checklist
 
-- [ ] `cases/NNNN-slug/` covering one implementation, several, fields, exports, and the
-      rejected calls
+- [x] `cases/0297-closure-types-inferred-from-calls/` and
+      `cases/0298-closure-rejects-what-its-calls-do/`
 - [ ] `syntaxe.md` updated in `typr.github.io`
 - [ ] Documentation PR on `we-data-ch/typr.github.io`, landing in the same release
 - [ ] `Implemented in:` filled in above

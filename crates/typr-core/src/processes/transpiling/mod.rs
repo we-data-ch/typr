@@ -481,7 +481,15 @@ fn dispatch_cast(callee: &Var, args: &[Lang], cont: &Context) -> Option<String> 
         .filter(|param| matches!(reduce_type(cont, param), Type::Function(..)))
         .collect();
     let accepts = |param: &&Type| {
+        let open = match first {
+            Lang::Variable { name, .. } => cont.open_closures.get(name),
+            _ => None,
+        };
         let given = match first {
+            Lang::Variable { .. } if open.is_some() => open.map_or_else(
+                || typ.clone(),
+                |c| closure_inference::typing_closure(&c.context, &c.lambda, Some(*param)).value,
+            ),
             Lang::Lambda { .. } => closure_inference::typing_closure(cont, first, Some(*param)).value,
             _ => closure_inference::instantiate_function(cont, &typ, param).unwrap_or_else(|| typ.clone()),
         };

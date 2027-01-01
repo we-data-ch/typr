@@ -54,13 +54,10 @@ avant la transpilation :
 
 ## Hors périmètre
 
-- `storyboard.ty` contient un vrai bug utilisateur : `\(acc, x)
-  acc.snapshot(acc)` passe `acc` (StoryBoard) comme paramètre `animation`
-  → échec de `validate_Snapshot` à l'exécution (champ `time` manquant).
-  Avec `acc.snapshot(x)`, le package se charge de bout en bout. Que le
-  type-checker ne signale pas cet argument mal typé dans une lambda
-  spécialisée est une lacune de diagnostic distincte (spécialisation de
-  lambdas), pas l'objet de ce cas.
+- `storyboard.ty` contenait un bug utilisateur : `\(acc, x)
+  acc.snapshot(acc)` passait `acc` (StoryBoard) comme paramètre `animation`.
+  Depuis la RFC 0052, le type-checker le rejette ; le repro utilise
+  maintenant `acc.snapshot(x)`.
 
 ## Localisation (#@case)
 

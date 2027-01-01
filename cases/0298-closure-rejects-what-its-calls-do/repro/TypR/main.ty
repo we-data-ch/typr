@@ -1,0 +1,23 @@
+type Cat <- list { name: char };
+type Dog <- list { age: int };
+let ball <- fn(x: Cat): char { x$name };
+let ball <- fn(x: Dog): int { x$age };
+let cat <- Cat:{ name = "Tom" };
+let dog <- Dog:{ age = 3 };
+
+let play <- { ball(a) };
+play(true);
+
+let age <- { a$age };
+age(3);
+
+let shout <- fn(s: char): char { s };
+let echo <- { shout(a) };
+echo(7);
+
+map([false, false], play);
+
+let on_cat <- fn(fun: (Cat) -> int): int { fun(cat) };
+on_cat(play);
+
+module tools { @pub let years <- { a$age }; };

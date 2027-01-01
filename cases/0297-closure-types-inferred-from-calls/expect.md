@@ -1,0 +1,1 @@
+RFC 0052: with one implementation, a call gives a closure parameter its type (`echo`). With several, or for a field, the closure stays open and its body is typed at each call (`play(cat)` is `char`, `play(dog)` is `int`), when passed to a function and through another name. The program runs in R.

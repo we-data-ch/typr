@@ -19,7 +19,7 @@ use crate::components::r#type::refinement::{RefinementObligation, RefinementSet}
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::ConstructorCategory;
 use crate::components::r#type::Type;
-use crate::processes::type_checking::closure_inference::{is_bounded_function, is_operator_interface};
+use crate::processes::type_checking::closure_inference::{is_bounded_function, is_operator_interface, OpenClosure};
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::match_types_to_generic;
 use crate::processes::type_checking::signature_normalization;
@@ -115,6 +115,10 @@ pub struct Context {
     /// A `Lang::UseModule` targeting a name in this set is a cycle error.
     #[serde(skip)]
     pub modules_in_progress: HashSet<String>,
+    /// Closures whose parameter types are only known where they are used
+    /// (rfcs/0052-closure-call-inference.md), by the name they are bound to.
+    #[serde(skip)]
+    pub open_closures: HashMap<String, Arc<OpenClosure>>,
     /// Registry of `@extern` function declarations: (TypR name, R-side qualified name).
     /// When `Option<String>` is `None` the TypR name is used directly as the R call.
     #[serde(default)]
@@ -223,6 +227,7 @@ impl Default for Context {
             module_inner_contexts: HashMap::new(),
             processed_modules: HashMap::new(),
             modules_in_progress: HashSet::new(),
+            open_closures: HashMap::new(),
         }
     }
 }
@@ -270,6 +275,7 @@ impl Context {
             module_inner_contexts: HashMap::new(),
             processed_modules: HashMap::new(),
             modules_in_progress: HashSet::new(),
+            open_closures: HashMap::new(),
         }
     }
 
@@ -715,6 +721,11 @@ impl Context {
             _ => reduced_type.extract_types(),
         };
         let new_subtypes = self.subtypes.add_types(&types, context);
+        // A new binding of the name hides the closure it was.
+        let mut open_closures = self.open_closures;
+        if lang.is_variable() {
+            open_closures.remove(&lang.get_name());
+        }
         let var_type = self
             .typing_context
             .pipe(|vt| {
@@ -728,6 +739,7 @@ impl Context {
         Context {
             typing_context: var_type,
             subtypes: new_subtypes,
+            open_closures,
             ..self
         }
     }
@@ -1625,6 +1637,7 @@ impl Add for Context {
             module_inner_contexts,
             processed_modules,
             modules_in_progress,
+            open_closures: HashMap::new(),
         }
     }
 }

@@ -7,6 +7,10 @@
 //! bounded by `Add & Mul`). When an operand has a known type, that type
 //! replaces the variable (`{ a * 2 }` is `(int) -> int`).
 //!
+//! A function call teaches the same way when its name has one signature
+//! (rfcs/0052-closure-call-inference.md). Otherwise the closure stays *open*:
+//! its body is typed again wherever the parameter types are known.
+//!
 //! Comparisons keep their own, looser rule: they add no bound, and only relate
 //! operands an arithmetic operator already constrains. A parameter met by an
 //! operand of unknown type stays a plain type variable, unchecked.
@@ -19,10 +23,12 @@ use crate::components::language::operators::Op;
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
+use crate::components::r#type::function_type::FunctionType;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::{generate_arg, is_rigid_name, Type};
 use crate::processes::parsing::closures::{visit_children, Bound};
+use crate::processes::type_checking::facets;
 use crate::processes::type_checking::signature_normalization::{self, CallInstance};
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::type_context::TypeContext;
@@ -276,6 +282,26 @@ impl Solver {
         }
     }
 
+    /// A parameter passed to a function with one signature has the type that
+    /// signature declares there.
+    fn declared(&mut self, name: &str, arguments: &[Operand], scope: &Scope) {
+        let [signature] = &candidates(&scope.context, name, arguments.len())[..] else {
+            return;
+        };
+        if signature.is_variadic() {
+            return;
+        }
+        for (argument, typ) in arguments.iter().zip(signature.get_param_types()) {
+            let Operand::Var(id) = argument else {
+                continue;
+            };
+            let has_interface = facets::interface_facet(&scope.context, &reduce_type(&scope.context, &typ)).is_some();
+            if is_known(&typ) && !signature_normalization::has_bounded(&typ) && !has_interface {
+                self.bind(*id, typ);
+            }
+        }
+    }
+
     /// Collects the constraints of an expression whose own type is not needed.
     fn visit(&mut self, lang: &mut Lang, scope: &Scope, bound: &mut Bound) {
         match lang {
@@ -283,6 +309,23 @@ impl Solver {
                 if arithmetic(operator).is_some() || is_comparison(operator) || is_boolean(operator) =>
             {
                 self.operand(lang, scope, bound);
+            }
+            Lang::FunctionApp {
+                identifier, arguments, ..
+            } => {
+                let callee = match identifier.as_ref() {
+                    Lang::Variable { name, .. } if !bound.contains(name) && !scope.params.contains_key(name) => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                if callee.is_none() {
+                    self.visit(identifier, scope, bound);
+                }
+                let operands: Vec<Operand> = arguments.iter_mut().map(|a| self.operand(a, scope, bound)).collect();
+                if let Some(name) = callee {
+                    self.declared(&name, &operands, scope);
+                }
             }
             Lang::Lambda { parameters, body, .. } => {
                 let mut inner = scope.clone();
@@ -635,6 +678,144 @@ pub fn typing_closure_argument(context: &Context, expr: &Lang) -> TypeContext {
     TypeContext::new(closure_type(&types, typed.value, h), expr.clone(), context.clone()).with_errors(errors)
 }
 
+/// A closure bound to a name with parameters nothing gives a type to: what is
+/// needed to type its body again where their types are known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenClosure {
+    pub lambda: Lang,
+    /// The context of the definition: implementations are looked up there.
+    pub context: Context,
+}
+
+impl OpenClosure {
+    /// The closure typed with `types` as its parameter types.
+    pub fn typed_with(&self, types: &[Type]) -> TypeContext {
+        let expected = closure_type(types, builder::any_type(), &HelpData::default());
+        typing_closure(&self.context, &self.lambda, Some(&expected))
+    }
+
+    /// `a = bool`, for a message about a call.
+    pub fn assignment(&self, types: &[Type]) -> String {
+        parts(&self.lambda)
+            .0
+            .iter()
+            .filter_map(|p| Var::from_language(p.clone()))
+            .zip(types)
+            .map(|(var, typ)| format!("{} = {}", var.get_name(), typ.pretty()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// `(Cat) -> char`, one line per implementation the body can use: only for
+    /// one parameter passed to one call with at most four of them.
+    pub fn signatures(&self) -> Option<Vec<String>> {
+        let (parameters, body, _) = parts(&self.lambda);
+        let [parameter] = parameters else {
+            return None;
+        };
+        let name = Var::from_language(parameter.clone())?.get_name();
+        let mut calls = Vec::new();
+        calls_taking(body, &name, &mut calls);
+        let [(callee, position, arity)] = &calls[..] else {
+            return None;
+        };
+        let candidates = candidates(&self.context, callee, *arity);
+        if !(2..=4).contains(&candidates.len()) {
+            return None;
+        }
+        let lines: Vec<String> = candidates
+            .iter()
+            .filter_map(|signature| {
+                let typ = signature.get_param_types().get(*position)?.clone();
+                let typed = self.typed_with(std::slice::from_ref(&typ));
+                let Type::Function(_, ret, _) = &typed.value else {
+                    return None;
+                };
+                (!typed.has_errors()).then(|| format!("({}) -> {}", typ.pretty(), ret.pretty()))
+            })
+            .collect();
+        (!lines.is_empty()).then_some(lines)
+    }
+}
+
+/// The signatures of `name` that take `arity` arguments, each one once.
+fn candidates(context: &Context, name: &str, arity: usize) -> Vec<FunctionType> {
+    let mut seen = BTreeSet::new();
+    Var::from_name(name)
+        .get_functions_from_name(context)
+        .into_iter()
+        .filter(|f| f.is_variadic() || f.get_param_types().len() == arity)
+        .filter(|f| seen.insert(f.get_param_types().iter().map(Type::pretty).collect::<Vec<_>>()))
+        .collect()
+}
+
+/// The calls taking `name` itself as an argument: callee, position, arity.
+fn calls_taking(lang: &Lang, name: &str, calls: &mut Vec<(String, usize, usize)>) {
+    if let Lang::FunctionApp {
+        identifier, arguments, ..
+    } = lang
+    {
+        if let Lang::Variable { name: callee, .. } = identifier.as_ref() {
+            for (i, argument) in arguments.iter().enumerate() {
+                if matches!(argument, Lang::Variable { name: n, .. } if n == name) {
+                    calls.push((callee.clone(), i, arguments.len()));
+                }
+            }
+        }
+    }
+    visit_children(&mut lang.clone(), &mut Bound::new(), &mut |child, _| {
+        calls_taking(child, name, calls)
+    });
+}
+
+/// Whether `lang` passes `name` to a function or reads one of its fields.
+fn calls_or_reads(lang: &Lang, name: &Bound) -> bool {
+    let here = match lang {
+        Lang::FunctionApp { arguments, .. } => arguments.iter().any(|a| mentions(a, name)),
+        Lang::Operator {
+            operator: Op::Dollar(_) | Op::Dot(_),
+            rhs,
+            lhs,
+            ..
+        } => mentions(rhs, name) || mentions(lhs, name),
+        _ => false,
+    };
+    let mut found = here;
+    visit_children(&mut lang.clone(), &mut Bound::new(), &mut |child, _| {
+        found |= calls_or_reads(child, name)
+    });
+    found
+}
+
+/// The parameters of `lambda`, typed `typ`, that keep it open: no type, and a
+/// body that calls a function or reads a field with them.
+pub fn open_parameters(lambda: &Lang, typ: &Type) -> Vec<String> {
+    let (Lang::Lambda { parameters, body, .. }, Type::Function(arguments, _, _)) = (lambda, typ) else {
+        return Vec::new();
+    };
+    parameters
+        .iter()
+        .zip(arguments)
+        .filter(|(p, a)| annotation(p).is_none() && is_open(&a.get_type()))
+        .filter_map(|(p, _)| Var::from_language(p.clone()).map(|var| var.get_name()))
+        .filter(|name| calls_or_reads(body, &Bound::from([name.clone()])))
+        .collect()
+}
+
+/// Whether the body of `lambda` calls a function or reads a field with one of
+/// its parameters: its errors at a given type are then final.
+pub fn depends_on_parameters(lambda: &Lang) -> bool {
+    let Lang::Lambda { parameters, body, .. } = lambda else {
+        return false;
+    };
+    let names: Bound = parameters
+        .iter()
+        .filter(|p| annotation(p).is_none())
+        .filter_map(|p| Var::from_language(p.clone()).map(|var| var.get_name()))
+        .collect();
+    !names.is_empty() && calls_or_reads(body, &names)
+}
+
 /// Whether `typ` is a function with `I@Id` parameters.
 pub fn is_bounded_function(typ: &Type) -> bool {
     matches!(typ, Type::Function(arguments, _, _)
@@ -827,6 +1008,45 @@ mod tests {
             "{types} let pick <- fn(fun: (Cat) -> int): char {{ \"cat\" }}; let pick <- fn(fun: (Dog) -> int): int {{ 1 }};"
         );
         assert_eq!(type_of(&format!("{both} pick({{ ball(a) }});")), "int");
+    }
+
+    const BALL: &str = "type Cat <- list { name: char }; type Dog <- list { age: int };\n\
+        let ball <- fn(x: Cat): char { x$name }; let ball <- fn(x: Dog): int { x$age };\n\
+        let cat <- Cat:{ name = \"Tom\" }; let dog <- Dog:{ age = 3 }; let play <- { ball(a) };\n";
+
+    #[test]
+    fn one_implementation_gives_its_types_to_the_closure() {
+        let shout = "let shout <- fn(s: char): char { s }; let echo <- { shout(a) };";
+        assert!(codes(&format!("{shout} let word: char <- echo(\"a\");")).is_empty());
+        assert_eq!(codes(&format!("{shout} echo(3);")), vec!["T042"]);
+    }
+
+    #[test]
+    fn an_open_closure_is_typed_at_each_call() {
+        assert_eq!(type_of(&format!("{BALL} play(cat);")), "char");
+        assert_eq!(type_of(&format!("{BALL} play(dog);")), "int");
+        assert_eq!(type_of(&format!("{BALL} let other <- play; other(dog);")), "int");
+        assert_eq!(codes(&format!("{BALL} play(true);")), vec!["T042", "T089"]);
+        assert!(codes(&format!("{BALL} let any: Any <- 3; play(any);")).is_empty());
+        assert!(codes("let age <- { a$age }; age(3);").contains(&"T089"));
+        // A new binding of the name is no longer the closure.
+        assert!(codes(&format!("{BALL} let play <- fn(x: bool): int {{ 1 }}; play(true);")).is_empty());
+    }
+
+    #[test]
+    fn an_open_closure_is_checked_where_it_is_passed() {
+        let on_dog = format!("{BALL} let on_dog <- fn(fun: (Dog) -> int): int {{ fun(dog) }};");
+        assert_eq!(type_of(&format!("{on_dog} on_dog(play);")), "int");
+        let on_cat = format!("{BALL} let on_cat <- fn(fun: (Cat) -> int): int {{ fun(cat) }};");
+        assert_eq!(codes(&format!("{on_cat} on_cat(play);")), vec!["T089", "T042"]);
+        assert!(codes(&format!("{BALL} map([true, false], play);")).contains(&"T089"));
+        assert!(codes(&format!("{BALL} map([true, false], {{ ball(a) }});")).contains(&"T042"));
+    }
+
+    #[test]
+    fn an_open_closure_cannot_be_exported() {
+        assert_eq!(codes("module tools { @pub let years <- { a$age }; };"), vec!["T090"]);
+        assert!(codes("module tools { @pub let plus <- { a + b }; };").is_empty());
     }
 
     #[test]

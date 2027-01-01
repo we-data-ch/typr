@@ -3,7 +3,9 @@ use crate::components::error_message::typr_error::TypRError;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::check_array_literal;
-use crate::processes::type_checking::closure_inference::{instantiate_function, typing_closure};
+use crate::processes::type_checking::closure_inference::{
+    instantiate_function, open_parameters, typing_closure, OpenClosure,
+};
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
 use crate::processes::type_checking::type_arithmetic::refinement_error;
@@ -14,6 +16,7 @@ use crate::processes::type_checking::Lang;
 use crate::processes::type_checking::LiteralVerdict;
 use crate::processes::type_checking::TypeContext;
 use crate::processes::type_checking::Var;
+use std::sync::Arc;
 
 pub fn collect_undefined_aliases(context: &Context, ty: &Type) -> Vec<TypRError> {
     match ty {
@@ -258,9 +261,9 @@ pub fn let_expression(
             Coercion::Static => {}
         }
     }
-    let mut res = typed
-        .get_covariant_type(ty)
-        .add_to_context(Var::try_from(name).unwrap());
+    let res = typed.get_covariant_type(ty);
+    let bound_type = res.value.clone();
+    let mut res = res.add_to_context(Var::try_from(name).unwrap());
 
     // Step 2 of the vector/array unification plan: record whether this
     // function's body is safe to call directly on an atomic vector, so the
@@ -278,6 +281,48 @@ pub fn let_expression(
         if let Ok(var) = Var::try_from(name) {
             let vectorizable = is_vectorizable_function(&res.context, parameters, return_type, body);
             res.context = res.context.register_vectorizable_fn(&var.get_name(), vectorizable);
+        }
+    }
+
+    // A closure nothing gives a type to is typed again where it is used
+    // (rfcs/0052-closure-call-inference.md), and so is another name for it.
+    if let Ok(var) = Var::try_from(name) {
+        let open = match exp.as_ref() {
+            Lang::Lambda { .. } if ty.is_empty() => {
+                let parameters = open_parameters(exp, &bound_type);
+                parameters.first().map(|parameter| {
+                    let closure = OpenClosure {
+                        lambda: exp.as_ref().clone(),
+                        context: new_context.clone(),
+                    };
+                    (Arc::new(closure), parameter.clone())
+                })
+            }
+            Lang::Variable { name: source, .. } if ty.is_empty() => new_context
+                .open_closures
+                .get(source)
+                .map(|closure| (closure.clone(), source.clone())),
+            Lang::Variable { name: source, .. } if !res.errors.is_empty() => {
+                if let Some(lines) = new_context.open_closures.get(source).and_then(|c| c.signatures()) {
+                    alias_errors.push(TypRError::type_error(TypeError::open_closure_signatures(
+                        source,
+                        &lines,
+                        exp.get_help_data(),
+                    )));
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some((closure, parameter)) = open {
+            if is_public || is_export {
+                alias_errors.push(TypRError::type_error(TypeError::OpenClosureExported(
+                    var.get_name(),
+                    parameter,
+                    h.clone(),
+                )));
+            }
+            res.context.open_closures.insert(var.get_name(), closure);
         }
     }
 

@@ -1,0 +1,34 @@
+type Cat <- list { name: char };
+type Dog <- list { age: int };
+let ball <- fn(x: Cat): char { x$name };
+let ball <- fn(x: Dog): int { x$age };
+let cat <- Cat:{ name = "Tom" };
+let dog <- Dog:{ age = 3 };
+
+let play <- { ball(a) };
+let name: char <- play(cat);
+let years: int <- play(dog);
+print(paste("cat", name));
+print(paste("dog", years + 1));
+
+let age <- { a$age };
+let old: int <- age(dog);
+print(paste("field", old + 2));
+
+let shout <- fn(s: char): char { s };
+let echo <- { shout(a) };
+let word: char <- echo("hi");
+print(paste("single", word));
+
+let on_dog <- fn(fun: (Dog) -> int): int { fun(dog) };
+print(paste("passed", on_dog(play) + 3));
+
+let pick <- fn(fun: (Cat) -> char): char { fun(cat) };
+let pick <- fn(fun: (Dog) -> int): int { fun(dog) };
+print(paste("picked", pick(play)));
+
+let again <- play;
+print(paste("alias", again(dog) + 4));
+
+let names <- map([cat, cat], play);
+print(names);

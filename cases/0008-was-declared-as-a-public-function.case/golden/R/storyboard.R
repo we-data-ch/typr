@@ -86,7 +86,7 @@ StoryBoard(objects = objs, snapshots = extend(self$snapshots, snap))
 
 #' @method snapshots StoryBoard
 `snapshots.StoryBoard` <- (function(self, actions) {
-fold(actions, self, function(acc, x) { snapshot(acc, acc) })
+fold(actions, self, function(acc, x) { snapshot(acc, x) })
 }) |> as.Generic()
 
 storyboard$Snapshot <- Snapshot

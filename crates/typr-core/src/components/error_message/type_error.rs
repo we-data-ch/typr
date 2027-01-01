@@ -164,6 +164,11 @@ pub enum TypeError {
     /// signature the functions share —
     /// `(array_name, signature, call_arg_types, would_match_by_lifting, position)`.
     FunctionArrayMismatch(String, Type, Vec<Type>, bool, HelpData),
+    /// What an open closure accepts, or where its body was typed for a call
+    /// that fails (rfcs/0052-closure-call-inference.md): `(message, position)`.
+    OpenClosureNote(String, HelpData),
+    /// An open closure cannot be exported: `(name, parameter, position)`.
+    OpenClosureExported(String, String, HelpData),
     /// An array literal of functions with different signatures —
     /// `(first_signature, other_signature, position)`. Shares its code with
     /// `WrongExpression`, which reports the other mixed array literals.
@@ -260,7 +265,21 @@ pub struct TargetViolation {
     pub reason_site: HelpData,
 }
 
+fn open_closure_exported_text(name: &str, parameter: &str) -> String {
+    format!("The closure '{name}' cannot be exported: its parameter '{parameter}' has no type.")
+}
+
 impl TypeError {
+    pub fn open_closure_call(name: &str, assignment: &str, h: HelpData) -> Self {
+        let message = format!("In the closure '{name}', called here with {assignment}");
+        TypeError::OpenClosureNote(message, h)
+    }
+
+    pub fn open_closure_signatures(name: &str, lines: &[String], h: HelpData) -> Self {
+        let message = format!("The closure '{name}' accepts:\n  {}", lines.join("\n  "));
+        TypeError::OpenClosureNote(message, h)
+    }
+
     /// Get the primary HelpData containing position information for this error.
     pub fn get_help_data(&self) -> Option<HelpData> {
         match self {
@@ -314,6 +333,7 @@ impl TypeError {
             TypeError::NoDispatchImplementation(_, _, _, h) => Some(h.clone()),
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
             TypeError::FunctionArrayMismatch(_, _, _, _, h) => Some(h.clone()),
+            TypeError::OpenClosureNote(_, h) | TypeError::OpenClosureExported(_, _, h) => Some(h.clone()),
             TypeError::MixedFunctionSignatures(_, _, h) => Some(h.clone()),
             TypeError::InvalidRefinement(_, h) => Some(h.clone()),
             TypeError::UnsatisfiableRefinement(_, h) => Some(h.clone()),
@@ -398,6 +418,8 @@ impl TypeError {
             TypeError::ContractMissing(..) => "T065",
             TypeError::ContractMismatch(..) => "T066",
             TypeError::FunctionArrayMismatch(..) => "T088",
+            TypeError::OpenClosureNote(..) => "T089",
+            TypeError::OpenClosureExported(..) => "T090",
         }
     }
 
@@ -656,6 +678,8 @@ impl TypeError {
                 function_array_mismatch_text(name, signature, args)
             }
             TypeError::MixedFunctionSignatures(first, other, _) => mixed_signatures_text(first, other),
+            TypeError::OpenClosureNote(message, _) => message.clone(),
+            TypeError::OpenClosureExported(name, parameter, _) => open_closure_exported_text(name, parameter),
             TypeError::InvalidRefinement(msg, _) | TypeError::UnsatisfiableRefinement(msg, _) => msg.clone(),
             TypeError::ConflictingBound(id, b1, b2, _) => {
                 format!(
@@ -1373,6 +1397,23 @@ impl ErrorMsg for TypeError {
                     ))
                     .pos_text(format!("Called with {} argument(s) here", got))
                     .help("Its body is not type-checked; only the number of arguments is.")
+                    .build()
+            }
+            TypeError::OpenClosureNote(message, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, 1);
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(message)
+                    .pos_text("Here")
+                    .build()
+            }
+            TypeError::OpenClosureExported(name, parameter, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, name.len());
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(open_closure_exported_text(&name, &parameter))
+                    .pos_text("Exported here")
+                    .help(format!("annotate it, for example `\\({parameter}: SomeType) ...`"))
                     .build()
             }
             TypeError::FunctionArrayMismatch(name, signature, args, lifted, help_data) => {

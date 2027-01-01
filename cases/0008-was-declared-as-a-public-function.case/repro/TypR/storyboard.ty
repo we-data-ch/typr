@@ -37,5 +37,5 @@ let snapshot <- fn(self: StoryBoard, animation:  Animation): StoryBoard {
 @pub
 let snapshots <- fn(self: StoryBoard, actions: [Animation]): StoryBoard {
 	actions 
-		|> fold(self, \(acc, x) acc.snapshot(acc))
+		|> fold(self, \(acc, x) acc.snapshot(x))
 };

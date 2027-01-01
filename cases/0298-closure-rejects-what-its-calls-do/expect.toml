@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = "In the closure 'play', called here with a = bool"
+[[rule]]
+file = "@run"
+must_contain = "In the closure 'age', called here with a = int"
+[[rule]]
+file = "@run"
+must_contain = "(char) -> char"
+[[rule]]
+file = "@run"
+must_contain = "The closure 'play' accepts:"
+[[rule]]
+file = "@run"
+must_contain = "The closure 'years' cannot be exported"
