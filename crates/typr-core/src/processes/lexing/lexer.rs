@@ -108,34 +108,18 @@ impl<'src> Lexer<'src> {
             }
 
             // --- Operators ---
-            '+' if self.first() == '+' => {
-                self.bump();
-                SyntaxKind::ADD2
-            }
             '+' => SyntaxKind::ADD,
-            '-' if self.first() == '-' => {
-                self.bump();
-                SyntaxKind::MINUS2
-            }
             '-' if self.first() == '>' => {
                 self.bump();
                 SyntaxKind::R_ARROW
             }
             '-' => SyntaxKind::MINUS,
-            '*' if self.first() == '*' => {
-                self.bump();
-                SyntaxKind::MUL2
-            }
             '*' => SyntaxKind::MUL,
             '/' if self.first() == '/' => {
                 self.bump();
                 SyntaxKind::DIV2
             }
             '/' => SyntaxKind::DIV,
-            '@' if self.first() == '@' => {
-                self.bump();
-                SyntaxKind::AT2
-            }
             '@' if self.first() == '{' => {
                 self.bump();
                 SyntaxKind::L_VECTORIAL
@@ -143,10 +127,6 @@ impl<'src> Lexer<'src> {
             '@' => SyntaxKind::AT,
 
             // % Operator Logic
-            '%' if self.first() == '%' => {
-                self.bump();
-                SyntaxKind::MODULO2
-            }
             '%' => {
                 let lookahead = self.src.clone();
                 let mut found_closing_percent = false;
@@ -170,11 +150,6 @@ impl<'src> Lexer<'src> {
             }
 
             // | Operator Logic
-            '|' if self.first() == '>' && self.second() == '>' => {
-                self.bump();
-                self.bump();
-                SyntaxKind::PIPE2
-            }
             '|' if self.first() == '>' => {
                 self.bump();
                 SyntaxKind::PIPE
@@ -184,11 +159,6 @@ impl<'src> Lexer<'src> {
                 SyntaxKind::OR2
             }
             '|' => SyntaxKind::OR,
-
-            '$' if self.first() == '$' => {
-                self.bump();
-                SyntaxKind::DOLLAR2
-            }
             '$' => SyntaxKind::DOLLAR,
 
             '=' if self.first() == '=' => {
@@ -310,16 +280,18 @@ mod tests {
     fn test_custom_operators() {
         // Normal modulo
         assert_eq!(lex_all("5 % 2")[2], (SyntaxKind::MODULO, "%"));
-        // Modulo 2
-        assert_eq!(lex_all("%%")[0], (SyntaxKind::MODULO2, "%%"));
         // Custom Operator
         assert_eq!(lex_all("%in%")[0], (SyntaxKind::CUSTOM, "%in%"));
+        assert_eq!(lex_all("%%")[0], (SyntaxKind::CUSTOM, "%%"));
     }
 
     #[test]
     fn test_pipe_operators() {
         assert_eq!(lex_all("|>")[0], (SyntaxKind::PIPE, "|>"));
-        assert_eq!(lex_all("|>>")[0], (SyntaxKind::PIPE2, "|>>"));
+        assert_eq!(
+            lex_all("|>>"),
+            vec![(SyntaxKind::PIPE, "|>"), (SyntaxKind::GREATER_THAN, ">")]
+        );
     }
 
     #[test]
@@ -332,6 +304,19 @@ mod tests {
         assert_eq!(tokens[0], (SyntaxKind::NUMBER, "1"));
         assert_eq!(tokens[1], (SyntaxKind::DOT, "."));
         assert_eq!(tokens[2], (SyntaxKind::IDENT, "to_string"));
+    }
+
+    #[test]
+    fn test_double_negative() {
+        assert_eq!(
+            lex_all("1--2"),
+            vec![
+                (SyntaxKind::NUMBER, "1"),
+                (SyntaxKind::MINUS, "-"),
+                (SyntaxKind::MINUS, "-"),
+                (SyntaxKind::NUMBER, "2"),
+            ]
+        );
     }
 
     #[test]
