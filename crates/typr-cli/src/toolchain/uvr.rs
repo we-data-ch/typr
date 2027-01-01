@@ -56,7 +56,11 @@ pub fn uvr_available() -> bool {
 
 /// Message for a command that needs uvr when it is not on the `PATH`.
 pub fn uvr_missing_message() -> String {
-    format!("uvr is not installed. Install it with:\n  {UVR_INSTALL_HINT}")
+    if cfg!(windows) {
+        "uvr is not installed. Install it from https://github.com/nbafrank/uvr/releases".to_string()
+    } else {
+        format!("uvr is not installed. Install it with:\n  {UVR_INSTALL_HINT}")
+    }
 }
 
 /// `Ok` when uvr can be run, the install hint otherwise. Never falls back to
@@ -66,6 +70,51 @@ pub fn require_uvr() -> Result<(), String> {
         Ok(())
     } else {
         Err(uvr_missing_message())
+    }
+}
+
+/// Interactive uvr installation: ask the user, then download and install.
+/// Returns `Ok(())` if uvr is available after the call (already installed or
+/// just installed), `Err(msg)` otherwise.
+pub fn setup_uvr(yes: bool) -> Result<(), String> {
+    if uvr_available() {
+        return Ok(());
+    }
+
+    use crate::download::confirm;
+
+    if cfg!(windows) {
+        // On Windows, direct the user to the releases page. The curl-pipe-to-sh
+        // script doesn't work here.
+        println!("uvr is not installed.");
+        println!("  Download the Windows binary from:");
+        println!("    https://github.com/nbafrank/uvr/releases");
+        println!("  Then add it to your PATH and re-run this command.");
+        return Err("uvr is not installed. See above for installation instructions.".to_string());
+    }
+
+    // Unix: offer to run the install script.
+    println!("uvr is not installed. TypR can install it for you:");
+    println!("  {UVR_INSTALL_HINT}");
+    if !confirm("Download and install uvr?", yes)? {
+        return Err("declined; uvr was not installed.".to_string());
+    }
+
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(UVR_INSTALL_HINT)
+        .status()
+        .map_err(|e| format!("could not run the uvr installer: {e}"))?;
+
+    if !status.success() {
+        return Err("the uvr installer failed. Install it manually: https://github.com/nbafrank/uvr".to_string());
+    }
+
+    if uvr_available() {
+        println!("uvr installed successfully.");
+        Ok(())
+    } else {
+        Err("uvr was installed but cannot be found on PATH. Open a new terminal and try again.".to_string())
     }
 }
 
