@@ -1,0 +1,7 @@
+- animations: [any, Animation]
+- background: Color
+- fps: int
+- height: int
+- objects: [any, Object]
+- time: int
+- width: int

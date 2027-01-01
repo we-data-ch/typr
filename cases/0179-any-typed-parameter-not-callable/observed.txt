@@ -1,0 +1,18 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (2 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: Function f<any> not defined in this scope.
+   ╭─[TypR/main.ty:1:36]
+ 1 │ let d <- fn(e: Any, f: Any): Any { f(e) };
+   ·                                    ▲
+   ·                                    ╰── Not defined in this scope
+   ╰────
+
+
+
+## R généré
+

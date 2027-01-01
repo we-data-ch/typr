@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = 'is an array of functions `(int) -> int`'
+[[rule]]
+file = "@run"
+must_contain = 'lifting does not apply here'
+[[rule]]
+file = "@run"
+must_not_contain = 'Code verification successful'

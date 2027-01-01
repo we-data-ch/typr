@@ -1,0 +1,5 @@
+- background: Color
+- fps: int
+- height: int
+- objects: [any, Object]
+- width: int

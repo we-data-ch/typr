@@ -1,0 +1,6 @@
+type Point <- list { x: int };
+type Positive <- int & (> 0);
+type Safe <- list { x: Positive, tag: char };
+let break_it <- fn(p: Point@A): Point@A { p$x <- -1; p };
+let a <- Safe:{ x = 1, tag = "t" };
+let r: Safe <- break_it(a);

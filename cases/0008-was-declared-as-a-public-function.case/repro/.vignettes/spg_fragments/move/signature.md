@@ -1,0 +1,1 @@
+move(self, direction, duration)

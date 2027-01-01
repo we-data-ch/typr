@@ -1,0 +1,35 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (4 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: No signature of function 'nc' matches this call.
+   ╭─[TypR/main.ty:3:22]
+ 2 │ @nc: (Any, Any, Any) -> int;
+ 3 │ let g <- fn(): int { nc("a", "b") };
+   ·                      ─┬
+   ·                       ╰── Called with 2 argument(s): ("a", "b")
+   ╰────
+  help: 'nc' exists but none of its signature(s) accepts these arguments:
+            (any, any, any) -> int
+
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: int
+  │ Found: any
+   ╭─[TypR/main.ty:1:1]
+ 1 │ @nc: (Any, Any) -> int;
+   · ▲
+   · ╰── Received any
+ 2 │ @nc: (Any, Any, Any) -> int;
+ 3 │ let g <- fn(): int { nc("a", "b") };
+   ·                ▲
+   ·                ╰── Expected int
+   ╰────
+
+
+
+## R généré
+

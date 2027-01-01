@@ -3,8 +3,8 @@ mod color;
 type Circle <- list {
 	position: Vec[2, int],
 	radius: int,
-	stroke: Color,
-	fill: Color
+	stroke: char,
+	fill: char
 };
 
 # @case: Was declared as a public function

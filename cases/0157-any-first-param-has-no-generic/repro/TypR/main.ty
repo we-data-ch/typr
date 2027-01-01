@@ -1,0 +1,2 @@
+@pub let ff <- fn(x: Any): Any { x };
+print(ff(1));

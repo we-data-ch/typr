@@ -31,11 +31,16 @@
 ## macOS specific
 .DS_Store
 
+# Pending insta snapshots (accept or reject them, never commit them)
+*.snap.new
+
 # Debugging and profiling files
 *.log
 *.dSYM/
 core
 core.*
+# ...but not the source of an external type definition (cases/*/cache/)
+!core.ty
 vgcore.*
 
 # Environment files
@@ -81,6 +86,12 @@ lcov.info
 # Agent guidelines
 AGENTS.md
 CLAUDE.md
+/.claude/
+/.agents/
+/LOCAL/
+
+# Notes personnelles de remise à niveau (non versionnées)
+lacunes.md
 
 # Documentation
 function_type_checking.md
@@ -88,3 +99,40 @@ function_type_checking.md
 # Generated debug artifacts
 context.json
 problem/
+
+# typr fuzz (soundness_transpilation.md Phase B Stage 2) persisted failures —
+# promote interesting ones into cases/ via `typr fuzz promote <hash>`.
+/fuzz_failures/
+
+# Éditeurs — artefacts de build (les sources vivent dans editors/, pas les binaires)
+editors/vscode/node_modules/
+editors/vscode/out/
+editors/vscode/*.vsix
+editors/rstudio/inst/bin/
+editors/rstudio/*.tar.gz
+editors/vim/doc/tags
+
+# Binaire injecté dans le contexte de build Docker
+docker/bin/
+
+# Notes personnelles de session (non versionnées)
+decisions.md
+problem_github.md
+diagramme_pipeline.md
+bugs.md
+settings.vim
+
+# Artefacts générés en lançant typr / cargo test à la racine du dépôt
+# (le test `test_external_module_project_generates_include` écrit R/MyModule.R
+# dans le répertoire courant ; `typr repl`, `typr test`, `typr document` écrivent
+# .repl.R, tests/testthat/, vignettes/, .typr_cache/)
+/R/
+/crates/*/R/
+/.repl.R
+/.typr_cache/
+/vignettes/
+/tests/testthat/
+
+# Hook shell zoxide généré, sans rapport avec le projet
+zoxide.nu
+!cases/**/zoxide.nu

@@ -1,0 +1,8 @@
+title = "Le stub `UseMethod` de la std casse `globalenv()` appelé sans argument"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

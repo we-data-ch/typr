@@ -1,0 +1,27 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing...Syntax warnings:
+  -   × Syntax error: You forgot a semicolon at the end of your statement
+   ╭─[TypR/main.ty:1:10]
+ 1 │ let a <- fn(e: Any, v: Any): Any { e[["k"]] <- v; e };
+   ·          ┬
+   ·          ╰── Here
+   ╰────
+  help: Just add a ';'
+
+Syntax errors found (some source code could not be parsed and was dropped):
+  -   × Syntax error: Unknown element `(e: Any, v: Any): Any { e[["k"]] <- v;
+  │ e };` in `TypR/main.ty` at `1`
+   ╭─[TypR/main.ty:1:12]
+ 1 │ let a <- fn(e: Any, v: Any): Any { e[["k"]] <- v; e };
+   ·            ─────────────────────┬─────────────────────
+   ·                                 ╰── Here
+   ╰────
+
+ failed
+
+
+## R généré
+

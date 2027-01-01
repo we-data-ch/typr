@@ -1,0 +1,1 @@
+let a <- fn(x: Any): Any { let h <- 0; for (n in x) { h = 1; }; h };

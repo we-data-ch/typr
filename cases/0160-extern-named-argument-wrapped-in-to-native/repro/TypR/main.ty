@@ -1,0 +1,2 @@
+@extern base::get0: (Any, Any, Any) -> Any;
+let f <- fn(x: T): Any { get0("a", envir = x, inherits = false) };

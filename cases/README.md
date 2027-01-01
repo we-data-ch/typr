@@ -15,6 +15,7 @@ cases/0001-pub-typed-fn-in-module/
   expect.md      # ce qui DEVRAIT se passer (prose), + localisation dans le code
   observed.txt   # l'erreur / le R fautif au moment du report
   golden/        # (cas fixed) copie des R/*.R ciblés → diff de non-régression (jamais "@run")
+  cache/         # optionnel : voir "Bundler un cache" ci-dessous
 ```
 
 `case.toml` :
@@ -66,6 +67,57 @@ particulier à gérer. `@run` n'est **jamais** diffé en golden (le texte captur
 timings de la barre de progression CLI, qui varient à chaque run) — reste du grep pur, golden/
 continue de ne cibler que des fichiers `R/*.R` déterministes.
 
+## Build de test (`test = true`)
+
+`case.toml` accepte `test = true` (avec `cmd = "build"`) : le repro est rejoué par
+`typr build --test`, qui écrit aussi `tests/testthat/test-*.R`. Les règles peuvent alors cibler
+ces fichiers de test sans R ni devtools. Exemple : `0148`.
+
+## Taux d'échappement (`found_in`, `shipped_in`)
+
+`case.toml` accepte `found_in = "0.7.0"` (version où le bug a été observé) et
+`shipped_in = "0.6.0"` (version qui a livré le comportement). `typr ledger status` compte les
+cas qui ont les deux champs et affiche la part où `found_in >= shipped_in`. Les versions se
+comparent numériquement (`0.10.0` > `0.9.0`).
+
+## Contrôler le R trouvé (`fake_r`)
+
+`case.toml` accepte `fake_r = "none"` (aucun R) ou `fake_r = "4.1.2"` (un `R` factice qui annonce
+cette version). Le sandbox tourne alors avec un `PATH` ne contenant que ce dossier et un `HOME`
+vide (donc sans le `~/.local` de rig) : on peut couvrir « R absent » / « R trop vieux »
+(`toolchain/rig.rs`) sur une machine qui a R. Exemples : `0139`, `0140` (`uvr.toml` avec
+`r_version = ">=4.3"`, `cmd = "check"`, règles sur `@run`).
+
+## Bundler un cache (`cache/`)
+
+Certaines fonctionnalités lisent un cache **hors** du répertoire du projet par construction —
+par exemple `~/.cache/typr/types/<pkg>/<digest>/` pour une Type Definition externe verrouillée
+dans `typr.lock` (`typR/registry.md` §7.4). Un `repro/` copié dans un sandbox temporaire ne peut
+donc pas transporter ce cache avec lui, et le cas échouerait toujours en pratique (paquet
+"absent du cache") plutôt que d'exercer le vrai comportement.
+
+Un sous-dossier `cache/` optionnel, sibling de `repro/`, résout ça : `cases.rs::build_sandbox`
+le copie dans le sandbox et pointe `$XDG_CACHE_HOME` dessus pour la durée de l'invocation. Il
+doit donc être disposé exactement comme `$XDG_CACHE_HOME` le serait, par ex. :
+
+```
+cases/00NN-mon-cas/
+  cache/
+    typr/types/<pkg>/<digest-sans-"sha256:">/
+      typr-def.toml
+      ty/core.ty
+  repro/
+    typr.lock        # digest ci-dessus, même package
+    TypR/main.ty
+```
+
+Le digest doit correspondre exactement à ce que `typr.lock` déclare — c'est une vérification
+mécanique (`type_registry::compute_digest`, ré-exécutée à chaque `check`/`build`/`run`), pas une
+convention : un `cache/` désynchronisé du `typr.lock` du cas se traduit par un cas qui échoue
+avec « no longer matches typr.lock », pas par un chargement silencieusement raté. Voir
+`cases/0066-external-type-definition-low-tier-degrades-to-any/` pour un exemple complet. Sans
+`cache/`, le comportement de `build_sandbox` est inchangé.
+
 ## Capturer un cas depuis un projet en cours de dev (`snapshot`)
 
 Quand tu rencontres un bug en développant un package TypR ailleurs, **depuis la racine de ce
@@ -82,7 +134,7 @@ projet** :
    (fichier:ligne). Optionnel : un fichier `.case.md` à la racine pour une description plus longue.
 
 2. `typr case snapshot [slug]` → produit un bundle auto-portant `<slug>.case/` **dans le projet** :
-   - `repro/` = copie curatée (`TypR/` + `DESCRIPTION`/`NAMESPACE`, sans `renv/`, `.git/`, etc.) ;
+   - `repro/` = copie curatée (`TypR/` + `DESCRIPTION`/`NAMESPACE`, sans `.uvr/`, `.git/`, etc.) ;
    - `case.toml` / `expect.md` (depuis `.case.md` + marqueurs) / `expect.toml` (squelette) ;
    - `observed.txt` = build capturé du snapshot ;
    - crée un `.case.md` squelette s'il n'existe pas encore.
@@ -126,7 +178,7 @@ typr case show <id>
 
 Pour un cas `r-run` créé depuis un vrai projet : `typr case add <slug> --from <dir> --cmd run
 --layer r-run` (`add` curate la copie comme `snapshot` — `TypR/` + `DESCRIPTION`/`NAMESPACE`
-seulement, sans `renv/`/`.git/`).
+seulement, sans `.uvr/`/`.git/`).
 
 `run` rejoue chaque cas en réinvoquant ce même binaire `typr` (via `current_exe`) sur une copie
 temporaire de `repro/` — un rebuild est donc pris en compte automatiquement (pas de `--build`).

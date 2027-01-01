@@ -8,13 +8,14 @@ use crate::components::r#type::Type;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-const BLACKLIST: [&str; 59] = [
+const BLACKLIST: [&str; 55] = [
     "test_that",
     "expect_true",
     "`+`",
     "`*`",
     "`-`",
     "`/`",
+    "`%%`",
     "while",
     "repeat",
     "for",
@@ -48,11 +49,9 @@ const BLACKLIST: [&str; 59] = [
     "character",
     "logical",
     "UseMethod",
-    "length",
     "sapply",
     "inherits",
     "all",
-    "lapply",
     "unlist",
     "array",
     "cat",
@@ -60,14 +59,11 @@ const BLACKLIST: [&str; 59] = [
     "str",
     "oldClass",
     "stop",
-    "invisible",
     "capture__output",
-    "paste0",
     "unclass",
     "exists",
     "vector",
     "tags",
-    "paste",
 ];
 
 /// Check if a function name is not in the blacklist of reserved/special functions
@@ -92,13 +88,13 @@ pub fn not_in_blacklist(name: &str) -> bool {
         && !name.contains(":")
         && !name.contains("-")
         && !name.contains(".POSIXt")
-        && !name.contains(".")
+        // An inner dot is an R name (`as.character`); a leading one is a
+        // user's hidden `.name`, which gets its generic like any function.
+        && !name.trim_start_matches('.').contains(".")
 }
 
 /// Validate that vectorization is consistent across arguments
-pub fn validate_vectorization(
-    set: HashSet<(i32, VecType, Type)>,
-) -> Option<HashSet<(i32, VecType, Type)>> {
+pub fn validate_vectorization(set: HashSet<(i32, VecType, Type)>) -> Option<HashSet<(i32, VecType, Type)>> {
     // Check there is only one type of Vector (ignoring Unknown, which represents scalars)
     let concrete_vec_types: HashSet<_> = set
         .iter()
@@ -109,10 +105,7 @@ pub fn validate_vectorization(
         let mut number_by_type: HashMap<Type, HashSet<i32>> = HashMap::new();
 
         for (num, _, typ) in &set {
-            number_by_type
-                .entry((*typ).clone())
-                .or_default()
-                .insert(*num);
+            number_by_type.entry((*typ).clone()).or_default().insert(*num);
         }
 
         // Check if each type don't have more than two related number
@@ -152,13 +145,12 @@ pub fn validate_vectorization(
             }
         }
 
-        if set
-            .iter()
-            .max_by(|x, y| x.0.cmp(&y.0))
-            .map(|(i, _, _)| *i)
-            .unwrap_or(1)
-            > 1
-        {
+        // Vectorize as soon as at least one argument is an actual array/vec
+        // value. Index 0 means an unknown or generic size (`type A <- [int]`,
+        // `[#N, int]` — see `Type::get_index`), which is just as liftable as a
+        // literal size, so gating on a concrete index > 1 would wrongly keep
+        // those (and single-element literals) scalar.
+        if set.iter().any(|(_, vectyp, _)| *vectyp != VecType::Empty) {
             Some(set)
         } else {
             None

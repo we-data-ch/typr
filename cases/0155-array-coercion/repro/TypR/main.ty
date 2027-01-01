@@ -1,0 +1,3 @@
+#! coerce
+@pub
+type Batch <- list { xs: [int] };

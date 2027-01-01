@@ -4,6 +4,7 @@ use crate::components::language::operators::{op, Op};
 use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::kind::Kind;
+use crate::components::r#type::refinement::{Interval, Measure, Num, Refinement};
 use crate::components::r#type::tbool::Tbool;
 use crate::components::r#type::tchar::Tchar;
 use crate::components::r#type::tint::Tint;
@@ -16,8 +17,10 @@ use crate::processes::parsing::elements::variable2;
 use crate::processes::parsing::elements::variable_exp;
 use crate::processes::parsing::operation_priority::PriorityTokens;
 use crate::processes::parsing::push_parse_error;
+use crate::processes::parsing::push_parse_error_once;
 use crate::processes::parsing::type_token::TypeToken;
 use crate::processes::parsing::vector_priority::VectorPriority;
+use crate::processes::type_checking::signature_normalization::rewrite;
 use crate::utils::builder;
 use nom::branch::alt;
 use nom::bytes::complete::tag;
@@ -27,11 +30,14 @@ use nom::character::complete::multispace0;
 use nom::character::complete::multispace1;
 use nom::character::complete::none_of;
 use nom::character::complete::one_of;
+use nom::combinator::map;
+use nom::combinator::not;
 use nom::combinator::opt;
 use nom::combinator::recognize;
 use nom::multi::many0;
 use nom::multi::many1;
 use nom::sequence::delimited;
+use nom::sequence::preceded;
 use nom::sequence::terminated;
 use nom::IResult;
 use nom::Parser;
@@ -40,42 +46,83 @@ use std::collections::HashSet;
 
 type Span<'a> = LocatedSpan<&'a str, String>;
 
-// Handles the `name: type` form in function type signatures, e.g. `(a: char) -> .None`.
-// The parameter name is discarded — only the type matters for type checking.
-fn labeled_ltype(s: Span) -> IResult<Span, Type> {
+/// A reserved type word, matched whole: `int` must not match the start of
+/// `interval`, nor `Any` the start of `Anyway`.
+fn keyword<'a>(word: &'static str) -> impl Fn(Span<'a>) -> IResult<Span<'a>, Span<'a>> {
+    move |s: Span<'a>| {
+        terminated(
+            tag(word),
+            not(one_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+            )),
+        )
+        .parse(s)
+    }
+}
+
+// Handles the `name: type` and `name?: type` forms in function type signatures,
+// e.g. `(a: char, b?: int) -> .None`. The parameter name is discarded — only the
+// type (and whether the parameter is optional) matters for type checking.
+fn labeled_ltype(s: Span) -> IResult<Span, (bool, Type)> {
     let res = (
         terminated(label, multispace0),
+        terminated(opt(tag("?")), multispace0),
         terminated(tag(":"), multispace0),
         ltype,
     )
         .parse(s);
     match res {
-        Ok((s, (_, _, typ))) => Ok((s, typ)),
+        Ok((s, (_, optional, _, typ))) => Ok((s, (optional.is_some(), typ))),
         Err(r) => Err(r),
     }
 }
 
-fn ltype_arg(s: Span) -> IResult<Span, (bool, Type)> {
+fn unlabeled_ltype(s: Span) -> IResult<Span, (bool, Type)> {
+    ltype(s).map(|(s, typ)| (s, (false, typ)))
+}
+
+/// A parsed signature parameter: `(is_variadic, is_optional, type)`.
+type SigParam = (bool, bool, Type);
+
+fn ltype_arg(s: Span) -> IResult<Span, SigParam> {
     // Try variadic: `...Type` or `...name: Type`
     let variadic = (
         terminated(tag("..."), multispace0),
-        terminated(alt((labeled_ltype, ltype)), multispace0),
+        terminated(alt((labeled_ltype, unlabeled_ltype)), multispace0),
         opt(terminated(tag(","), multispace0)),
     )
         .parse(s.clone());
-    if let Ok((s2, (_, typ, _))) = variadic {
-        return Ok((s2, (true, typ)));
+    if let Ok((s2, (_, (_, typ), _))) = variadic {
+        return Ok((s2, (true, false, typ)));
     }
-    // Regular: `Type` or `name: Type`
+    // Regular: `Type`, `name: Type` or `name?: Type`
     let res = terminated(
-        terminated(alt((labeled_ltype, ltype)), multispace0),
+        terminated(alt((labeled_ltype, unlabeled_ltype)), multispace0),
         opt(terminated(tag(","), multispace0)),
     )
     .parse(s);
     match res {
-        Ok((s, t)) => Ok((s, (false, t))),
+        Ok((s, (optional, t))) => Ok((s, (false, optional, t))),
         Err(r) => Err(r),
     }
+}
+
+/// Builds the argument list of a signature. An optional parameter (`b?: T`)
+/// is recorded as a parameter with a default, so call sites may omit it.
+fn signature_args(params: &[SigParam], help: &HelpData) -> Vec<ArgumentType> {
+    params
+        .iter()
+        .enumerate()
+        .map(|(i, (is_variadic, is_optional, typ))| {
+            let arg_name = crate::components::r#type::generate_arg(i);
+            let arg = ArgumentType::new(&arg_name, typ).set_variadic(*is_variadic);
+            if *is_optional {
+                arg.set_default(Some(Lang::Empty(help.clone())))
+            } else {
+                arg
+            }
+        })
+        .collect()
 }
 
 fn function_type(s: Span) -> IResult<Span, Type> {
@@ -89,15 +136,8 @@ fn function_type(s: Span) -> IResult<Span, Type> {
         .parse(s);
     match res {
         Ok((s, (start, v, _, _, t))) => {
-            let args: Vec<ArgumentType> = v
-                .iter()
-                .enumerate()
-                .map(|(i, (is_variadic, typ))| {
-                    let arg_name = crate::components::r#type::generate_arg(i);
-                    ArgumentType::new(&arg_name, typ).set_variadic(*is_variadic)
-                })
-                .collect();
-            Ok((s, Type::Function(args, Box::new(t), start.into())))
+            let help: HelpData = start.into();
+            Ok((s, Type::Function(signature_args(&v, &help), Box::new(t), help)))
         }
         Err(r) => Err(r),
     }
@@ -117,14 +157,7 @@ fn fn_function_type_error(s: Span) -> IResult<Span, Type> {
         .parse(s);
     match res {
         Ok((s, (fn_span, _, v, _, _, t))) => {
-            let args: Vec<ArgumentType> = v
-                .iter()
-                .enumerate()
-                .map(|(i, (is_variadic, typ))| {
-                    let arg_name = crate::components::r#type::generate_arg(i);
-                    ArgumentType::new(&arg_name, typ).set_variadic(*is_variadic)
-                })
-                .collect();
+            let args = signature_args(&v, &fn_span.clone().into());
             let help_data: HelpData = fn_span.clone().into();
             push_parse_error(SyntaxError::FunctionTypeSyntax(help_data));
             Ok((s, Type::Function(args, Box::new(t), fn_span.into())))
@@ -160,10 +193,11 @@ fn generic(s: Span) -> IResult<Span, Type> {
 fn simple_index(s: Span) -> IResult<Span, Type> {
     let res = terminated(digit1, multispace0).parse(s);
     match res {
-        Ok((s, fl)) => Ok((
-            s,
-            Type::Integer(fl.parse::<i32>().unwrap().into(), fl.into()),
-        )),
+        Ok((s, fl)) => match fl.parse::<i32>() {
+            Ok(value) => Ok((s, Type::Integer(value.into(), fl.into()))),
+            // A dimension beyond i32 is a syntax error, not a panic.
+            Err(_) => Err(nom::Err::Error(nom::error::Error::new(s, nom::error::ErrorKind::Digit))),
+        },
         Err(r) => Err(r),
     }
 }
@@ -183,10 +217,7 @@ fn array_type_full(s: Span) -> IResult<Span, Type> {
         .parse(s);
 
     match res {
-        Ok((s, (start, num, _, typ, _))) => Ok((
-            s,
-            Type::Vec(VecType::S3, Box::new(num), Box::new(typ), start.into()),
-        )),
+        Ok((s, (start, num, _, typ, _))) => Ok((s, Type::vec(VecType::S3, num, typ, start.into()))),
         Err(r) => Err(r),
     }
 }
@@ -202,12 +233,7 @@ fn array_type_short(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, (start, typ, _))) => Ok((
             s,
-            Type::Vec(
-                VecType::S3,
-                Box::new(Type::Any(start.clone().into())),
-                Box::new(typ),
-                start.into(),
-            ),
+            Type::vec(VecType::S3, Type::Any(start.clone().into()), typ, start.into()),
         )),
         Err(r) => Err(r),
     }
@@ -234,10 +260,7 @@ fn named_array_type_full(s: Span) -> IResult<Span, Type> {
         .parse(s);
 
     match res {
-        Ok((s, (start, num, _, typ, _))) => Ok((
-            s,
-            Type::Vec(VecType::Array, Box::new(num), Box::new(typ), start.into()),
-        )),
+        Ok((s, (start, num, _, typ, _))) => Ok((s, Type::vec(VecType::Array, num, typ, start.into()))),
         Err(r) => Err(r),
     }
 }
@@ -253,12 +276,7 @@ fn named_array_type_short(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, (start, typ, _))) => Ok((
             s,
-            Type::Vec(
-                VecType::Array,
-                Box::new(Type::Any(start.clone().into())),
-                Box::new(typ),
-                start.into(),
-            ),
+            Type::vec(VecType::Array, Type::Any(start.clone().into()), typ, start.into()),
         )),
         Err(r) => Err(r),
     }
@@ -279,10 +297,7 @@ fn vector_type_full(s: Span) -> IResult<Span, Type> {
         .parse(s);
 
     match res {
-        Ok((s, (start, num, _, typ, _))) => Ok((
-            s,
-            Type::Vec(VecType::Vector, Box::new(num), Box::new(typ), start.into()),
-        )),
+        Ok((s, (start, num, _, typ, _))) => Ok((s, Type::vec(VecType::Vector, num, typ, start.into()))),
         Err(r) => Err(r),
     }
 }
@@ -298,12 +313,7 @@ fn vector_type_short(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, (start, typ, _))) => Ok((
             s,
-            Type::Vec(
-                VecType::Vector,
-                Box::new(Type::Any(start.clone().into())),
-                Box::new(typ),
-                start.into(),
-            ),
+            Type::vec(VecType::Vector, Type::Any(start.clone().into()), typ, start.into()),
         )),
         Err(r) => Err(r),
     }
@@ -327,13 +337,10 @@ fn dataframe_type_full(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, (start, num, _, _, columns, _))) => Ok((
             s,
-            Type::Vec(
+            Type::vec(
                 VecType::DataFrame,
-                Box::new(num),
-                Box::new(Type::Record(
-                    columns.iter().cloned().collect(),
-                    start.clone().into(),
-                )),
+                num,
+                Type::Record(columns.iter().cloned().collect(), start.clone().into()),
                 start.into(),
             ),
         )),
@@ -353,13 +360,10 @@ fn dataframe_type_short(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, (start, _, columns, _))) => Ok((
             s,
-            Type::Vec(
+            Type::vec(
                 VecType::DataFrame,
-                Box::new(Type::Any(start.clone().into())),
-                Box::new(Type::Record(
-                    columns.iter().cloned().collect(),
-                    start.clone().into(),
-                )),
+                Type::Any(start.clone().into()),
+                Type::Record(columns.iter().cloned().collect(), start.clone().into()),
                 start.into(),
             ),
         )),
@@ -389,10 +393,10 @@ fn named_record_type(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, ((name, h), _, num, _, _, columns, _))) => Ok((
             s,
-            Type::Vec(
+            Type::vec(
                 VecType::Named(name),
-                Box::new(num),
-                Box::new(Type::Record(columns.iter().cloned().collect(), h.clone())),
+                num,
+                Type::Record(columns.iter().cloned().collect(), h.clone()),
                 h,
             ),
         )),
@@ -420,10 +424,10 @@ fn named_record_bad_index(s: Span) -> IResult<Span, Type> {
             push_parse_error(SyntaxError::RecordConstructorIndex(h.clone()));
             Ok((
                 s,
-                Type::Vec(
+                Type::vec(
                     VecType::Named(name),
-                    Box::new(first),
-                    Box::new(Type::Record(columns.iter().cloned().collect(), h.clone())),
+                    first,
+                    Type::Record(columns.iter().cloned().collect(), h.clone()),
                     h,
                 ),
             ))
@@ -457,10 +461,10 @@ fn recursive_with_record_error(s: Span) -> IResult<Span, Type> {
             push_parse_error(SyntaxError::RecordInRecursiveParams(h.clone()));
             Ok((
                 s,
-                Type::Vec(
+                Type::vec(
                     VecType::S3,
-                    Box::new(num),
-                    Box::new(Type::Record(columns.iter().cloned().collect(), h.clone())),
+                    num,
+                    Type::Record(columns.iter().cloned().collect(), h.clone()),
                     h,
                 ),
             ))
@@ -472,16 +476,8 @@ fn recursive_with_record_error(s: Span) -> IResult<Span, Type> {
 fn simple_label(s: Span) -> IResult<Span, Type> {
     let res = variable2(s);
     match res.clone() {
-        Ok((
-            s,
-            Lang::Variable {
-                name, help_data: h, ..
-            },
-        )) => Ok((s, Type::Char(name.to_owned().into(), h.clone()))),
-        Ok((_s, _)) => panic!(
-            "Error: {:?} shouldn't be something different from a variable",
-            res
-        ),
+        Ok((s, Lang::Variable { name, help_data: h, .. })) => Ok((s, Type::Char(name.to_owned().into(), h.clone()))),
+        Ok((_s, _)) => panic!("Error: {:?} shouldn't be something different from a variable", res),
         Err(r) => Err(r),
     }
 }
@@ -509,9 +505,7 @@ pub fn argument(s: Span) -> IResult<Span, ArgumentType> {
     )
         .parse(s);
     match res {
-        Ok((s, (embed, e1, _, e2, _))) => {
-            Ok((s, ArgumentType(e1, e2, embed.is_some(), false, None)))
-        }
+        Ok((s, (embed, e1, _, e2, _))) => Ok((s, ArgumentType(e1, e2, embed.is_some(), false, None))),
         Err(r) => Err(r),
     }
 }
@@ -525,15 +519,13 @@ fn record_type(s: Span) -> IResult<Span, Type> {
     )
         .parse(s);
     match res {
-        Ok((s, (_, start, v, _))) => {
-            Ok((s, Type::Record(v.iter().cloned().collect(), start.into())))
-        }
+        Ok((s, (_, start, v, _))) => Ok((s, Type::Record(v.iter().cloned().collect(), start.into()))),
         Err(r) => Err(r),
     }
 }
 
 fn number(s: Span) -> IResult<Span, Type> {
-    let res = (tag("num"), multispace0).parse(s);
+    let res = (alt((keyword("numeric"), keyword("num"))), multispace0).parse(s);
     match res {
         Ok((s, (numtype, _))) => Ok((s, Type::Number(Tnum::Unknown, numtype.into()))),
         Err(r) => Err(r),
@@ -543,11 +535,7 @@ fn number(s: Span) -> IResult<Span, Type> {
 fn number_literal(s: Span) -> IResult<Span, Type> {
     use nom::character::complete::char as nchar;
     use nom::combinator::recognize;
-    let res = terminated(
-        recognize((opt(nchar('-')), digit1, nchar('.'), digit1)),
-        multispace0,
-    )
-    .parse(s);
+    let res = terminated(recognize((opt(nchar('-')), digit1, nchar('.'), digit1)), multispace0).parse(s);
     match res {
         Ok((s, span)) => {
             let val: f64 = (*span).parse().unwrap_or(0.0);
@@ -558,7 +546,16 @@ fn number_literal(s: Span) -> IResult<Span, Type> {
 }
 
 fn boolean(s: Span) -> IResult<Span, Type> {
-    let res = terminated(tag("bool"), multispace0).parse(s);
+    let res = terminated(
+        alt((
+            keyword("boolean"),
+            keyword("bool"),
+            keyword("logical"),
+            keyword("logic"),
+        )),
+        multispace0,
+    )
+    .parse(s);
     match res {
         Ok((s, b)) => Ok((s, Type::Boolean(Tbool::Unknown, b.into()))),
         Err(r) => Err(r),
@@ -567,8 +564,8 @@ fn boolean(s: Span) -> IResult<Span, Type> {
 
 fn boolean_literal(s: Span) -> IResult<Span, Type> {
     let res = alt((
-        terminated(tag("true"), multispace0),
-        terminated(tag("false"), multispace0),
+        terminated(keyword("true"), multispace0),
+        terminated(keyword("false"), multispace0),
     ))
     .parse(s);
     match res {
@@ -584,15 +581,19 @@ fn integer_literal(s: Span) -> IResult<Span, Type> {
     let res = terminated(digit1, multispace0).parse(s);
     match res {
         Ok((s, span)) => {
-            let val: i32 = (*span).parse().unwrap_or(0);
-            Ok((s, Type::Integer(Tint::Val(val), span.into())))
+            // Out of range is a parse failure: `unwrap_or(0)` used to turn
+            // `type Big <- 99999999999` into the singleton type `0`.
+            match (*span).parse::<i32>() {
+                Ok(val) => Ok((s, Type::Integer(Tint::Val(val), span.into()))),
+                Err(_) => Err(nom::Err::Error(nom::error::Error::new(s, nom::error::ErrorKind::Digit))),
+            }
         }
         Err(r) => Err(r),
     }
 }
 
 fn null_type(s: Span) -> IResult<Span, Type> {
-    let res = terminated(tag("null"), multispace0).parse(s);
+    let res = terminated(keyword("null"), multispace0).parse(s);
     match res {
         Ok((s, n)) => Ok((s, Type::Null(n.into()))),
         Err(r) => Err(r),
@@ -600,7 +601,7 @@ fn null_type(s: Span) -> IResult<Span, Type> {
 }
 
 fn na_type(s: Span) -> IResult<Span, Type> {
-    let res = terminated(tag("na"), multispace0).parse(s);
+    let res = terminated(keyword("na"), multispace0).parse(s);
     match res {
         Ok((s, n)) => Ok((s, Type::NA(n.into()))),
         Err(r) => Err(r),
@@ -632,16 +633,142 @@ pub fn pascal_case_no_space(s: Span) -> IResult<Span, (String, HelpData)> {
     }
 }
 
-pub fn type_alias(s: Span) -> IResult<Span, Type> {
-    let res = (
-        pascal_case_no_space,
-        terminated(opt(type_params), multispace0),
+/// The `@Id` suffix of `Lovable@A`: an implicit generic `A` bounded by `Lovable`.
+/// It must touch the alias name (no space), and `@_` is the anonymous id.
+fn bound_suffix(s: Span) -> IResult<Span, String> {
+    preceded(
+        tag("@"),
+        alt((
+            map(tag("_"), |_| "_".to_string()),
+            // One capital letter, not followed by more identifier characters:
+            // `@Self` or `@Abc` must fail rather than lose `elf` / `bc`.
+            map(
+                terminated(
+                    one_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+                    not(one_of(
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
+                    )),
+                ),
+                |c| c.to_string(),
+            ),
+        )),
     )
-        .parse(s);
+    .parse(s)
+}
+
+pub fn type_alias(s: Span) -> IResult<Span, Type> {
+    let res = (pascal_case_no_space, opt(type_params), opt(bound_suffix), multispace0).parse(s);
+    match res {
+        Ok((rest, ((name, h), params, None, ws)))
+            if (!ws.fragment().is_empty() && bound_suffix(rest.clone()).is_ok())
+                || rest.fragment().starts_with('@') =>
+        {
+            // `Lovable @A` or `Lovable@Self`: a malformed suffix. Left alone, the priority
+            // resolver would silently drop the stray `@...` type.
+            push_parse_error(SyntaxError::DetachedBoundSuffix(rest.clone().into()));
+            Ok((rest, Type::Alias(name, params.unwrap_or_default(), false, h)))
+        }
+        Ok((s, ((name, h), params, bound, _))) => {
+            let alias = Type::Alias(name, params.unwrap_or_default(), false, h.clone());
+            match bound {
+                Some(id) => Ok((s, Type::Bounded(id, Box::new(alias), h))),
+                None => Ok((s, alias)),
+            }
+        }
+        Err(r) => Err(r),
+    }
+}
+
+/// Recognizes a single uppercase letter as a `type`/`opaque` alias name (the `A` in
+/// `type A <- int;`), distinct from `pascal_case_no_space` which requires 2+ characters
+/// and simply fails to match here (leaving the whole `type_alias` alternative — and the
+/// caller's `alt()` — to fall through silently). A dedicated caller uses this to reject
+/// the name explicitly with `SyntaxError::SingleLetterTypeName`: single uppercase letters
+/// are reserved for generic type variables elsewhere in the grammar (`upper_case_generic`).
+pub fn single_letter_type_name(s: Span) -> IResult<Span, (String, HelpData)> {
+    // Deliberately does NOT consume trailing whitespace here (unlike
+    // `pascal_case_no_space` returning before it too) — the caller's
+    // `terminated(opt(type_params), multispace0)` needs that leading space to
+    // still be there so `type_params`'s `tag("<")` can't misfire against the
+    // `<` of a following `<-`/`=` (e.g. `type A <- int;`).
+    let res = recognize(terminated(one_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), not(alphanumeric1))).parse(s);
+    match res {
+        Ok((s, letter)) => {
+            let h: HelpData = letter.clone().into();
+            Ok((s, (letter.fragment().to_string(), h)))
+        }
+        Err(r) => Err(r),
+    }
+}
+
+/// Same shape as `type_alias`, but for a single-letter name (see `single_letter_type_name`).
+pub fn single_letter_type_alias(s: Span) -> IResult<Span, Type> {
+    let res = (single_letter_type_name, terminated(opt(type_params), multispace0)).parse(s);
     match res {
         Ok((s, ((name, h), Some(v)))) => Ok((s, Type::Alias(name, v.clone(), false, h))),
         Ok((s, ((name, h), None))) => Ok((s, Type::Alias(name, vec![], false, h))),
         Err(r) => Err(r),
+    }
+}
+
+/// A refinement property, only meaningful right of `&`: `length(5)`, `(> 0)`,
+/// `(< 2.5)`. It becomes a `Type::Property`, which `norm_intersection` folds
+/// into a `Refined` type. Tried before `parenthese_value` and `type_variable`,
+/// which would otherwise read `(> 0)` / `length` as a group / a variable.
+fn refinement_property(s: Span) -> IResult<Span, Type> {
+    /// `>`, `>=`, `<`, `<=`
+    fn comparison(s: Span) -> IResult<Span, (char, bool)> {
+        let (s, op) = one_of("<>").parse(s)?;
+        let (s, eq) = opt(tag("=")).parse(s)?;
+        let (s, _) = multispace0.parse(s)?;
+        Ok((s, (op, eq.is_some())))
+    }
+    fn number(s: Span) -> IResult<Span, Span> {
+        terminated(recognize((opt(tag("-")), digit1, opt((tag("."), digit1)))), multispace0).parse(s)
+    }
+    /// `length(5)` or `length(> 0)`
+    fn length_prop(s: Span) -> IResult<Span, (Span, Option<(char, bool)>, Span)> {
+        let (s, kw) = terminated(tag("length"), multispace0).parse(s)?;
+        let (s, _) = terminated(tag("("), multispace0).parse(s)?;
+        let (s, cmp) = opt(comparison).parse(s)?;
+        let (s, n) = terminated(digit1, multispace0).parse(s)?;
+        let (s, _) = tag(")").parse(s)?;
+        Ok((s, (kw, cmp, n)))
+    }
+    fn compare_prop(s: Span) -> IResult<Span, ((char, bool), Span)> {
+        let (s, _) = terminated(tag("("), multispace0).parse(s)?;
+        let (s, cmp) = comparison(s)?;
+        let (s, n) = number(s)?;
+        let (s, _) = tag(")").parse(s)?;
+        Ok((s, (cmp, n)))
+    }
+    let help: HelpData = s.clone().into();
+    if let Ok((rest, (kw, cmp, n))) = length_prop(s.clone()) {
+        let Ok(n) = (*n).parse::<i32>() else {
+            return Err(nom::Err::Error(nom::error::Error::new(s, nom::error::ErrorKind::Digit)));
+        };
+        let prop = match cmp {
+            None => Refinement::Length(n),
+            Some(cmp) => Refinement::Range(Measure::Length, bound_interval(cmp, n as f64)),
+        };
+        return Ok((rest, Type::Property(prop, kw.into())));
+    }
+    let (rest, (cmp, num)) = compare_prop(s)?;
+    let c = (*num).parse().unwrap_or(0.0);
+    let prop = match cmp {
+        ('>', false) => Refinement::Gt(Num::new(c)),
+        ('<', false) => Refinement::Lt(Num::new(c)),
+        _ => Refinement::Range(Measure::Value, bound_interval(cmp, c)),
+    };
+    Ok((rest, Type::Property(prop, help)))
+}
+
+fn bound_interval((op, eq): (char, bool), c: f64) -> Interval {
+    match (op, eq) {
+        ('>', false) => Interval::greater_than(c),
+        ('>', true) => Interval::at_least(c),
+        ('<', false) => Interval::less_than(c),
+        _ => Interval::at_most(c),
     }
 }
 
@@ -655,7 +782,7 @@ fn parenthese_value(s: Span) -> IResult<Span, Type> {
 }
 
 fn chars(s: Span) -> IResult<Span, Type> {
-    let res = tag("char")(s);
+    let res = alt((keyword("character"), keyword("char"))).parse(s);
     match res {
         Ok((s, st)) => Ok((s, Type::Char(Tchar::Unknown, st.into()))),
         Err(r) => Err(r),
@@ -680,7 +807,7 @@ fn interface(s: Span) -> IResult<Span, Type> {
     let res = (
         terminated(tag("interface"), multispace0),
         terminated(tag("{"), multispace0),
-        terminated(many1(interface_function), multispace0),
+        terminated(many0(interface_function), multispace0),
         terminated(tag("}"), multispace0),
     )
         .parse(s);
@@ -743,9 +870,7 @@ fn explicit_record_type(s: Span) -> IResult<Span, Type> {
     )
         .parse(s);
     match res {
-        Ok((s, (start, _, v, _))) => {
-            Ok((s, Type::Record(v.iter().cloned().collect(), start.into())))
-        }
+        Ok((s, (start, _, v, _))) => Ok((s, Type::Record(v.iter().cloned().collect(), start.into()))),
         Err(r) => Err(r),
     }
 }
@@ -823,22 +948,14 @@ fn record_bracket_type(s: Span) -> IResult<Span, Type> {
     )
         .parse(s);
     match res {
-        Ok((s, (start, _, v, _))) => {
-            Ok((s, Type::Record(v.iter().cloned().collect(), start.into())))
-        }
+        Ok((s, (start, _, v, _))) => Ok((s, Type::Record(v.iter().cloned().collect(), start.into()))),
         Err(r) => Err(r),
     }
 }
 
 /// Groups all `list`/`tuple`/`record` brace-delimited types (spec §2).
 fn list_types(s: Span) -> IResult<Span, Type> {
-    alt((
-        explicit_tuple_type,
-        explicit_record_type,
-        record_type,
-        tuple_type,
-    ))
-    .parse(s)
+    alt((explicit_tuple_type, explicit_record_type, record_type, tuple_type)).parse(s)
 }
 
 /// `Tuple[...]` and `Record[...]` bracket notation — must be tried before `type_alias`
@@ -868,9 +985,7 @@ fn label_generic(s: Span) -> IResult<Span, Type> {
 fn record_kinded_generic(s: Span) -> IResult<Span, Type> {
     let res = (tag("%"), generic).parse(s);
     match res {
-        Ok((s, (tag, Type::Generic(r#gen, _)))) => {
-            Ok((s, Type::KindedGen(Kind::Record, r#gen, tag.into())))
-        }
+        Ok((s, (tag, Type::Generic(r#gen, _)))) => Ok((s, Type::KindedGen(Kind::Record, r#gen, tag.into()))),
         Err(r) => Err(r),
         _ => todo!(),
     }
@@ -879,9 +994,7 @@ fn record_kinded_generic(s: Span) -> IResult<Span, Type> {
 fn interface_kinded_generic(s: Span) -> IResult<Span, Type> {
     let res = (tag("@"), generic).parse(s);
     match res {
-        Ok((s, (tag, Type::Generic(r#gen, _)))) => {
-            Ok((s, Type::KindedGen(Kind::Interface, r#gen, tag.into())))
-        }
+        Ok((s, (tag, Type::Generic(r#gen, _)))) => Ok((s, Type::KindedGen(Kind::Interface, r#gen, tag.into()))),
         Err(r) => Err(r),
         _ => todo!(),
     }
@@ -890,9 +1003,7 @@ fn interface_kinded_generic(s: Span) -> IResult<Span, Type> {
 fn string_kinded_generic(s: Span) -> IResult<Span, Type> {
     let res = (tag("^"), generic).parse(s);
     match res {
-        Ok((s, (tag, Type::Generic(r#gen, _)))) => {
-            Ok((s, Type::KindedGen(Kind::String, r#gen, tag.into())))
-        }
+        Ok((s, (tag, Type::Generic(r#gen, _)))) => Ok((s, Type::KindedGen(Kind::String, r#gen, tag.into()))),
         Err(r) => Err(r),
         _ => todo!(),
     }
@@ -901,9 +1012,7 @@ fn string_kinded_generic(s: Span) -> IResult<Span, Type> {
 fn boolean_kinded_generic(s: Span) -> IResult<Span, Type> {
     let res = (tag("?"), generic).parse(s);
     match res {
-        Ok((s, (tag, Type::Generic(r#gen, _)))) => {
-            Ok((s, Type::KindedGen(Kind::Boolean, r#gen, tag.into())))
-        }
+        Ok((s, (tag, Type::Generic(r#gen, _)))) => Ok((s, Type::KindedGen(Kind::Boolean, r#gen, tag.into()))),
         Err(r) => Err(r),
         _ => todo!(),
     }
@@ -923,7 +1032,7 @@ fn kinded_generic(s: Span) -> IResult<Span, Type> {
 }
 
 fn integer(s: Span) -> IResult<Span, Type> {
-    let res = (tag("int"), multispace0).parse(s);
+    let res = (alt((keyword("integer"), keyword("int"))), multispace0).parse(s);
     match res {
         Ok((s, (inttype, _))) => Ok((s.clone(), Type::Integer(Tint::Unknown, inttype.into()))),
         Err(r) => Err(r),
@@ -931,73 +1040,41 @@ fn integer(s: Span) -> IResult<Span, Type> {
 }
 
 fn any(s: Span) -> IResult<Span, Type> {
-    match tag("Any")(s) {
+    match keyword("Any")(s) {
         Ok((s, e)) => Ok((s, Type::Any(e.into()))),
         Err(r) => Err(r),
     }
 }
 
 fn self_type(s: Span) -> IResult<Span, Type> {
-    match tag("Self")(s) {
+    match keyword("Self")(s) {
         Ok((s, e)) => Ok((s, builder::self_generic_type().set_help_data(e.into()))),
         Err(r) => Err(r),
     }
 }
 
 fn empty(s: Span) -> IResult<Span, Type> {
-    match tag("Empty")(s) {
+    match keyword("Empty")(s) {
         Ok((s, e)) => Ok((s, Type::Empty(e.into()))),
         Err(r) => Err(r),
     }
 }
 
-fn compute_operators(v: &mut Vec<(Type, Op)>) -> Type {
-    // (params, op)
-    let first = v.pop().unwrap();
-    match first {
-        (p, Op::Add(_)) => {
-            let res = compute_operators(v);
-            let pp = p;
-            Type::Operator(
-                TypeOperator::Addition,
-                Box::new(res.clone()),
-                Box::new(pp),
-                res.into(),
-            )
-        }
-        (p, Op::Minus(_)) => {
-            let res = compute_operators(v);
-            let pp = p;
-            Type::Operator(
-                TypeOperator::Substraction,
-                Box::new(res.clone()),
-                Box::new(pp),
-                res.into(),
-            )
-        }
-        (p, Op::Mul(_)) => {
-            let res = compute_operators(v);
-            let pp = p;
-            Type::Operator(
-                TypeOperator::Multiplication,
-                Box::new(res.clone()),
-                Box::new(pp),
-                res.into(),
-            )
-        }
-        (p, Op::Div(_)) => {
-            let res = compute_operators(v);
-            let pp = p;
-            Type::Operator(
-                TypeOperator::Division,
-                Box::new(res.clone()),
-                Box::new(pp),
-                res.into(),
-            )
-        }
-        (p, Op::Empty(_)) => p,
-        _ => panic!(),
-    }
+fn compute_operators(v: &mut Vec<(Type, Op)>) -> Option<Type> {
+    // (params, op). `None` when the chain holds an operator that has no
+    // meaning at the type level (`>`, `<`, `==`, ...): the caller turns that
+    // into a parse failure instead of aborting.
+    let (p, op) = v.pop()?;
+    let arith = match op {
+        Op::Add(_) => TypeOperator::Addition,
+        Op::Minus(_) => TypeOperator::Substraction,
+        Op::Mul(_) => TypeOperator::Multiplication,
+        Op::Div(_) => TypeOperator::Division,
+        Op::Empty(_) => return Some(p),
+        _ => return None,
+    };
+    let res = compute_operators(v)?;
+    Some(Type::Operator(arith, Box::new(res.clone()), Box::new(p), res.into()))
 }
 
 fn index_operator(s: Span) -> IResult<Span, (Type, Op)> {
@@ -1010,9 +1087,15 @@ fn index_operator(s: Span) -> IResult<Span, (Type, Op)> {
 }
 
 fn index_chain(s: Span) -> IResult<Span, Type> {
-    let res = many1(index_operator).parse(s);
+    let res = many1(index_operator).parse(s.clone());
     match res {
-        Ok((s, v)) => Ok((s, compute_operators(&mut v.clone()))),
+        Ok((rest, v)) => match compute_operators(&mut v.clone()) {
+            Some(t) => Ok((rest, t)),
+            None => Err(nom::Err::Error(nom::error::Error::new(
+                s,
+                nom::error::ErrorKind::Verify,
+            ))),
+        },
         Err(r) => Err(r),
     }
 }
@@ -1028,12 +1111,7 @@ fn type_condition(s: Span) -> IResult<Span, Type> {
             let new_ope = ope.to_type().expect("This is not a valid type operator");
             Ok((
                 s,
-                Type::Condition(
-                    Box::new(t1),
-                    Box::new(new_ope.clone()),
-                    Box::new(t2),
-                    new_ope.into(),
-                ),
+                Type::Condition(Box::new(t1), Box::new(new_ope.clone()), Box::new(t2), new_ope.into()),
             ))
         }
         Err(r) => Err(r),
@@ -1044,9 +1122,7 @@ pub fn if_type(s: Span) -> IResult<Span, Type> {
     // if conditions
     let res = (ltype, tag("if "), many1(type_condition)).parse(s);
     match res {
-        Ok((s, (typ, _if, t_conds))) => {
-            Ok((s, Type::If(Box::new(typ.clone()), t_conds, typ.into())))
-        }
+        Ok((s, (typ, _if, t_conds))) => Ok((s, Type::If(Box::new(typ.clone()), t_conds, typ.into()))),
         Err(r) => Err(r),
     }
 }
@@ -1127,8 +1203,62 @@ fn type_operator(s: Span) -> IResult<Span, TypeToken> {
 pub fn ltype(s: Span) -> IResult<Span, Type> {
     let res = many1(alt((type_operator, single_type_token))).parse(s);
     match res {
-        Ok((s, v)) => Ok((s, VectorPriority::from(v).run())),
+        Ok((s, v)) => {
+            report_adjacent_types(&v);
+            Ok((s, combine_bounds(&VectorPriority::from(v).run())))
+        }
         Err(r) => Err(r),
+    }
+}
+
+/// `Add & Mul@A` (or `Add@A & Mul@A`): one variable `A` bounded by every
+/// interface of the intersection (rfcs/0051-operator-interfaces.md).
+fn combine_bounds(typ: &Type) -> Type {
+    fn members<'a>(typ: &'a Type, acc: &mut Vec<&'a Type>) {
+        match typ {
+            Type::Operator(TypeOperator::Intersection, left, right, _) => {
+                members(left, acc);
+                members(right, acc);
+            }
+            other => acc.push(other),
+        }
+    }
+    rewrite(typ, &mut |t| {
+        let Type::Operator(TypeOperator::Intersection, _, _, h) = t else {
+            return None;
+        };
+        let mut found = Vec::new();
+        members(t, &mut found);
+        let mut id = None;
+        let mut bounds = Vec::new();
+        for member in found {
+            match member {
+                Type::Alias(..) => bounds.push(member.clone()),
+                Type::Bounded(own, bound, _) if matches!(**bound, Type::Alias(..)) => {
+                    if id.get_or_insert(own) != &own {
+                        return None;
+                    }
+                    bounds.push((**bound).clone());
+                }
+                _ => return None,
+            }
+        }
+        let bound = bounds.into_iter().reduce(|left, right| {
+            Type::Operator(TypeOperator::Intersection, Box::new(left), Box::new(right), h.clone())
+        })?;
+        Some(Type::Bounded(id?.clone(), Box::new(bound), h.clone()))
+    })
+}
+
+/// `int foo`: two types with no operator between them. The priority resolver
+/// only reads `type (operator type)*` and would silently drop the rest.
+fn report_adjacent_types(tokens: &[TypeToken]) {
+    let stray = tokens.windows(2).find_map(|pair| match pair {
+        [TypeToken::Expression(_), TypeToken::Expression(stray)] => Some(stray),
+        _ => None,
+    });
+    if let Some(stray) = stray {
+        push_parse_error_once(SyntaxError::AdjacentTypes(stray.get_help_data()));
     }
 }
 
@@ -1159,7 +1289,7 @@ fn type_variable(s: Span) -> IResult<Span, Type> {
 }
 
 fn unknown_function(s: Span) -> IResult<Span, Type> {
-    let res = tag("UnknownFunction").parse(s);
+    let res = keyword("UnknownFunction").parse(s);
     match res {
         Ok((s, rfunc)) => Ok((s, Type::UnknownFunction(rfunc.into()))),
         Err(r) => Err(r),
@@ -1167,16 +1297,9 @@ fn unknown_function(s: Span) -> IResult<Span, Type> {
 }
 
 fn tag_type(s: Span) -> IResult<Span, Type> {
-    let res = (
-        tag("."),
-        pascal_case_no_space,
-        opt((tag("("), ltype, tag(")"))),
-    )
-        .parse(s);
+    let res = (tag("."), pascal_case_no_space, opt((tag("("), ltype, tag(")")))).parse(s);
     match res {
-        Ok((s, (dot, (name, _), Some(body)))) => {
-            Ok((s, Type::Tag(name, Box::new(body.1), dot.into())))
-        }
+        Ok((s, (dot, (name, _), Some(body)))) => Ok((s, Type::Tag(name, Box::new(body.1), dot.into()))),
         Ok((s, (dot, (name, h), None))) => {
             let empty = builder::empty_type().set_help_data(h);
             Ok((s, Type::Tag(name, Box::new(empty), dot.into())))
@@ -1199,17 +1322,82 @@ fn composite_vec_type(s: Span) -> IResult<Span, Type> {
     .parse(s)
 }
 
+/// A written-out record or data-frame type: the only structural types that can
+/// carry an `@Id` suffix or an `exact` prefix (rfcs/0035-record-bound-generics.md).
+fn is_record_like(t: &Type) -> bool {
+    matches!(t, Type::Record(..) | Type::Vec(VecType::DataFrame, ..))
+}
+
+/// `list{a: int}@A`, `df[#N]{a: int}@A` become `Bounded`; `[#N, int]@A` and
+/// `tuple{int}@A` stay an error. Left alone, the priority resolver would silently
+/// drop the stray `@A`, so a suffix that is not accepted is reported and consumed.
+/// Lowercase (`@pub`, `@extern`) is never an id. `input` is where the type began,
+/// to tell `list{a: int}@A` from the detached `list{a: int} @A`.
+fn structural_bound_suffix<'a>(input: Span<'a>, res: IResult<Span<'a>, Type>) -> IResult<Span<'a>, Type> {
+    let (rest, typ) = res?;
+    let id_start = rest.fragment().strip_prefix('@').and_then(|r| r.chars().next());
+    if !matches!(id_start, Some(c) if c.is_ascii_uppercase() || c == '_') {
+        return Ok((rest, typ));
+    }
+    if is_record_like(&typ) {
+        let consumed = rest.location_offset() - input.location_offset();
+        let touching = !input.fragment()[..consumed].ends_with(char::is_whitespace);
+        match bound_suffix(rest.clone()) {
+            Ok((after, id)) if touching => {
+                let h = typ.get_help_data();
+                return Ok((after, Type::Bounded(id, Box::new(typ), h)));
+            }
+            _ => push_parse_error_once(SyntaxError::DetachedBoundSuffix(rest.clone().into())),
+        }
+    } else {
+        push_parse_error_once(SyntaxError::StructuralBoundSuffix(rest.clone().into()));
+    }
+    let (rest, _) = (
+        tag("@"),
+        nom::bytes::complete::take_while(|c: char| c.is_alphanumeric() || c == '_'),
+        multispace0,
+    )
+        .parse(rest)?;
+    Ok((rest, typ))
+}
+
+fn composite_vec_type_checked(s: Span) -> IResult<Span, Type> {
+    structural_bound_suffix(s.clone(), composite_vec_type(s))
+}
+
+fn list_types_checked(s: Span) -> IResult<Span, Type> {
+    structural_bound_suffix(s.clone(), list_types(s))
+}
+
+/// `exact list{a: int}`, `exact df[#N]{a: int}`: a closed record. `exact` only
+/// prefixes a written-out record or data-frame type; on anything else
+/// (`exact int`, `exact Point`, `exact list{a: int}@A`) it is reported and the
+/// inner type is kept, so parsing goes on.
+fn exact_type(s: Span) -> IResult<Span, Type> {
+    let (rest, kw) = terminated(tag("exact"), multispace1).parse(s)?;
+    let (rest, inner) = single_type(rest)?;
+    let h: HelpData = kw.into();
+    if is_record_like(&inner) {
+        Ok((rest, Type::Exact(Box::new(inner), h)))
+    } else {
+        push_parse_error_once(SyntaxError::ExactOnNonRecord(h));
+        Ok((rest, inner))
+    }
+}
+
 // main
 pub fn single_type(s: Span) -> IResult<Span, Type> {
     terminated(
         alt((
             alt((function_type, fn_function_type_error)),
             self_type,
+            exact_type,
             r_class,
             unknown_function,
             bracket_tuple_record, // Tuple[...] / Record[...] — before type_alias
-            composite_vec_type,
-            list_types, // tuple{}/record{}/list{} brace forms
+            composite_vec_type_checked,
+            list_types_checked,  // tuple{}/record{}/list{} brace forms
+            refinement_property, // length(n), (> c), (< c)
             parenthese_value,
             tag_type,
             any,
@@ -1244,45 +1432,244 @@ mod tests {
     use crate::components::r#type::type_system::TypeSystem;
     use crate::utils::builder;
 
+    fn bounded(src: &str) -> (String, String) {
+        match ltype(src.into()).unwrap().1 {
+            Type::Bounded(id, bound, _) => (id, bound.pretty()),
+            other => panic!("expected Bounded, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_bounded_suffix_parses() {
+        assert_eq!(bounded("Lovable@A"), ("A".to_string(), "Lovable".to_string()));
+        assert_eq!(bounded("Lovable@_"), ("_".to_string(), "Lovable".to_string()));
+        assert_eq!(bounded("Eq@T"), ("T".to_string(), "Eq".to_string()));
+    }
+
+    #[test]
+    fn test_bounded_suffix_rejects_long_ids() {
+        // `@Self` / `@Abc` must not parse as `@S` / `@A` with the tail swallowed.
+        assert!(bound_suffix("@Self".into()).is_err());
+        assert!(bound_suffix("@Abc".into()).is_err());
+        assert!(bound_suffix("@A".into()).is_ok());
+    }
+
+    #[test]
+    fn test_malformed_bound_suffix_is_an_error() {
+        for src in ["Lovable@Self", "Lovable@Abc"] {
+            let _ = crate::processes::parsing::take_parse_errors();
+            let _ = ltype(src.into());
+            let errors = crate::processes::parsing::take_parse_errors();
+            assert!(
+                errors.iter().any(|e| matches!(e, SyntaxError::DetachedBoundSuffix(_))),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_bounded_suffix_nested() {
+        let t = ltype("[3, Lovable@A]".into()).unwrap().1;
+        assert!(
+            matches!(&t, Type::Vec(_, _, elem, _) if matches!(elem.as_ref(), Type::Bounded(id, _, _) if id == "A"))
+        );
+        let t = ltype("tuple{Lovable@B, Lovable@A}".into()).unwrap().1;
+        assert!(matches!(&t, Type::Tuple(v, _) if v.len() == 2 && v.iter().all(|e| matches!(e, Type::Bounded(..)))));
+        let t = ltype("(Lovable@A) -> Lovable@A".into()).unwrap().1;
+        assert!(matches!(&t, Type::Function(args, ret, _)
+            if matches!(&args[0].get_type(), Type::Bounded(..)) && matches!(ret.as_ref(), Type::Bounded(..))));
+    }
+
+    #[test]
+    fn test_bounded_suffix_prints_back() {
+        let t = ltype("Lovable@A".into()).unwrap().1;
+        assert_eq!(t.pretty(), "Lovable@A");
+    }
+
+    #[test]
+    fn test_bare_alias_and_sigil_unchanged() {
+        assert!(matches!(ltype("Lovable".into()).unwrap().1, Type::Alias(..)));
+        assert!(matches!(
+            ltype("@A".into()).unwrap().1,
+            Type::KindedGen(Kind::Interface, ..)
+        ));
+    }
+
+    #[test]
+    fn test_record_bound_suffix_parses() {
+        let _ = crate::processes::parsing::take_parse_errors();
+        assert_eq!(bounded("list{a: int}@A"), ("A".to_string(), "list{a: int}".to_string()));
+        assert_eq!(bounded("df[#N]{a: int}@_").0, "_");
+        assert_eq!(bounded("dataframe[3]{a: int}@B").0, "B");
+        let t = ltype("(list{a: int}@A) -> list{a: int}@A".into()).unwrap().1;
+        assert!(matches!(&t, Type::Function(args, ret, _)
+            if matches!(&args[0].get_type(), Type::Bounded(_, b, _) if matches!(b.as_ref(), Type::Record(..)))
+                && matches!(ret.as_ref(), Type::Bounded(..))));
+        assert!(crate::processes::parsing::take_parse_errors().is_empty());
+    }
+
+    #[test]
+    fn test_record_bound_suffix_prints_back() {
+        for src in ["list{a: int}@A", "df[#N]{a: int}@B"] {
+            let t = ltype(src.into()).unwrap().1;
+            assert!(t.pretty().ends_with(&src[src.len() - 2..]), "{src}: {}", t.pretty());
+        }
+    }
+
+    #[test]
+    fn test_structural_bound_suffix_is_an_error() {
+        // cases/0129: the `@A` after a tuple or vector used to be dropped without a word.
+        for src in ["[#N, int]@B", "tuple{int}@A"] {
+            let _ = crate::processes::parsing::take_parse_errors();
+            let (rest, _) = ltype(src.into()).unwrap();
+            let errors = crate::processes::parsing::take_parse_errors();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| matches!(e, SyntaxError::StructuralBoundSuffix(_))),
+                "{src}: {errors:?}"
+            );
+            assert!(rest.fragment().is_empty(), "{src}: suffix not consumed");
+        }
+        let _ = ltype("list{a: int}".into());
+        assert!(crate::processes::parsing::take_parse_errors().is_empty());
+    }
+
+    #[test]
+    fn test_detached_record_bound_suffix_is_an_error() {
+        for src in ["list{a: int} @A", "list{a: int}@Self"] {
+            let _ = crate::processes::parsing::take_parse_errors();
+            let (_, t) = ltype(src.into()).unwrap();
+            let errors = crate::processes::parsing::take_parse_errors();
+            assert!(
+                errors.iter().any(|e| matches!(e, SyntaxError::DetachedBoundSuffix(_))),
+                "{src}: {errors:?}"
+            );
+            assert!(matches!(t, Type::Record(..)), "{src}");
+        }
+    }
+
+    #[test]
+    fn test_exact_parses() {
+        let _ = crate::processes::parsing::take_parse_errors();
+        for src in ["exact list{a: int}", "exact df[#N]{a: int}", "exact dataframe{a: int}"] {
+            let t = ltype(src.into()).unwrap().1;
+            assert!(
+                matches!(&t, Type::Exact(inner, _) if matches!(inner.as_ref(), Type::Record(..) | Type::Vec(..))),
+                "{src}: {t:?}"
+            );
+            assert!(t.pretty().starts_with("exact "), "{src}: {}", t.pretty());
+        }
+        let t = ltype("(exact list{a: int}) -> exact list{a: int}".into()).unwrap().1;
+        assert!(matches!(&t, Type::Function(args, ret, _)
+            if matches!(&args[0].get_type(), Type::Exact(..)) && matches!(ret.as_ref(), Type::Exact(..))));
+        assert!(crate::processes::parsing::take_parse_errors().is_empty());
+    }
+
+    #[test]
+    fn test_exact_on_non_record_is_an_error() {
+        for src in ["exact int", "exact Point", "exact tuple{int}", "exact list{a: int}@A"] {
+            let _ = crate::processes::parsing::take_parse_errors();
+            let _ = ltype(src.into()).unwrap();
+            let errors = crate::processes::parsing::take_parse_errors();
+            assert!(
+                errors.iter().any(|e| matches!(e, SyntaxError::ExactOnNonRecord(_))),
+                "{src}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_exact_is_a_whole_word() {
+        // `exactly` is an ordinary type variable / alias name, not `exact ly`.
+        let _ = crate::processes::parsing::take_parse_errors();
+        let _ = ltype("Exactly".into());
+        assert!(crate::processes::parsing::take_parse_errors().is_empty());
+    }
+
+    #[test]
+    fn test_detached_bound_suffix_is_an_error() {
+        let _ = crate::processes::parsing::take_parse_errors();
+        let _ = ltype("Lovable @A".into());
+        let errors = crate::processes::parsing::take_parse_errors();
+        assert!(errors.iter().any(|e| matches!(e, SyntaxError::DetachedBoundSuffix(_))));
+    }
+
+    #[test]
+    fn test_refinement_property_parses() {
+        let ok = |src: &str| refinement_property(src.into()).unwrap().1;
+        assert!(matches!(ok("length(5)"), Type::Property(Refinement::Length(5), _)));
+        assert!(matches!(ok("length( 5 )"), Type::Property(Refinement::Length(5), _)));
+        assert!(matches!(ok("(> 0)"), Type::Property(Refinement::Gt(_), _)));
+        assert!(matches!(ok("(< -2.5)"), Type::Property(Refinement::Lt(_), _)));
+        assert!(matches!(
+            ok("(>= 0)"),
+            Type::Property(Refinement::Range(Measure::Value, _), _)
+        ));
+        assert!(matches!(
+            ok("(<= 9.5)"),
+            Type::Property(Refinement::Range(Measure::Value, _), _)
+        ));
+        assert!(matches!(
+            ok("length(> 0)"),
+            Type::Property(Refinement::Range(Measure::Length, _), _)
+        ));
+        assert!(matches!(
+            ok("length(<= 10)"),
+            Type::Property(Refinement::Range(Measure::Length, _), _)
+        ));
+    }
+
+    #[test]
+    fn test_refinement_property_rejects_lookalikes() {
+        assert!(refinement_property("length(x)".into()).is_err());
+        assert!(refinement_property("length".into()).is_err());
+        assert!(refinement_property("(int)".into()).is_err());
+        assert!(refinement_property("(== 0)".into()).is_err());
+        assert!(refinement_property("length(>)".into()).is_err());
+    }
+
+    #[test]
+    fn test_intersection_with_property_does_not_panic() {
+        let t = ltype("int & (> 0)".into()).unwrap().1;
+        assert!(matches!(t, Type::Operator(TypeOperator::Intersection, _, _, _)));
+        let v = ltype("[int] & length(5)".into()).unwrap().1;
+        assert!(matches!(v, Type::Operator(TypeOperator::Intersection, _, _, _)));
+    }
+
     #[test]
     fn test_fabrice0() {
         let arr1 = ltype("[1, T]".into()).unwrap().1;
         let arr2 = ltype("[1, 1]".into()).unwrap().1;
-        assert_eq!(arr2.is_subtype(&arr1, &Context::default()).0, true);
+        assert!(arr2.is_subtype(&arr1, &Context::default()).0);
     }
 
     #[test]
     fn test_interface_parsing1() {
-        let res = interface("interface { hey: (num, num) -> num }".into())
-            .unwrap()
-            .1;
+        let res = interface("interface { hey: (num, num) -> num }".into()).unwrap().1;
         let num = builder::number_type();
-        let inter = builder::interface_type(&[(
-            "hey",
-            builder::function_type(&[num.clone(), num.clone()], num),
-        )]);
+        let inter = builder::interface_type(&[("hey", builder::function_type(&[num.clone(), num.clone()], num))]);
         assert_eq!(res, inter);
     }
 
     #[test]
     fn test_interface_parsing2() {
-        let res = interface("interface { hey: (Self, num) -> num }".into())
-            .unwrap()
-            .1;
+        let res = interface("interface { hey: (Self, num) -> num }".into()).unwrap().1;
         let num = builder::number_type();
         let self_t = builder::self_generic_type();
-        let inter = builder::interface_type(&[(
-            "hey",
-            builder::function_type(&[self_t, num.clone()], num),
-        )]);
+        let inter = builder::interface_type(&[("hey", builder::function_type(&[self_t, num.clone()], num))]);
         assert_eq!(res, inter);
     }
 
     #[test]
+    fn test_empty_interface_parsing() {
+        let res = interface("interface {}".into()).unwrap().1;
+        assert_eq!(res, builder::interface_type(&[]));
+    }
+
+    #[test]
     fn test_interface_parsing3() {
-        let res = interface("interface { hey: (Self) -> num }".into())
-            .unwrap()
-            .1;
+        let res = interface("interface { hey: (Self) -> num }".into()).unwrap().1;
         let num = builder::number_type();
         let self_t = builder::self_generic_type();
         let inter = builder::interface_type(&[("hey", builder::function_type(&[self_t], num))]);
@@ -1334,14 +1721,11 @@ mod tests {
     #[test]
     fn test_dataframe_parsing2() {
         let res = dataframe_type("dataframe[3]{ x: num }".into());
-        assert!(
-            res.is_ok(),
-            "dataframe type with numeric index should parse"
-        );
+        assert!(res.is_ok(), "dataframe type with numeric index should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::DataFrame, idx, body, _) => {
-                match idx.as_ref() {
+            Type::Vec(VecType::DataFrame, _, body, _) => {
+                match typ.vec_length().expect("vec length") {
                     Type::Integer(_, _) => {}
                     other => panic!("Expected Integer index, got {:?}", other),
                 }
@@ -1385,7 +1769,7 @@ mod tests {
         assert!(res.is_ok(), "dataframe with Any index should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::DataFrame, idx, _, _) => match idx.as_ref() {
+            Type::Vec(VecType::DataFrame, _, _, _) => match typ.vec_length().expect("vec length") {
                 Type::Any(_) => {}
                 other => panic!("Expected Any index, got {:?}", other),
             },
@@ -1399,7 +1783,7 @@ mod tests {
         assert!(res.is_ok(), "Vec with Any index should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::Vector, idx, _, _) => match idx.as_ref() {
+            Type::Vec(VecType::Vector, _, _, _) => match typ.vec_length().expect("vec length") {
                 Type::Any(_) => {}
                 other => panic!("Expected Any index, got {:?}", other),
             },
@@ -1413,7 +1797,7 @@ mod tests {
         assert!(res.is_ok(), "Array with Any index should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::S3, idx, _, _) => match idx.as_ref() {
+            Type::Vec(VecType::S3, _, _, _) => match typ.vec_length().expect("vec length") {
                 Type::Any(_) => {}
                 other => panic!("Expected Any index, got {:?}", other),
             },
@@ -1427,8 +1811,8 @@ mod tests {
         assert!(res.is_ok(), "dataframe without index should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::DataFrame, idx, body, _) => {
-                match idx.as_ref() {
+            Type::Vec(VecType::DataFrame, _, body, _) => {
+                match typ.vec_length().expect("vec length") {
                     Type::Any(_) => {}
                     other => panic!("Expected Any index, got {:?}", other),
                 }
@@ -1447,7 +1831,7 @@ mod tests {
         assert!(res.is_ok(), "df without index should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::DataFrame, idx, _, _) => match idx.as_ref() {
+            Type::Vec(VecType::DataFrame, _, _, _) => match typ.vec_length().expect("vec length") {
                 Type::Any(_) => {}
                 other => panic!("Expected Any index, got {:?}", other),
             },
@@ -1461,8 +1845,8 @@ mod tests {
         assert!(res.is_ok(), "Vec[type] short form should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::Vector, idx, body, _) => {
-                match idx.as_ref() {
+            Type::Vec(VecType::Vector, _, body, _) => {
+                match typ.vec_length().expect("vec length") {
                     Type::Any(_) => {}
                     other => panic!("Expected Any index, got {:?}", other),
                 }
@@ -1481,8 +1865,8 @@ mod tests {
         assert!(res.is_ok(), "[type] short form should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::S3, idx, body, _) => {
-                match idx.as_ref() {
+            Type::Vec(VecType::S3, _, body, _) => {
+                match typ.vec_length().expect("vec length") {
                     Type::Any(_) => {}
                     other => panic!("Expected Any index, got {:?}", other),
                 }
@@ -1501,8 +1885,8 @@ mod tests {
         assert!(res.is_ok(), "Array[index, type] should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::Array, idx, body, _) => {
-                match idx.as_ref() {
+            Type::Vec(VecType::Array, _, body, _) => {
+                match typ.vec_length().expect("vec length") {
                     Type::Integer(_, _) => {}
                     other => panic!("Expected Integer index, got {:?}", other),
                 }
@@ -1521,8 +1905,8 @@ mod tests {
         assert!(res.is_ok(), "Array[type] short form should parse");
         let typ = res.unwrap().1;
         match &typ {
-            Type::Vec(VecType::Array, idx, body, _) => {
-                match idx.as_ref() {
+            Type::Vec(VecType::Array, _, body, _) => {
+                match typ.vec_length().expect("vec length") {
                     Type::Any(_) => {}
                     other => panic!("Expected Any index, got {:?}", other),
                 }
@@ -1556,10 +1940,7 @@ mod tests {
     #[test]
     fn test_named_param_function_type_parses() {
         let res = ltype("(a: char) -> .None".into());
-        assert!(
-            res.is_ok(),
-            "Should parse (a: char) -> .None as a function type"
-        );
+        assert!(res.is_ok(), "Should parse (a: char) -> .None as a function type");
     }
 
     #[test]
@@ -1583,23 +1964,18 @@ mod tests {
     #[test]
     fn test_named_param_multi_args() {
         let res = ltype("(a: int, b: int) -> int".into());
-        assert!(
-            res.is_ok(),
-            "Should parse (a: int, b: int) -> int as a function type"
-        );
+        assert!(res.is_ok(), "Should parse (a: int, b: int) -> int as a function type");
     }
 
     // ==================== Generic record constructors (typeconstructor) ====================
 
     #[test]
     fn test_named_record_constructor_parses() {
-        let typ = ltype("Tibble[3]{ id: int, active: bool }".into())
-            .unwrap()
-            .1;
+        let typ = ltype("Tibble[3]{ id: int, active: bool }".into()).unwrap().1;
         match &typ {
-            Type::Vec(VecType::Named(name), idx, body, _) => {
+            Type::Vec(VecType::Named(name), _, body, _) => {
                 assert_eq!(name, "Tibble");
-                assert!(matches!(idx.as_ref(), Type::Integer(_, _)));
+                assert!(matches!(typ.vec_length(), Some(Type::Integer(_, _))));
                 match body.as_ref() {
                     Type::Record(fields, _) => assert_eq!(fields.len(), 2),
                     other => panic!("Expected Record body, got {:?}", other),
@@ -1772,6 +2148,21 @@ mod tests {
         }
     }
 
+    // ── Optional parameters in function signatures (`b?: T`) ────────────────
+
+    #[test]
+    fn test_signature_optional_param() {
+        let typ = ltype("(a: int, b?: int) -> int".into()).unwrap().1;
+        match &typ {
+            Type::Function(args, _, _) => {
+                assert_eq!(args.len(), 2);
+                assert!(!args[0].has_default());
+                assert!(args[1].has_default());
+            }
+            other => panic!("Expected Function, got {:?}", other),
+        }
+    }
+
     // ── Variadic seq-vars inside brace-delimited forms (the reported bug) ────
 
     #[test]
@@ -1818,9 +2209,7 @@ mod tests {
     #[test]
     fn test_function_type_with_variadic_tuple_params() {
         // @append: (tuple{T...}, U) -> tuple{T..., U}
-        let typ = ltype("(tuple{T...}, U) -> tuple{T..., U}".into())
-            .unwrap()
-            .1;
+        let typ = ltype("(tuple{T...}, U) -> tuple{T..., U}".into()).unwrap().1;
         assert!(
             matches!(&typ, Type::Function(params, ret, _)
                 if params.len() == 2

@@ -5,10 +5,11 @@
 file = "R/leaf.R"
 must_not_contain = "`g`.default"
 
-# Anomalie 2 : la branche type concret émet le tag #' @method.
+# Anomalie 2 : `g` n'a aucun paramètre → rien sur quoi dispatcher, donc pas de tag
+# #' @method (roxygen2 le rejette : "@method must have at least 2 words").
 [[rule]]
 file = "R/leaf.R"
-must_contain = "#' @method g"
+must_not_contain = "@method"
 
 # Anomalie 1 (positif) : le binding correct existe bien.
 [[rule]]

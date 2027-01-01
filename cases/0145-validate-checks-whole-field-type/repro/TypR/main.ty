@@ -1,0 +1,13 @@
+mod types;
+
+use types::Color;
+use types::Quantity;
+use types::Address;
+
+type Sale <- list {
+	color: Color,
+	qty: Quantity,
+	tags: [char] & length(> 0),
+	price: num | na,
+	address: Address
+};

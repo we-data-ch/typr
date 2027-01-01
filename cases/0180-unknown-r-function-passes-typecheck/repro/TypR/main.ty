@@ -1,0 +1,1 @@
+let g <- fn(x: Any): Any { is_null(x) };

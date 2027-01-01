@@ -44,20 +44,18 @@ pub enum InterfaceSatisfactionError {
 /// that lookup for every named-alias member.
 fn candidate_methods(context: &Context, concrete: &Type) -> HashSet<ArgumentType> {
     match concrete {
-        Type::Operator(TypeOperator::Intersection, ..) => {
-            match IntersectionType::try_from(concrete.clone()) {
-                Ok(flat) => flat
-                    .get_types()
-                    .iter()
-                    .filter(|member| matches!(reduce_type(context, member), Type::Record(_, _)))
-                    .flat_map(|member| match member.to_interface(context) {
-                        Type::Interface(methods, _) => methods,
-                        _ => HashSet::new(),
-                    })
-                    .collect(),
-                Err(_) => HashSet::new(),
-            }
-        }
+        Type::Operator(TypeOperator::Intersection, ..) => match IntersectionType::try_from(concrete.clone()) {
+            Ok(flat) => flat
+                .get_types()
+                .iter()
+                .filter(|member| matches!(reduce_type(context, member), Type::Record(_, _)))
+                .flat_map(|member| match member.to_interface(context) {
+                    Type::Interface(methods, _) => methods,
+                    _ => HashSet::new(),
+                })
+                .collect(),
+            Err(_) => HashSet::new(),
+        },
         _ => match concrete.to_interface(context) {
             Type::Interface(methods, _) => methods,
             _ => HashSet::new(),
@@ -81,15 +79,10 @@ pub fn check_interface_satisfaction(
     let mut missing = Vec::new();
     for required in required_methods {
         let name = required.get_argument_str();
-        match candidate_methods
-            .iter()
-            .find(|m| m.get_argument_str() == name)
-        {
+        match candidate_methods.iter().find(|m| m.get_argument_str() == name) {
             None => missing.push(name),
             Some(found) => {
-                if missing.is_empty()
-                    && !signatures_compatible(context, &required.get_type(), &found.get_type())
-                {
+                if missing.is_empty() && !signatures_compatible(context, &required.get_type(), &found.get_type()) {
                     return Err(InterfaceSatisfactionError::Incompatible(
                         name,
                         Box::new(required.get_type()),
@@ -113,7 +106,7 @@ pub fn check_interface_satisfaction(
 /// parameter — the candidate is allowed to accept a broader type) and the
 /// return type is covariant (the candidate's return must be a subtype of the
 /// required return type).
-fn signatures_compatible(context: &Context, required: &Type, found: &Type) -> bool {
+pub(crate) fn signatures_compatible(context: &Context, required: &Type, found: &Type) -> bool {
     match (required, found) {
         (Type::Function(req_args, req_ret, _), Type::Function(found_args, found_ret, _)) => {
             req_args.len() == found_args.len()
@@ -130,6 +123,8 @@ fn signatures_compatible(context: &Context, required: &Type, found: &Type) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processes::parsing::parse_from_string;
+    use crate::processes::type_checking::type_checker::TypeChecker;
     use crate::utils::builder;
 
     fn movable_methods() -> HashSet<ArgumentType> {
@@ -174,8 +169,7 @@ mod tests {
             Type::Alias("Point".to_string(), vec![], false, Default::default()),
         );
         let concrete = Type::Alias("Point".to_string(), vec![], false, Default::default());
-        let move_var =
-            crate::components::language::var::Var::from_name("move").set_type(concrete.clone());
+        let move_var = crate::components::language::var::Var::from_name("move").set_type(concrete.clone());
         let context = base.clone().push_var_type(move_var, move_fn_type, &base);
         assert!(check_interface_satisfaction(&context, &concrete, &movable_methods()).is_ok());
     }
@@ -189,10 +183,7 @@ mod tests {
         // param types must be accepted.
         let context = Context::default();
         let required = builder::function_type(
-            &[
-                builder::integer_type_default(),
-                builder::integer_type_default(),
-            ],
+            &[builder::integer_type_default(), builder::integer_type_default()],
             builder::integer_type_default(),
         );
         let found = builder::function_type(
@@ -205,14 +196,39 @@ mod tests {
     #[test]
     fn test_incompatible_param_type() {
         let context = Context::default();
-        let required =
-            builder::function_type(&[builder::any_type()], builder::integer_type_default());
-        let found = builder::function_type(
-            &[builder::integer_type_default()],
-            builder::integer_type_default(),
-        );
+        let required = builder::function_type(&[builder::any_type()], builder::integer_type_default());
+        let found = builder::function_type(&[builder::integer_type_default()], builder::integer_type_default());
         // `found` only accepts int, but the interface promises callers can
         // pass Any — found is narrower than required, so incompatible.
         assert!(!signatures_compatible(&context, &required, &found));
+    }
+
+    /// A primitive's methods keep their concrete return type when its natural
+    /// interface is derived, on both satisfaction paths (`check_interface_satisfaction`
+    /// and the `is_subtype_raw` interface arm).
+    #[test]
+    fn primitive_methods_keep_their_return_type() {
+        let context = TypeChecker::new(Context::default())
+            .typing_no_panic(&parse_from_string(
+                "@compare: (int, int) -> int;\n@eq: (bool, bool) -> bool;",
+                "t.ty",
+            ))
+            .get_context();
+        let self_type = builder::self_generic_type();
+        for (name, typ, ret) in [
+            (
+                "compare",
+                builder::integer_type_default(),
+                builder::integer_type_default(),
+            ),
+            ("eq", builder::boolean_type(), builder::boolean_type()),
+        ] {
+            let method = builder::function_type(&[self_type.clone(), self_type.clone()], ret);
+            let required: HashSet<ArgumentType> = [ArgumentType::new(name, &method)].into_iter().collect();
+            let res = check_interface_satisfaction(&context, &typ, &required);
+            assert!(res.is_ok(), "{name}: {res:?}");
+            let interface = builder::interface_type2(&[(name.to_string(), method)]);
+            assert!(typ.is_subtype_raw(&interface, &context));
+        }
     }
 }

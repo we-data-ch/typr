@@ -1,0 +1,5 @@
+- duration: int
+- from: any
+- target: char
+- time: int
+- to: any

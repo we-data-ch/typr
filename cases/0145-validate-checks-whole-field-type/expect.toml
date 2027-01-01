@@ -1,0 +1,19 @@
+# literal union, behind an imported alias
+[[rule]]
+file = "R/main.R"
+must_contain = "typr_check_enum("
+# refinement, behind an imported alias
+[[rule]]
+file = "R/main.R"
+must_contain = "typr_refine_value(x[[\"qty\"]], 0, TRUE, Inf, FALSE, \"validate_Sale\")"
+# nested record: checked structurally, no class required
+[[rule]]
+file = "R/main.R"
+must_contain = "x[[\"address\"]][[\"city\"]]"
+[[rule]]
+file = "R/main.R"
+must_not_contain = "inherits(x[[\"address\"]], \"Address\")"
+# `T | na` lets NA through
+[[rule]]
+file = "R/main.R"
+must_not_contain = "anyNA(x[[\"price\"]])"

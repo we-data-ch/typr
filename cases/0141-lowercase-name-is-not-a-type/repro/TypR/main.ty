@@ -1,0 +1,4 @@
+type Fab <- fab;
+type Rec <- list{a: strin};
+type Uni <- int | boo;
+let f <- fn(x: numbr): int { 1 };

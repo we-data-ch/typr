@@ -8,6 +8,7 @@ pub mod index;
 pub mod intersection_type;
 pub mod kind;
 pub mod module_type;
+pub mod refinement;
 pub mod tbool;
 pub mod tchar;
 pub mod tint;
@@ -29,6 +30,7 @@ use crate::components::r#type::function_type::FunctionType;
 use crate::components::r#type::intersection_type::IntersectionType;
 use crate::components::r#type::kind::Kind;
 use crate::components::r#type::module_type::ModuleType;
+use crate::components::r#type::refinement::{Interval, Length, Measure, Refinement, RefinementSet};
 use crate::components::r#type::tbool::Tbool;
 use crate::components::r#type::tchar::Tchar;
 use crate::components::r#type::tint::Tint;
@@ -44,6 +46,7 @@ use crate::components::r#type::vector_type::VecType;
 use crate::processes::parsing::operation_priority::TokenKind;
 use crate::processes::parsing::type_token::TypeToken;
 use crate::processes::parsing::types::ltype;
+use crate::processes::type_checking::closure_inference::vector_operators;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::utils::builder;
 use serde::{Deserialize, Serialize};
@@ -58,6 +61,14 @@ use std::hash::Hasher;
 thread_local! {
     static SUBTYPE_CACHE: RefCell<HashMap<(Type, Type), bool>> =
         RefCell::new(HashMap::new());
+}
+
+fn mentions_rigid(typ: &Type) -> bool {
+    let mut found = false;
+    crate::processes::type_checking::signature_normalization::visit(typ, &mut |t| {
+        found |= matches!(t, Type::Generic(name, _) if is_rigid_name(name));
+    });
+    found
 }
 
 pub fn clear_subtype_cache() {
@@ -94,13 +105,7 @@ fn to_string<T: ToString>(v: &[T]) -> String {
 
 pub fn pretty(hs: HashSet<ArgumentType>) -> String {
     hs.iter()
-        .map(|arg_typ| {
-            format!(
-                "{}: {}",
-                arg_typ.get_argument_str(),
-                arg_typ.get_type().pretty()
-            )
-        })
+        .map(|arg_typ| format!("{}: {}", arg_typ.get_argument_str(), arg_typ.get_type().pretty()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -115,7 +120,7 @@ pub enum Type {
     Generic(String, HelpData),
     IndexGen(String, HelpData),
     LabelGen(String, HelpData),
-    Vec(VecType, Box<Type>, Box<Type>, HelpData),
+    Vec(VecType, Length, Box<Type>, HelpData),
     Record(HashSet<ArgumentType>, HelpData),
     Module(Vec<ArgumentType>, Vec<String>, HelpData),
     Alias(String, Vec<Type>, bool, HelpData), //for opacity
@@ -138,11 +143,27 @@ pub enum Type {
     Null(HelpData),
     NA(HelpData),
     KindedGen(Kind, String, HelpData),
+    // Refinement types. Appended last: the std `.bin` files serialise `Type`
+    // by variant index, so existing indices must not move.
+    /// `base & properties`, in normal form (see `refinement.rs`).
+    Refined(Box<Type>, RefinementSet, HelpData),
+    /// A bare property (`length(5)`, `(> 0)`). Parser output only: it must
+    /// be folded into a `Refined` by `norm_intersection` and never survive
+    /// `reduce_type`.
+    Property(Refinement, HelpData),
+    /// `Lovable@A`: an implicit generic `A` bounded by an interface (RFC
+    /// `interface_generic_unification`). Appended last for the `.bin` layout.
+    /// Only meaningful in signatures; the id `_` is anonymous.
+    Bounded(String, Box<Type>, HelpData),
+    /// `exact list{a: int}` / `exact df[#N]{a: int}`: a closed record or data
+    /// frame (RFC `record_bound_generics`). Appended last for the `.bin` layout.
+    /// The wrapped type is always a `Record` or a `Vec(DataFrame, ..)`.
+    Exact(Box<Type>, HelpData),
 }
 
 /// Structural fallback for interface-method-set comparison: for every
 /// required method in `required`, is there a same-named method in `have`
-/// whose function type is equal *after reducing both sides*? Plain `==`/
+/// whose function type is compatible *after reducing both sides*? Plain `==`/
 /// `is_superset` on the raw `HashSet<ArgumentType>` can spuriously fail when
 /// the two signatures were reduced at different points with different
 /// recursion depth — e.g. a function exported across a module boundary
@@ -153,6 +174,15 @@ pub enum Type {
 /// a bare `Record` where the other still has the originating `Alias`.
 /// Reducing both sides here, uniformly, at comparison time removes that
 /// asymmetry regardless of how each side got to this point.
+///
+/// Signature compatibility itself is delegated to
+/// `interface_satisfaction::signatures_compatible` (contravariant params,
+/// covariant return, via `is_subtype`) rather than plain `==`: a candidate
+/// declared for a base type (`@view: (int) -> char;`) must still satisfy a
+/// `Self`-typed requirement resolved against a literal-typed concrete
+/// argument (`Self` bound to `3`, a subtype of `int`) — exact equality would
+/// reject that even though the candidate accepts every value the caller
+/// could pass.
 fn interface_methods_satisfy(
     have: &HashSet<ArgumentType>,
     required: &HashSet<ArgumentType>,
@@ -161,10 +191,32 @@ fn interface_methods_satisfy(
     required.iter().all(|req| {
         have.iter().any(|candidate| {
             candidate.get_argument_str() == req.get_argument_str()
-                && reduce_type(context, &candidate.get_type())
-                    == reduce_type(context, &req.get_type())
+                && crate::processes::type_checking::interface_satisfaction::signatures_compatible(
+                    context,
+                    &reduce_type(context, &req.get_type()),
+                    &reduce_type(context, &candidate.get_type()),
+                )
         })
     })
+}
+
+/// Field-wise record subtyping: every field required by `r2` must exist in
+/// `r1` (matched by name) with a subtype. Extra fields in `r1` are allowed —
+/// that's the width part `is_superset` already covered.
+fn record_fields_subtype(r1: &HashSet<ArgumentType>, r2: &HashSet<ArgumentType>, context: &Context) -> bool {
+    r2.iter().all(|f2| {
+        r1.iter()
+            .any(|f1| f1.get_argument() == f2.get_argument() && f1.get_type().is_subtype_raw(&f2.get_type(), context))
+    })
+}
+
+/// Field names of a record, or of the element record of a data frame.
+fn closed_field_names(t: &Type) -> Option<std::collections::BTreeSet<String>> {
+    match t {
+        Type::Record(fields, _) => Some(fields.iter().map(|f| f.get_argument_str()).collect()),
+        Type::Vec(VecType::DataFrame, _, elem, _) => closed_field_names(elem),
+        _ => None,
+    }
 }
 
 impl TypeSystem for Type {
@@ -176,7 +228,18 @@ impl TypeSystem for Type {
         reduce_type(context, self)
     }
 
+    fn reduce_bis(&self, context: &Context) -> Type {
+        reduce_type(context, self)
+    }
+
     fn is_subtype(&self, other: &Type, context: &Context) -> (bool, Option<Context>) {
+        // The cache key hashes every generic alike and `PartialEq` deems any
+        // two generics equal, so `__rigid_1 <: __rigid_0` would be answered by
+        // an unrelated earlier `T <: U`. Rigids are distinct unknowns: never
+        // cache a query that mentions one.
+        if mentions_rigid(self) || mentions_rigid(other) {
+            return (self.is_subtype_raw(other, context), None);
+        }
         let key = (self.clone(), other.clone());
         let cached = SUBTYPE_CACHE.with(|c| c.borrow().get(&key).copied());
         if let Some(result) = cached {
@@ -193,57 +256,110 @@ impl TypeSystem for Type {
     fn is_subtype_raw(&self, other: &Type, context: &Context) -> bool {
         match (self, other) {
             (Type::Empty(_), _) => true,
-            (typ1, typ2) if typ1 == typ2 => true,
+            // Rigid variables (`Lovable@A` in a body) are distinct unknowns:
+            // `PartialEq` deems any two generics equal, which must not make
+            // `__rigid_0` a subtype of `__rigid_1`.
+            (Type::Generic(a, _), Type::Generic(b, _)) if is_rigid_name(a) && is_rigid_name(b) => a == b,
+            // `PartialEq` ignores which generic sits inside a composite, so
+            // `[#N, __rigid_0] == [#N, __rigid_1]`: compare those structurally.
+            (typ1, typ2) if typ1 == typ2 && !(mentions_rigid(typ1) && mentions_rigid(typ2)) => true,
+            // `exact R` (RFC record-bound-generics): the same fields as `R`,
+            // never more. Two exact types agree on the field names and each
+            // field is a subtype; an exact type is still a record for any
+            // non-exact target; nothing non-exact is known to be closed.
+            (Type::Exact(a, _), Type::Exact(b, _)) => {
+                closed_field_names(a) == closed_field_names(b) && a.is_subtype_raw(b, context)
+            }
+            (Type::Exact(..), Type::Operator(TypeOperator::Union, t1, t2, _)) => {
+                self.is_subtype_raw(t1, context) || self.is_subtype_raw(t2, context)
+            }
+            (Type::Exact(a, _), _) => a.is_subtype_raw(other, context),
+            (Type::Operator(TypeOperator::Union, t1, t2, _), Type::Exact(..)) => {
+                t1.is_subtype_raw(other, context) && t2.is_subtype_raw(other, context)
+            }
+            (Type::Alias(_, _, false, _), Type::Exact(..)) => {
+                let reduced = self.reduce(context);
+                reduced != *self && reduced.is_subtype_raw(other, context)
+            }
+            (_, Type::Exact(..)) => false,
+            // Refined types (plan §Phase 4). Only `Proven` answers `true`: an
+            // unproven refinement is never assumed, the boundary check of
+            // Phase 5 is what turns it into a runtime obligation. These arms
+            // come before the generic `Intersection` ones, which would
+            // otherwise ask `t1 <: typ || t2 <: typ` of a bare `Property`.
+            (Type::Refined(a, ps, _), Type::Refined(b, qs, _)) => {
+                a.is_subtype_raw(b, context) && a.refinements_of().meet(ps).implies(qs)
+            }
+            (Type::Refined(a, _, _), typ) => a.is_subtype_raw(typ, context),
+            (typ, Type::Refined(b, qs, _)) => typ.is_subtype_raw(b, context) && typ.refinements_of().implies(qs),
             (Type::Operator(TypeOperator::Intersection, t1, t2, _), typ) => {
                 t1.is_subtype_raw(typ, context) || t2.is_subtype_raw(typ, context)
             }
             (_, Type::Any(_)) => true,
-            (Type::Vec(_, n1, t1, _), Type::Vec(_, n2, t2, _)) => {
-                n1.is_subtype_raw(n2, context) && t1.is_subtype_raw(t2, context)
+            (Type::Vec(k1, n1, t1, h1), Type::Vec(k2, n2, t2, h2)) => {
+                // A data frame is not a vector of records and vice versa:
+                // `df[3]{a: int}` never stands for `[3, list{a: int}]`. The
+                // other kinds (`Vec`, `Array`, `[N, T]`) stay interchangeable.
+                let kind_ok = matches!(k1, VecType::DataFrame) == matches!(k2, VecType::DataFrame);
+                let length_ok = match (n1, n2) {
+                    // Numeric ranges, or a symbolic length against a range:
+                    // interval inclusion (`[#N + 1, T] <: [T] & length(> 0)`).
+                    (_, Length::Range(_)) => n1.implies(n2),
+                    // A proper range has no index form: it never meets an
+                    // index expression.
+                    (Length::Range(_), Length::Sym(_)) if n1.as_proper_range().is_some() => false,
+                    _ => n1.to_type(h1.clone()).is_subtype_raw(&n2.to_type(h2.clone()), context),
+                };
+                kind_ok && length_ok && t1.is_subtype_raw(t2, context)
             }
+            // A function type is structural: only the arity, the parameter
+            // *types* and the return type carry meaning. Parameter names are a
+            // writing convenience — `(int) -> int` desugars to `fn(a: int) ->
+            // int`, and requiring the implementation to reuse that generated
+            // `a` would reject `fn(z: int): int { z }` for no reason.
             (Type::Function(args1, ret_typ1, _), Type::Function(args2, ret_typ2, _)) => {
-                let args1_types: Vec<(String, Type)> = args1
-                    .iter()
-                    .map(|arg| (arg.get_argument_str(), arg.get_type()))
-                    .collect();
-                let args2_types: Vec<(String, Type)> = args2
-                    .iter()
-                    .map(|arg| (arg.get_argument_str(), arg.get_type()))
-                    .collect();
-                if args1_types.len() != args2_types.len() {
-                    false
-                } else {
-                    let ret1 = (**ret_typ1).clone();
-                    let ret2 = (**ret_typ2).clone();
-                    let mut all_match = true;
-                    for (p1, p2) in args1_types.iter().zip(args2_types.iter()) {
-                        if !(p1.1.strict_subtype(&p2.1) && p1.0 == p2.0) {
-                            all_match = false;
-                            break;
-                        }
-                    }
-                    all_match && ret1.strict_subtype(&ret2)
-                }
+                // Parameters are contravariant (`g.param <: f.param` for
+                // `f <: g`), the return type covariant. Both go through the
+                // full relation, so record width, unions and refinements
+                // keep working inside a function type.
+                args1.len() == args2.len()
+                    && args1
+                        .iter()
+                        .zip(args2.iter())
+                        .all(|(p1, p2)| p2.get_type().is_subtype_raw(&p1.get_type(), context))
+                    && ret_typ1.is_subtype_raw(ret_typ2, context)
             }
             (_, Type::UnknownFunction(_)) => true,
             (Type::Interface(args1, _), Type::Interface(args2, _)) => {
-                args1 == args2
-                    || args1.is_superset(args2)
-                    || interface_methods_satisfy(args1, args2, context)
+                args1 == args2 || args1.is_superset(args2) || interface_methods_satisfy(args1, args2, context)
             }
             (typ, Type::Interface(args2, _)) => match typ.to_interface(context) {
                 Type::Interface(args1, _) => {
-                    &args1 == args2
-                        || args1.is_superset(args2)
-                        || interface_methods_satisfy(&args1, args2, context)
+                    &args1 == args2 || args1.is_superset(args2) || interface_methods_satisfy(&args1, args2, context)
                 }
                 _ => todo!(),
             },
-            // Record subtyping
-            (Type::Record(r1, _), Type::Record(r2, _)) => r1 == r2 || r1.is_superset(r2),
+            // Record subtyping: width (`r1` may carry extra fields) *and* depth
+            // (each shared field's type need only be a subtype). `is_superset`
+            // alone compares fields by equality, which makes a literal-typed
+            // field unusable against its base annotation — `:{ f0 = "a" }` has
+            // type `list{f0: "a"}` and could never satisfy `list{f0: char}`.
+            (Type::Record(r1, _), Type::Record(r2, _)) => {
+                r1 == r2 || r1.is_superset(r2) || record_fields_subtype(r1, r2, context)
+            }
             (Type::Tag(name1, body1, _h1), Type::Tag(name2, body2, _h2)) => {
                 (name1 == name2) && body1.is_subtype_raw(body2, context)
             }
+            // A rigid (`Lovable@A` in a body) is chosen by the caller: no type
+            // the body builds is known to be one. Only the rigid itself (arm
+            // above) and `Any` stand for it (cases/0128).
+            (typ, Type::Generic(b, _)) if is_rigid_name(b) => match typ {
+                Type::Any(_) => true,
+                Type::Operator(TypeOperator::Union, t1, t2, _) => {
+                    t1.is_subtype_raw(other, context) && t2.is_subtype_raw(other, context)
+                }
+                _ => false,
+            },
             // Generic subtyping
             (_, Type::Generic(_, _)) => true,
             (Type::Integer(_, _), Type::IndexGen(_, _)) => true,
@@ -253,26 +369,35 @@ impl TypeSystem for Type {
             (Type::KindedGen(k1, _, _), Type::KindedGen(k2, _, _)) => k1 == k2,
             // Params subtyping
             (Type::Params(p1, _), Type::Params(p2, _)) => {
-                p1.len() == p2.len()
-                    && p1
-                        .iter()
-                        .zip(p2.iter())
-                        .all(|(t1, t2)| t1.is_subtype_raw(t2, context))
+                p1.len() == p2.len() && p1.iter().zip(p2.iter()).all(|(t1, t2)| t1.is_subtype_raw(t2, context))
             }
             (Type::RClass(set1, _), Type::RClass(set2, _)) => set1.is_subset(set2),
-            (
-                Type::Operator(TypeOperator::Union, _t1, _t2, _),
-                Type::Operator(TypeOperator::Union, _tp1, _tp2, _),
-            ) => true, //TODO: Fix this
+            // A union is a subtype of `T` when *every* member is. Without this
+            // rule an `if`/`else` over literal-typed branches — which unions
+            // their types — could never satisfy the base annotation:
+            // `let x: num <- if (c) { 1.0 } else { 2.0 };` builds `1 | 2`, and
+            // `let x: char <- if (c) { "a" } else { "b" }` builds `"a" | "b"`.
+            (Type::Operator(TypeOperator::Union, t1, t2, _), typ) => {
+                t1.is_subtype_raw(typ, context) && t2.is_subtype_raw(typ, context)
+            }
             (typ, Type::Operator(TypeOperator::Union, t1, t2, _)) => {
                 typ.is_subtype_raw(t1, context) || typ.is_subtype_raw(t2, context)
             }
             (Type::Char(t1, _), Type::Char(t2, _)) => t1.is_subtype(t2),
-            (Type::Integer(_, _), Type::Integer(_, _)) => true,
-            (Type::Tuple(types1, _), Type::Tuple(types2, _)) => types1
-                .iter()
-                .zip(types2.iter())
-                .all(|(typ1, typ2)| typ1.is_subtype_raw(typ2, context)),
+            // Same literal-type rule as `Char`: a singleton (`true`, `3.14`)
+            // is a subtype of its base (`bool`, `num`) and of itself only.
+            (Type::Boolean(t1, _), Type::Boolean(t2, _)) => t1.is_subtype(t2),
+            (Type::Number(t1, _), Type::Number(t2, _)) => t1.is_subtype(t2),
+            (Type::Integer(t1, _), Type::Integer(t2, _)) => t1.is_subtype(t2),
+            // Same arity required: `zip` alone stops at the shorter list and
+            // would accept `tuple{int}` for `tuple{int, int}` and back.
+            (Type::Tuple(types1, _), Type::Tuple(types2, _)) => {
+                types1.len() == types2.len()
+                    && types1
+                        .iter()
+                        .zip(types2.iter())
+                        .all(|(typ1, typ2)| typ1.is_subtype_raw(typ2, context))
+            }
             // Empty tuple <: empty record (spec §3.2: tuple{} <: list{})
             (Type::Tuple(ts, _), Type::Record(fs, _)) if ts.is_empty() && fs.is_empty() => true,
             (Type::Record(fs, _), Type::Tuple(ts, _)) if fs.is_empty() && ts.is_empty() => true,
@@ -280,9 +405,7 @@ impl TypeSystem for Type {
                 typ.is_subtype_raw(t1, context) && typ.is_subtype_raw(t2, context)
             }
             // Opaque alias is subtype of original alias (e.g., Addable_ -> Addable)
-            (Type::Alias(name1, _, true, _), Type::Alias(name2, _, false, _)) => {
-                name1 == &format!("{}_", name2)
-            }
+            (Type::Alias(name1, _, true, _), Type::Alias(name2, _, false, _)) => name1 == &format!("{}_", name2),
             // Reduce non-opaque aliases before comparing
             (_, Type::Alias(_, _, false, _)) => {
                 let reduced = other.reduce(context);
@@ -330,19 +453,77 @@ impl Type {
         }
     }
 
+    /// Builds a vector type. `length` is the length slot: `Integer(n)` for a
+    /// known length, `Any` for an unsized vector, or an index generic /
+    /// index arithmetic (`#N`, `#N+1`). Every construction and every read of
+    /// that slot goes through `vec` / `vec_length` so that where
+    /// the length lives (today the `Vec` index, eventually `Measure::Length`
+    /// in a `Refined`) is decided in one place.
+    pub fn vec(kind: VecType, length: Type, elem: Type, help: HelpData) -> Type {
+        Type::Vec(kind, Length::from_type(&length), Box::new(elem), help)
+    }
+
+    /// The length of a `Vec`, `None` for any other type. Returned by value:
+    /// once the length lives in a `Refined` it has to be rebuilt on demand,
+    /// not borrowed. Cheap (an index type is a literal or a tiny tree).
+    pub fn vec_length(&self) -> Option<Type> {
+        match self {
+            Type::Vec(_, length, _, help) => Some(length.to_type(help.clone())),
+            _ => None,
+        }
+    }
+
+    /// The element type of a `Vec`.
+    pub fn vec_elem(&self) -> Option<&Type> {
+        match self {
+            Type::Vec(_, _, elem, _) => Some(elem),
+            _ => None,
+        }
+    }
+
+    /// `self` with its length slot replaced when it is a `Vec`; any other
+    /// type is returned unchanged.
+    pub fn with_vec_length(&self, length: Type) -> Type {
+        match self {
+            Type::Vec(kind, _, elem, help) => Type::vec(kind.clone(), length, (**elem).clone(), help.clone()),
+            t => t.clone(),
+        }
+    }
+
+    /// A `Vec` whose length is a proper range (`length(> 0)`) reads as
+    /// unsized; anything else is returned unchanged. For code that reasons
+    /// on the shape of a vector, which a range does not change.
+    pub fn without_length_range(self) -> Type {
+        match &self {
+            Type::Vec(kind, l, elem, help) if l.as_proper_range().is_some() => {
+                Type::Vec(kind.clone(), Length::unknown(), elem.clone(), help.clone())
+            }
+            _ => self,
+        }
+    }
+
+    /// `self` with its element type replaced when it is a `Vec`.
+    pub fn with_vec_elem(&self, elem: Type) -> Type {
+        match self {
+            Type::Vec(kind, length, _, help) => Type::Vec(kind.clone(), length.clone(), Box::new(elem), help.clone()),
+            t => t.clone(),
+        }
+    }
+
     pub fn lift(self, max_index: &(VecType, i32)) -> Type {
         match self.clone() {
-            Type::Vec(_, i, _, _) if i.equal(max_index.1) => self,
-            Type::Vec(v, _, t, h) => Type::Vec(
-                v,
-                Box::new(builder::integer_type(max_index.1)),
-                t.clone(),
-                h.clone(),
-            ),
-            t => Type::Vec(
+            Type::Vec(_, i, _, _) if i.as_known() == Some(max_index.1) => self,
+            // A parameter that already fixes a length keeps it: lifting only
+            // widens scalars and unsized vectors, it must not turn `[2, num]`
+            // into `[3, num]` to make a `[3, num]` argument fit.
+            Type::Vec(_, Length::Range(iv), _, _) if iv.as_point().is_some() => self,
+            // `length(> 0)` and the like constrain the length: not widened.
+            Type::Vec(_, i, _, _) if i.as_proper_range().is_some() => self,
+            Type::Vec(v, _, t, h) => Type::Vec(v, Length::known(max_index.1), t.clone(), h.clone()),
+            t => Type::vec(
                 max_index.0.clone(),
-                Box::new(builder::integer_type(max_index.1)),
-                Box::new(t.clone()),
+                builder::integer_type(max_index.1),
+                t.clone(),
                 t.get_help_data(),
             ),
         }
@@ -368,9 +549,7 @@ impl Type {
         } else {
             var.clone().set_type(self.clone())
         };
-        let cont = context
-            .clone()
-            .push_var_type(stored_var, self.clone(), &context);
+        let cont = context.clone().push_var_type(stored_var, self.clone(), &context);
         self.tuple(&cont)
     }
 
@@ -408,20 +587,23 @@ impl Type {
     pub fn extract_types(&self) -> Vec<Type> {
         match self {
             Type::Function(args, ret, _) => {
-                let mut sol = args.iter().map(|arg| arg.get_type()).collect::<Vec<_>>();
-                sol.push((**ret).clone());
-                sol.push(self.clone());
-                sol
-            }
-            Type::Module(argtypes, _, _) => {
-                let mut sol = argtypes
+                let mut sol = args
                     .iter()
-                    .map(|argtype| argtype.get_type())
+                    .map(|arg| arg.get_type())
+                    .chain([(**ret).clone()])
+                    .filter(|t| !matches!(t, Type::Bounded(_, bound, _) if matches!(**bound, Type::Operator(..))))
                     .collect::<Vec<_>>();
                 sol.push(self.clone());
                 sol
             }
+            Type::Module(argtypes, _, _) => {
+                let mut sol = argtypes.iter().map(|argtype| argtype.get_type()).collect::<Vec<_>>();
+                sol.push(self.clone());
+                sol
+            }
             Type::Interface(_, _) => vec![], // there is a special push for this
+            // `Add & Mul@A`: dispatched as the merged interface, has no name of its own.
+            Type::Bounded(_, bound, _) if matches!(**bound, Type::Operator(..)) => vec![],
             typ => vec![typ.clone()],
         }
     }
@@ -449,6 +631,32 @@ impl Type {
                     .collect::<Vec<_>>();
                 let new_ret = if *ret == t1 { t2 } else { *ret };
                 Type::Function(new_args, Box::new(new_ret), h)
+            }
+            _ => self,
+        }
+    }
+
+    /// Like `replace_function_types`, but substitutes only in parameter
+    /// positions. Used when deriving a concrete type's natural interface
+    /// (`to_interface`): `Self` stands for the receiver among parameters, while
+    /// a method's declared return type stays concrete. For example
+    /// `compare: (int, int) -> int` must keep returning `int`, otherwise
+    /// `compare: (Self, Self) -> Self` could not satisfy `Ord`'s
+    /// `compare: (Self, Self) -> int` (and `Self` is not a subtype of `int`).
+    pub fn replace_function_param_types(self, t1: Type, t2: Type) -> Type {
+        match self {
+            Type::Function(args, ret, h) => {
+                let new_args = args
+                    .iter()
+                    .map(|arg| {
+                        if arg.get_type() == t1 {
+                            ArgumentType::new(&arg.get_argument_str(), &t2)
+                        } else {
+                            arg.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                Type::Function(new_args, ret, h)
             }
             _ => self,
         }
@@ -486,9 +694,7 @@ impl Type {
                 let res = args
                     .iter()
                     .enumerate()
-                    .map(|(i, arg)| {
-                        format!("{}: {}", generate_arg(i), arg.get_type().to_typescript())
-                    })
+                    .map(|(i, arg)| format!("{}: {}", generate_arg(i), arg.get_type().to_typescript()))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("({}) => {}", res, ret.to_typescript())
@@ -535,9 +741,7 @@ impl Type {
                 let res = args
                     .iter()
                     .enumerate()
-                    .map(|(i, arg)| {
-                        format!("{}: {}", generate_arg(i), arg.get_type().to_typescript())
-                    })
+                    .map(|(i, arg)| format!("{}: {}", generate_arg(i), arg.get_type().to_typescript()))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("({}) => {}", res, ret.to_typescript())
@@ -564,10 +768,9 @@ impl Type {
 
     pub fn extract_generics(&self) -> Vec<Type> {
         match self {
-            Type::Generic(_, _)
-            | Type::IndexGen(_, _)
-            | Type::LabelGen(_, _)
-            | Type::KindedGen(_, _, _) => vec![self.clone()],
+            Type::Generic(_, _) | Type::IndexGen(_, _) | Type::LabelGen(_, _) | Type::KindedGen(_, _, _) => {
+                vec![self.clone()]
+            }
             Type::Function(args, ret_typ, _) => args
                 .iter()
                 .flat_map(|arg| arg.get_type().extract_generics())
@@ -575,10 +778,10 @@ impl Type {
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>(),
-            Type::Vec(_, ind, typ, _) => typ
+            Type::Vec(_, ind, typ, h) => typ
                 .extract_generics()
                 .iter()
-                .chain(ind.extract_generics().iter())
+                .chain(ind.to_type(h.clone()).extract_generics().iter())
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .cloned()
@@ -590,37 +793,34 @@ impl Type {
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>(),
-            Type::Operator(TypeOperator::Union, t1, t2, _)
-            | Type::Operator(TypeOperator::Intersection, t1, t2, _) => t1
-                .extract_generics()
-                .into_iter()
-                .chain(t2.extract_generics())
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>(),
+            Type::Operator(TypeOperator::Union, t1, t2, _) | Type::Operator(TypeOperator::Intersection, t1, t2, _) => {
+                t1.extract_generics()
+                    .into_iter()
+                    .chain(t2.extract_generics())
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            }
             Type::Tag(_, inner, _) => inner.extract_generics(),
+            Type::Refined(base, _, _) => base.extract_generics(),
             _ => vec![],
         }
     }
 
     pub fn index_calculation(&self) -> Type {
         match self {
-            Type::Operator(TypeOperator::Addition, a, b, _) => {
-                a.index_calculation().sum_index(&b.index_calculation())
-            }
+            Type::Operator(TypeOperator::Addition, a, b, _) => a.index_calculation().sum_index(&b.index_calculation()),
             Type::Operator(TypeOperator::Substraction, a, b, _) => {
                 a.index_calculation().minus_index(&b.index_calculation())
             }
             Type::Operator(TypeOperator::Multiplication, a, b, _) => {
                 a.index_calculation().mul_index(&b.index_calculation())
             }
-            Type::Operator(TypeOperator::Division, a, b, _) => {
-                a.index_calculation().div_index(&b.index_calculation())
-            }
-            Type::Vec(vtype, ind, typ, h) => Type::Vec(
+            Type::Operator(TypeOperator::Division, a, b, _) => a.index_calculation().div_index(&b.index_calculation()),
+            Type::Vec(vtype, ind, typ, h) => Type::vec(
                 vtype.clone(),
-                Box::new(ind.index_calculation()),
-                Box::new(typ.index_calculation()),
+                ind.to_type(h.clone()).index_calculation(),
+                typ.index_calculation(),
                 h.clone(),
             ),
             Type::Function(args, ret_typ, h) => {
@@ -637,10 +837,9 @@ impl Type {
     fn sum_index(&self, i: &Type) -> Type {
         match (self, i) {
             (Type::Integer(a, h), Type::Integer(b, _)) => Type::Integer(*a + *b, h.clone()),
-            (Type::Record(a, h), Type::Record(b, _)) => Type::Record(
-                a.iter().chain(b.iter()).cloned().collect::<HashSet<_>>(),
-                h.clone(),
-            ),
+            (Type::Record(a, h), Type::Record(b, _)) => {
+                Type::Record(a.iter().chain(b.iter()).cloned().collect::<HashSet<_>>(), h.clone())
+            }
             _ => Type::Operator(
                 TypeOperator::Addition,
                 Box::new(self.clone()),
@@ -672,8 +871,8 @@ impl Type {
     }
 
     pub fn get_shape(&self) -> Option<String> {
-        if let Type::Vec(_, i, t, _) = self {
-            match (*i.clone(), t.get_shape()) {
+        if let Type::Vec(_, i, t, h) = self {
+            match (i.to_type(h.clone()), t.get_shape()) {
                 (Type::IndexGen(_, _), _) => Some("dim(===)".to_string()),
                 (Type::Integer(j, _), Some(rest)) => Some(format!("{}, {}", j, rest)),
                 (Type::Integer(j, _), None) => Some(format!("{}", j)),
@@ -692,10 +891,13 @@ impl Type {
                 (**ret_ty).clone(),
                 h.clone(),
             )),
+            // RFC 0028: preloaded untyped builtins (`Position`, `t`, `Reduce`,
+            // …) carry no declared arity, so they accept any number of
+            // arguments — a single variadic `Any` parameter, returning `Any`.
             Type::UnknownFunction(h) => Some(FunctionType::new(
                 VecType::Empty,
-                vec![],
-                builder::unknown_function_type(),
+                vec![ArgumentType::new("...", &builder::any_type()).set_variadic(true)],
+                builder::any_type(),
                 h.clone(),
             )),
             _ => None,
@@ -711,7 +913,14 @@ impl Type {
     }
 
     pub fn is_boolean(&self) -> bool {
-        matches!(self, Type::Boolean(_, _))
+        match self {
+            Type::Boolean(_, _) => true,
+            // Branches of an `if` are unioned, and boolean branches now carry
+            // their literal type: `if (c) { true } else { false }` is
+            // `true | false`, which is still a perfectly good condition.
+            Type::Operator(TypeOperator::Union, t1, t2, _) => t1.is_boolean() && t2.is_boolean(),
+            _ => false,
+        }
     }
 
     pub fn dependent_type(&self, dep_typ: &Type) -> bool {
@@ -736,10 +945,7 @@ impl Type {
     pub fn is_generic(&self) -> bool {
         matches!(
             self,
-            Type::Generic(_, _)
-                | Type::IndexGen(_, _)
-                | Type::LabelGen(_, _)
-                | Type::KindedGen(_, _, _)
+            Type::Generic(_, _) | Type::IndexGen(_, _) | Type::LabelGen(_, _) | Type::KindedGen(_, _, _)
         )
     }
 
@@ -768,8 +974,45 @@ impl Type {
         }
     }
 
+    /// The refinements this type carries, read back from its structure:
+    /// the length index of a `Vec` (`[5, int]` is `[int] & length(5)`, D4),
+    /// the value of a literal, or the set of an explicit `Refined`.
+    pub fn refinements_of(&self) -> RefinementSet {
+        match self {
+            Type::Vec(_, length, _, _) => {
+                let iv = length.bounds();
+                // A symbolic length only contributes what it provably has
+                // (`#N + 1` is at least 1); `>= 0` is true of every length.
+                let informative = match length {
+                    Length::Range(_) => !iv.is_full(),
+                    Length::Sym(_) => iv != Interval::at_least(0.0),
+                };
+                if informative {
+                    RefinementSet::empty().with(Measure::Length, iv)
+                } else {
+                    RefinementSet::empty()
+                }
+            }
+            Type::Integer(Tint::Val(n), _) => RefinementSet::empty().with(Measure::Value, Interval::point(*n as f64)),
+            Type::Number(Tnum::Val(v), _) => RefinementSet::empty().with(Measure::Value, Interval::point(*v)),
+            Type::Refined(base, refs, _) => base.refinements_of().meet(refs),
+            _ => RefinementSet::empty(),
+        }
+    }
+
+    /// `self` without its explicit refinements (`int & (> 0)` gives `int`).
+    /// The length index of a `Vec` is part of its structure and is kept.
+    pub fn unrefined(&self) -> &Type {
+        match self {
+            Type::Refined(base, _, _) => base.unrefined(),
+            t => t,
+        }
+    }
+
     pub fn to_category(&self) -> TypeCategory {
         match self {
+            // A refined type dispatches like its base (`Refined <: base`).
+            Type::Refined(base, _, _) => base.to_category(),
             Type::Vec(_, _, _, _) => TypeCategory::Array,
             Type::Function(_, _, _) => TypeCategory::Function,
             Type::Record(_, _) => TypeCategory::Record,
@@ -783,6 +1026,8 @@ impl Type {
             Type::LabelGen(_, _) => TypeCategory::Generic,
             Type::IndexGen(_, _) => TypeCategory::GenericKinded(GKind::Number),
             Type::KindedGen(k, _, _) => TypeCategory::GenericKinded(GKind::from_kind(*k)),
+            Type::Bounded(_, bound, _) => bound.to_category(),
+            Type::Exact(inner, _) => inner.to_category(),
             Type::Integer(_, _) => TypeCategory::Integer,
             Type::Alias(_, _, false, _) => TypeCategory::Alias,
             Type::Alias(name, _, _, _) => TypeCategory::Opaque(name.clone()),
@@ -809,11 +1054,13 @@ impl Type {
         }
     }
 
-    // for removing litteral data for Integer and Char
+    // for removing litteral data for Integer, Char, Number and Boolean
     pub fn generalize(self) -> Type {
         match self {
             Type::Integer(Tint::Val(_), h) => Type::Integer(Tint::Unknown, h),
             Type::Char(Tchar::Val(_), h) => Type::Char(Tchar::Unknown, h),
+            Type::Number(Tnum::Val(_), h) => Type::Number(Tnum::Unknown, h),
+            Type::Boolean(Tbool::Val(_), h) => Type::Boolean(Tbool::Unknown, h),
             t => t,
         }
     }
@@ -863,6 +1110,10 @@ impl Type {
             Type::Null(h) => h.clone(),
             Type::NA(h) => h.clone(),
             Type::KindedGen(_, _, h) => h.clone(),
+            Type::Bounded(_, _, h) => h.clone(),
+            Type::Exact(_, h) => h.clone(),
+            Type::Refined(_, _, h) => h.clone(),
+            Type::Property(_, h) => h.clone(),
         }
     }
 
@@ -899,6 +1150,10 @@ impl Type {
             Type::Null(_) => Type::Null(h2),
             Type::NA(_) => Type::NA(h2),
             Type::KindedGen(k, a, _) => Type::KindedGen(k, a, h2),
+            Type::Bounded(id, b, _) => Type::Bounded(id, b, h2),
+            Type::Exact(t, _) => Type::Exact(t, h2),
+            Type::Refined(b, r, _) => Type::Refined(b, r, h2),
+            Type::Property(p, _) => Type::Property(p, h2),
         }
     }
 
@@ -916,30 +1171,11 @@ impl Type {
     pub fn to_array(&self) -> Option<Array> {
         match self {
             Type::Vec(_, t1, t2, h) => Some(Array {
-                index: (**t1).clone(),
+                index: t1.to_type(h.clone()),
                 base_type: (**t2).clone(),
                 help_data: h.clone(),
             }),
             _ => None,
-        }
-    }
-
-    pub fn to_array2(args: Vec<Type>) -> Type {
-        let h = HelpData::default();
-        if args.len() > 1 {
-            Type::Vec(
-                VecType::S3,
-                Box::new(args[0].clone()),
-                Box::new(Self::to_array2(args[1..].to_vec())),
-                h,
-            )
-        } else {
-            Type::Vec(
-                VecType::S3,
-                Box::new(args[0].clone()),
-                Box::new(builder::integer_type_default()),
-                h,
-            )
         }
     }
 
@@ -979,9 +1215,7 @@ impl Type {
     pub fn to_interface(&self, context: &Context) -> Type {
         match self {
             Type::Interface(_, _) => self.clone(),
-            Type::Function(_, _, _) => {
-                builder::interface_type(&[("_", builder::unknown_function_type())])
-            }
+            Type::Function(_, _, _) => builder::interface_type(&[("_", builder::unknown_function_type())]),
             typ => {
                 let function_signatures = context
                     .get_functions_from_type(typ)
@@ -997,9 +1231,12 @@ impl Type {
                         // the literal type the function was declared against, so
                         // it's the only reliable anchor for the Self substitution.
                         let self_type = typ2.get_first_parameter().unwrap_or_else(|| typ.clone());
-                        let replaced =
-                            typ2.replace_function_types(self_type, builder::self_generic_type());
+                        let replaced = typ2.replace_function_param_types(self_type, builder::self_generic_type());
                         (var.get_name(), replaced.normalize_fn_param_names())
+                    })
+                    .chain(match reduce_type(context, typ) {
+                        Type::Vec(kind, ..) if !matches!(kind, VecType::DataFrame) => vector_operators(context),
+                        _ => Vec::new(),
                     })
                     .collect::<Vec<_>>();
                 builder::interface_type2(&function_signatures)
@@ -1014,6 +1251,18 @@ impl Type {
             (typ1, typ2) if typ1 == typ2 => true,
             // Generic subtyping
             (_, Type::Generic(_, _)) => true,
+            // Nested function types (a callback parameter, a function-returning
+            // return type like `(int) -> ((int) -> int)`) are compared the same
+            // structural way as the top-level arm of `is_subtype_raw`: `==`
+            // would bring parameter names back into the comparison.
+            (Type::Function(args1, ret1, _), Type::Function(args2, ret2, _)) => {
+                args1.len() == args2.len()
+                    && args1
+                        .iter()
+                        .zip(args2.iter())
+                        .all(|(p1, p2)| p2.get_type().strict_subtype(&p1.get_type()))
+                    && ret1.strict_subtype(ret2)
+            }
             _ => false,
         }
     }
@@ -1021,9 +1270,7 @@ impl Type {
     pub fn get_first_function_parameter_type(&self, name: &str) -> Option<Type> {
         match self {
             Type::Module(args, _, _) => {
-                let res = args
-                    .iter()
-                    .find(|arg_typ| arg_typ.get_argument_str() == name);
+                let res = args.iter().find(|arg_typ| arg_typ.get_argument_str() == name);
                 match res {
                     Some(arg_typ) => arg_typ.get_type().get_first_parameter(),
                     _ => None,
@@ -1057,12 +1304,27 @@ impl Type {
 
     pub fn linearize(self) -> Vec<Type> {
         match self {
-            Type::Vec(_, t1, t2, _) => [*t1]
+            Type::Vec(_, t1, t2, h) => [t1.to_type(h)]
                 .iter()
                 .chain((*t2).linearize().iter())
                 .cloned()
                 .collect(),
             other => vec![other],
+        }
+    }
+
+    /// Inverse of `linearize`: rebuilds a (possibly nested) `Type::Vec` from
+    /// `[dim1, dim2, ..., base_type]`, i.e. `[dim1, [dim2, ..., base_type]]`.
+    /// Used by scalar/sub-array indexing (I3, audit_type_checking.md) to
+    /// reconstruct the *real* remaining element type instead of fabricating
+    /// one from the index values.
+    pub fn from_linear(mut dims_and_base: Vec<Type>) -> Type {
+        match dims_and_base.pop() {
+            None => builder::any_type(),
+            Some(base) => dims_and_base
+                .into_iter()
+                .rev()
+                .fold(base, |acc, dim| Type::vec(VecType::S3, dim, acc, HelpData::default())),
         }
     }
 
@@ -1090,7 +1352,11 @@ impl Type {
     /// [3, T] -> rank: 3, vector type: Array, Type T
     pub fn get_size_type(&self) -> (i32, VecType, Type) {
         match self {
-            Type::Vec(v, i, t, _) => (i.get_index().unwrap_or(0) as i32, v.clone(), (**t).clone()),
+            Type::Vec(v, i, t, h) => (
+                i.to_type(h.clone()).get_index().unwrap_or(0) as i32,
+                v.clone(),
+                (**t).clone(),
+            ),
             typ => (1, VecType::Empty, typ.clone()),
         }
     }
@@ -1110,7 +1376,7 @@ impl Type {
                 if let VecType::Named(name) = vtype {
                     acc.push((name.clone(), h.clone()));
                 }
-                idx.collect_named_constructors_into(acc);
+                idx.to_type(h.clone()).collect_named_constructors_into(acc);
                 body.collect_named_constructors_into(acc);
             }
             Type::Function(args, ret, _) => {
@@ -1121,19 +1387,13 @@ impl Type {
             Type::Record(fields, _) | Type::Interface(fields, _) => fields
                 .iter()
                 .for_each(|a| a.get_type().collect_named_constructors_into(acc)),
-            Type::Tag(_, inner, _) | Type::Multi(inner, _) => {
-                inner.collect_named_constructors_into(acc)
-            }
+            Type::Tag(_, inner, _) | Type::Multi(inner, _) => inner.collect_named_constructors_into(acc),
             Type::Operator(_, a, b, _) => {
                 a.collect_named_constructors_into(acc);
                 b.collect_named_constructors_into(acc);
             }
-            Type::Params(ts, _) | Type::Tuple(ts, _) => ts
-                .iter()
-                .for_each(|t| t.collect_named_constructors_into(acc)),
-            Type::Alias(_, params, _, _) => params
-                .iter()
-                .for_each(|t| t.collect_named_constructors_into(acc)),
+            Type::Params(ts, _) | Type::Tuple(ts, _) => ts.iter().for_each(|t| t.collect_named_constructors_into(acc)),
+            Type::Alias(_, params, _, _) => params.iter().for_each(|t| t.collect_named_constructors_into(acc)),
             _ => {}
         }
     }
@@ -1198,19 +1458,28 @@ impl PartialEq for Type {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Type::Number(n1, _), Type::Number(n2, _)) => n1 == n2,
-            (Type::Integer(_, _), Type::Integer(_, _)) => true,
+            (Type::Integer(i1, _), Type::Integer(i2, _)) => i1 == i2,
             (Type::Boolean(b1, _), Type::Boolean(b2, _)) => b1 == b2,
             (Type::Char(t1, _), Type::Char(t2, _)) => t1 == t2,
             (Type::Function(b1, c1, _), Type::Function(b2, c2, _)) => b1 == b2 && c1 == c2,
-            (Type::Generic(_, _), Type::Generic(_, _)) => true,
+            // Flexible generics are all equal (inference of untyped lambdas
+            // relies on it); a rigid is only equal to itself. This keeps `Eq`
+            // an equivalence consistent with `Hash`.
+            (Type::Generic(a, _), Type::Generic(b, _)) => match (is_rigid_name(a), is_rigid_name(b)) {
+                (false, false) => true,
+                (true, true) => a == b,
+                _ => false,
+            },
             (Type::IndexGen(_, _), Type::IndexGen(_, _)) => true,
             (Type::LabelGen(_, _), Type::LabelGen(_, _)) => true,
             (Type::KindedGen(k1, _, _), Type::KindedGen(k2, _, _)) => k1 == k2,
-            (Type::Vec(_, a1, b1, _), Type::Vec(_, a2, b2, _)) => a1 == a2 && b1 == b2,
-            (Type::Record(e1, _), Type::Record(e2, _)) => e1 == e2,
-            (Type::Alias(a1, b1, c1, _), Type::Alias(a2, b2, c2, _)) => {
-                a1 == a2 && b1 == b2 && c1 == c2
+            // Kinds are interchangeable, except that a data frame is never
+            // equal to a vector of records.
+            (Type::Vec(k1, a1, b1, _), Type::Vec(k2, a2, b2, _)) => {
+                matches!(k1, VecType::DataFrame) == matches!(k2, VecType::DataFrame) && a1 == a2 && b1 == b2
             }
+            (Type::Record(e1, _), Type::Record(e2, _)) => e1 == e2,
+            (Type::Alias(a1, b1, c1, _), Type::Alias(a2, b2, c2, _)) => a1 == a2 && b1 == b2 && c1 == c2,
             (Type::Tag(a1, b1, _), Type::Tag(a2, b2, _)) => a1 == a2 && b1 == b2,
             (Type::Interface(e1, _), Type::Interface(e2, _)) => e1 == e2,
             (Type::Params(e1, _), Type::Params(e2, _)) => e1 == e2,
@@ -1219,34 +1488,30 @@ impl PartialEq for Type {
             (Type::Multi(e1, _), Type::Multi(e2, _)) => e1 == e2,
             (Type::Tuple(e1, _), Type::Tuple(e2, _)) => e1 == e2,
             (Type::If(a1, b1, _), Type::If(a2, b2, _)) => a1 == a2 && b1 == b2,
-            (Type::Condition(a1, b1, c1, _), Type::Condition(a2, b2, c2, _)) => {
-                a1 == a2 && b1 == b2 && c1 == c2
-            }
+            (Type::Condition(a1, b1, c1, _), Type::Condition(a2, b2, c2, _)) => a1 == a2 && b1 == b2 && c1 == c2,
             (Type::In(_), Type::In(_)) => true,
             (Type::Empty(_), Type::Empty(_)) => true,
             (Type::Any(_), Type::Any(_)) => true,
-            (Type::RClass(el1, _), Type::RClass(el2, _)) => el1.difference(el2).next().is_none(),
+            (Type::RClass(el1, _), Type::RClass(el2, _)) => el1 == el2,
             (Type::Variable(s1, _), Type::Variable(s2, _)) => s1 == s2,
             (Type::Null(_), Type::Null(_)) => true,
             (Type::NA(_), Type::NA(_)) => true,
             (Type::UnknownFunction(_), Type::UnknownFunction(_)) => true,
             (Type::UnknownFunction(_), Type::Empty(_)) => true,
             (Type::Empty(_), Type::UnknownFunction(_)) => true,
-            (
-                Type::Operator(TypeOperator::Union, _, _, _),
-                Type::Operator(TypeOperator::Union, _, _, _),
-            ) => UnionType::try_from(self.clone()).ok() == UnionType::try_from(other.clone()).ok(),
+            (Type::Operator(TypeOperator::Union, _, _, _), Type::Operator(TypeOperator::Union, _, _, _)) => {
+                UnionType::try_from(self.clone()).ok() == UnionType::try_from(other.clone()).ok()
+            }
             (
                 Type::Operator(TypeOperator::Intersection, _, _, _),
                 Type::Operator(TypeOperator::Intersection, _, _, _),
-            ) => {
-                IntersectionType::try_from(self.clone()).ok()
-                    == IntersectionType::try_from(other.clone()).ok()
-            }
-            (Type::Operator(op1, a1, b1, _), Type::Operator(op2, a2, b2, _)) => {
-                op1 == op2 && a1 == a2 && b1 == b2
-            }
+            ) => IntersectionType::try_from(self.clone()).ok() == IntersectionType::try_from(other.clone()).ok(),
+            (Type::Operator(op1, a1, b1, _), Type::Operator(op2, a2, b2, _)) => op1 == op2 && a1 == a2 && b1 == b2,
             (Type::Module(a1, _, _), Type::Module(a2, _, _)) => a1 == a2,
+            (Type::Refined(b1, r1, _), Type::Refined(b2, r2, _)) => b1 == b2 && r1 == r2,
+            (Type::Property(p1, _), Type::Property(p2, _)) => p1 == p2,
+            (Type::Bounded(i1, b1, _), Type::Bounded(i2, b2, _)) => i1 == i2 && b1 == b2,
+            (Type::Exact(t1, _), Type::Exact(t2, _)) => t1 == t2,
             _ => false,
         }
     }
@@ -1260,11 +1525,7 @@ impl fmt::Display for Type {
                 write!(f, "({}) -> {}", Type::Params(p_types, h.clone()), r)
             }
             Type::Params(v, _) => {
-                let res = v
-                    .iter()
-                    .map(|x| x.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let res = v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ");
                 write!(f, "{}", res)
             }
             _ => write!(f, "{}", format(self)),
@@ -1272,6 +1533,9 @@ impl fmt::Display for Type {
     }
 }
 
+// NOTE (B-07): this is a subtype *test* in disguise, not a partial order:
+// it never returns `Greater` and is not antisymmetric. Only use it as
+// `partial_cmp(..).is_some()`; never sort or key a `BTreeMap` with `Type`.
 // main subtype
 impl PartialOrd for Type {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -1280,9 +1544,10 @@ impl PartialOrd for Type {
             (typ1, typ2) if typ1 == typ2 => Some(Ordering::Equal),
             // Array subtyping
             (_, Type::Any(_)) => Some(Ordering::Less),
-            (Type::Vec(_, n1, t1, _), Type::Vec(_, n2, t2, _)) => (n1.partial_cmp(n2).is_some()
-                && t1.partial_cmp(t2).is_some())
-            .then_some(Ordering::Less),
+            (Type::Vec(_, n1, t1, h1), Type::Vec(_, n2, t2, h2)) => {
+                (n1.to_type(h1.clone()).partial_cmp(&n2.to_type(h2.clone())).is_some() && t1.partial_cmp(t2).is_some())
+                    .then_some(Ordering::Less)
+            }
             (Type::Function(args1, ret_typ1, _), Type::Function(args2, ret_typ2, _)) => {
                 let args1_types: Vec<Type> = args1.iter().map(|arg| arg.get_type()).collect();
                 let args2_types: Vec<Type> = args2.iter().map(|arg| arg.get_type()).collect();
@@ -1307,9 +1572,7 @@ impl PartialOrd for Type {
                 (args1 == args2 || args1.is_superset(args2)).then_some(Ordering::Less)
             }
             // Record subtyping
-            (Type::Record(r1, _), Type::Record(r2, _)) => {
-                (r1 == r2 || r1.is_superset(r2)).then_some(Ordering::Less)
-            }
+            (Type::Record(r1, _), Type::Record(r2, _)) => (r1 == r2 || r1.is_superset(r2)).then_some(Ordering::Less),
 
             (Type::Tag(name1, body1, _h1), Type::Tag(name2, body2, _h2)) => {
                 ((name1 == name2) && body1.partial_cmp(body2).is_some()).then_some(Ordering::Less)
@@ -1320,42 +1583,32 @@ impl PartialOrd for Type {
             (Type::Integer(_, _), Type::IndexGen(_, _)) => Some(Ordering::Less),
             (Type::Char(_, _), Type::LabelGen(_, _)) => Some(Ordering::Less),
             (Type::IndexGen(_, _), Type::IndexGen(_, _)) => Some(Ordering::Less),
-            (concrete, Type::KindedGen(k, _, _)) if kind::type_kind(concrete) == Some(*k) => {
-                Some(Ordering::Less)
-            }
-            (Type::KindedGen(k1, _, _), Type::KindedGen(k2, _, _)) if k1 == k2 => {
-                Some(Ordering::Less)
-            }
+            (concrete, Type::KindedGen(k, _, _)) if kind::type_kind(concrete) == Some(*k) => Some(Ordering::Less),
+            (Type::KindedGen(k1, _, _), Type::KindedGen(k2, _, _)) if k1 == k2 => Some(Ordering::Less),
 
             // Params subtyping
             (Type::Params(p1, _), Type::Params(p2, _)) => (p1.len() == p2.len()
-                && p1
-                    .iter()
-                    .zip(p2.iter())
-                    .all(|(t1, t2)| t1.partial_cmp(t2).is_some()))
+                && p1.iter().zip(p2.iter()).all(|(t1, t2)| t1.partial_cmp(t2).is_some()))
             .then_some(Ordering::Less),
 
-            (Type::RClass(set1, _), Type::RClass(set2, _)) => {
-                set1.is_subset(set2).then_some(Ordering::Less)
-            }
+            (Type::RClass(set1, _), Type::RClass(set2, _)) => set1.is_subset(set2).then_some(Ordering::Less),
             (Type::Char(_, _), Type::Char(_, _)) => Some(Ordering::Less),
             (Type::Integer(_, _), Type::Integer(_, _)) => Some(Ordering::Less),
-            (Type::Tuple(types1, _), Type::Tuple(types2, _)) => types1
-                .iter()
-                .zip(types2.iter())
-                .all(|(typ1, typ2)| typ1.partial_cmp(typ2).is_some())
+            (Type::Tuple(types1, _), Type::Tuple(types2, _)) => (types1.len() == types2.len()
+                && types1
+                    .iter()
+                    .zip(types2.iter())
+                    .all(|(typ1, typ2)| typ1.partial_cmp(typ2).is_some()))
+            .then_some(Ordering::Less),
+            (typ, Type::Operator(TypeOperator::Intersection, _, _, _)) => IntersectionType::try_from(other.clone())
+                .map(|intersection| {
+                    intersection
+                        .get_types()
+                        .iter()
+                        .all(|typ2| typ.partial_cmp(typ2) == Some(Ordering::Less))
+                })
+                .unwrap_or(false)
                 .then_some(Ordering::Less),
-            (typ, Type::Operator(TypeOperator::Intersection, _, _, _)) => {
-                IntersectionType::try_from(other.clone())
-                    .map(|intersection| {
-                        intersection
-                            .get_types()
-                            .iter()
-                            .all(|typ2| typ.partial_cmp(typ2) == Some(Ordering::Less))
-                    })
-                    .unwrap_or(false)
-                    .then_some(Ordering::Less)
-            }
             _ => None,
         }
     }
@@ -1376,6 +1629,14 @@ impl Hash for Type {
             }
             Type::Char(_, _) => 3.hash(state),
             Type::Function(_, _, _) => 5.hash(state),
+            // Rigid names take part in the hash, and `PartialEq` compares them
+            // too (`k1 == k2 ⇒ hash(k1) == hash(k2)`): record fields live in
+            // `HashSet`s, so `list{a: __rigid_0}` must stay apart from
+            // `list{a: __rigid_1}`.
+            Type::Generic(name, _) if is_rigid_name(name) => {
+                6.hash(state);
+                name.hash(state);
+            }
             Type::Generic(_, _) => 6.hash(state),
             Type::IndexGen(_, _) => 7.hash(state),
             Type::LabelGen(_, _) => 8.hash(state),
@@ -1404,6 +1665,24 @@ impl Hash for Type {
             Type::KindedGen(k, _, _) => {
                 42.hash(state);
                 k.hash(state);
+            }
+            Type::Refined(base, refs, _) => {
+                43.hash(state);
+                base.hash(state);
+                refs.hash(state);
+            }
+            Type::Property(p, _) => {
+                44.hash(state);
+                p.hash(state);
+            }
+            Type::Bounded(id, bound, _) => {
+                45.hash(state);
+                id.hash(state);
+                bound.hash(state);
+            }
+            Type::Exact(inner, _) => {
+                46.hash(state);
+                inner.hash(state);
             }
         }
     }
@@ -1435,9 +1714,7 @@ impl FromStr for Type {
     type Err = ErrorStruct;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let val = ltype(s.into())
-            .map(|x| x.1)
-            .unwrap_or(builder::unknown_function_type());
+        let val = ltype(s.into()).map(|x| x.1).unwrap_or(builder::unknown_function_type());
         Ok(val)
     }
 }
@@ -1460,12 +1737,86 @@ impl From<TypeToken> for Type {
     }
 }
 
+/// Name prefix given by `Context::fresh_rigid_name`.
+pub(crate) fn is_rigid_name(name: &str) -> bool {
+    name.starts_with("__rigid_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::processes::parsing::parse;
     use crate::processes::type_checking::typing;
     use crate::utils::fluent_parser::FluentParser;
+
+    fn rec(fields: &[(&str, Type)]) -> Type {
+        let fields: Vec<(String, Type)> = fields.iter().map(|(n, t)| (n.to_string(), t.clone())).collect();
+        builder::record_type(&fields)
+    }
+
+    fn exact(t: Type) -> Type {
+        Type::Exact(Box::new(t), HelpData::default())
+    }
+
+    #[test]
+    fn test_exact_is_still_a_record() {
+        let ctx = Context::default();
+        let int = builder::integer_type_default();
+        let ab = rec(&[("a", int.clone()), ("b", builder::boolean_type())]);
+        let a = rec(&[("a", int.clone())]);
+        assert!(exact(ab.clone()).is_subtype(&ab, &ctx).0);
+        assert!(
+            exact(ab.clone()).is_subtype(&a, &ctx).0,
+            "exact keeps width subtyping towards a plain record"
+        );
+    }
+
+    #[test]
+    fn test_plain_record_is_not_exact() {
+        let ctx = Context::default();
+        let int = builder::integer_type_default();
+        let a = rec(&[("a", int.clone())]);
+        let ab = rec(&[("a", int), ("b", builder::boolean_type())]);
+        assert!(
+            !a.is_subtype(&exact(a.clone()), &ctx).0,
+            "nothing non-exact is known to be closed"
+        );
+        assert!(!ab.is_subtype(&exact(a.clone()), &ctx).0);
+    }
+
+    #[test]
+    fn test_exact_to_exact_needs_same_fields() {
+        let ctx = Context::default();
+        let int = builder::integer_type_default();
+        let a = rec(&[("a", int.clone())]);
+        let ab = rec(&[("a", int.clone()), ("b", builder::boolean_type())]);
+        assert!(
+            !exact(ab.clone()).is_subtype(&exact(a.clone()), &ctx).0,
+            "extra field 'b' is not allowed"
+        );
+        assert!(!exact(a.clone()).is_subtype(&exact(ab), &ctx).0);
+        // depth is allowed: `exact list{a: 3}` <: `exact list{a: int}`
+        let a3 = rec(&[("a", builder::integer_type(3))]);
+        assert!(exact(a3).is_subtype(&exact(a), &ctx).0);
+    }
+
+    #[test]
+    fn test_exact_union_member_and_data_frame() {
+        let ctx = Context::default();
+        let int = builder::integer_type_default();
+        let a = exact(rec(&[("a", int.clone())]));
+        let union = builder::union_type(&[a.clone(), builder::character_type_default()]);
+        assert!(a.is_subtype(&union, &ctx).0);
+        assert!(!rec(&[("a", int.clone())]).is_subtype(&union, &ctx).0);
+        let df = |cols: &[(&str, Type)]| {
+            let cols: Vec<(String, Type)> = cols.iter().map(|(n, t)| (n.to_string(), t.clone())).collect();
+            exact(builder::dataframe_type(builder::integer_type(2), &cols))
+        };
+        let a_only = df(&[("a", int.clone())]);
+        let a_b = df(&[("a", int), ("b", builder::boolean_type())]);
+        assert!(!a_b.is_subtype(&a_only, &ctx).0);
+        assert!(a_only.is_subtype(&a_only, &ctx).0);
+    }
 
     /// Regression: `extract_generics` on `Type::Function` used to chain the
     /// literal return type into the result instead of its own extracted
@@ -1480,10 +1831,7 @@ mod tests {
     #[test]
     fn test_concrete_function_type_has_no_generic() {
         let concrete_fn = builder::function_type(
-            &[
-                builder::integer_type_default(),
-                builder::integer_type_default(),
-            ],
+            &[builder::integer_type_default(), builder::integer_type_default()],
             builder::integer_type_default(),
         );
         assert!(
@@ -1500,10 +1848,7 @@ mod tests {
         let generic_t = Type::Generic("T".to_string(), HelpData::default());
         let fn_with_generic_return = builder::function_type(
             &[builder::integer_type_default()],
-            builder::array_type(
-                Type::IndexGen("N".to_string(), HelpData::default()),
-                generic_t,
-            ),
+            builder::array_type(Type::IndexGen("N".to_string(), HelpData::default()), generic_t),
         );
         assert!(
             fn_with_generic_return.has_generic(),
@@ -1537,10 +1882,7 @@ mod tests {
             TypeCategory::GenericKinded(GKind::Number)
         );
         // bare `T` and label generics stay plain Generic.
-        assert_eq!(
-            Type::Generic(n.clone(), h.clone()).to_category(),
-            TypeCategory::Generic
-        );
+        assert_eq!(Type::Generic(n.clone(), h.clone()).to_category(), TypeCategory::Generic);
         assert_eq!(Type::LabelGen(n, h).to_category(), TypeCategory::Generic);
     }
 
@@ -1564,42 +1906,34 @@ mod tests {
             ("name".to_string(), builder::character_type_default()),
             ("age".to_string(), builder::integer_type_default()),
         ]);
-        assert_eq!(person.is_subtype(&name, &Context::default()).0, true);
+        assert!(person.is_subtype(&name, &Context::default()).0);
     }
 
     #[test]
     fn test_type_subtyping1() {
         let t1 = builder::number_type();
-        assert_eq!(t1.is_subtype(&t1, &Context::default()).0, true);
+        assert!(t1.is_subtype(&t1, &Context::default()).0);
     }
 
     #[test]
     fn test_interface_and_type_subtyping1() {
-        let self_fn_type = builder::function_type(
-            &[builder::self_generic_type()],
-            builder::character_type_default(),
-        );
+        let self_fn_type = builder::function_type(&[builder::self_generic_type()], builder::character_type_default());
         let int_type = builder::integer_type_default();
-        let fn_type =
-            builder::function_type(&[int_type.clone()], builder::character_type_default());
+        let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
         let interface = builder::interface_type(&[("view", self_fn_type.clone())]);
 
         let var = Var::from_name("view").set_type(int_type.clone());
         let ctx = Context::default();
         let context = ctx.clone().push_var_type(var, fn_type, &ctx);
 
-        assert_eq!(int_type.is_subtype(&interface, &context).0, true);
+        assert!(int_type.is_subtype(&interface, &context).0);
     }
 
     #[test]
     fn test_interface_and_type_subtyping2() {
-        let self_fn_type = builder::function_type(
-            &[builder::self_generic_type()],
-            builder::character_type_default(),
-        );
+        let self_fn_type = builder::function_type(&[builder::self_generic_type()], builder::character_type_default());
         let int_type = builder::integer_type_default();
-        let fn_type =
-            builder::function_type(&[int_type.clone()], builder::character_type_default());
+        let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
         let interface = builder::interface_type(&[("view", self_fn_type.clone())]);
 
         let var = Var::from_name("view").set_type(int_type.clone());
@@ -1616,15 +1950,26 @@ mod tests {
     #[test]
     fn test_replace_function_type() {
         let int_type = builder::integer_type_default();
-        let fn_type =
-            builder::function_type(&[int_type.clone()], builder::character_type_default());
+        let fn_type = builder::function_type(std::slice::from_ref(&int_type), builder::character_type_default());
 
         let new_type = fn_type.replace_function_types(int_type, builder::self_generic_type());
         assert_eq!(
             new_type,
+            builder::function_type(&[builder::self_generic_type()], builder::character_type_default())
+        );
+    }
+
+    #[test]
+    fn test_replace_function_param_types_keeps_return() {
+        let int_type = builder::integer_type_default();
+        let fn_type = builder::function_type(&[int_type.clone(), int_type.clone()], int_type.clone());
+
+        let new_type = fn_type.replace_function_param_types(int_type, builder::self_generic_type());
+        assert_eq!(
+            new_type,
             builder::function_type(
-                &[builder::self_generic_type()],
-                builder::character_type_default()
+                &[builder::self_generic_type(), builder::self_generic_type()],
+                builder::integer_type_default()
             )
         );
     }
@@ -1650,10 +1995,7 @@ mod tests {
             .parse_type_next()
             .push("apply(v1, toto)")
             .parse_type_next();
-        assert_eq!(
-            fp.get_last_type(),
-            builder::array_type2(3, builder::boolean_type())
-        );
+        assert_eq!(fp.get_last_type(), builder::array_type2(3, builder::boolean_type()));
     }
 
     #[test]
@@ -1676,25 +2018,14 @@ mod tests {
 
     #[test]
     fn test_litteral_union_subtyping1() {
-        let my_union = builder::union_type(&[
-            builder::character_type("html"),
-            builder::character_type("h1"),
-        ]);
-        assert!(
-            builder::character_type("h1")
-                .is_subtype(&my_union, &Context::empty())
-                .0
-        );
+        let my_union = builder::union_type(&[builder::character_type("html"), builder::character_type("h1")]);
+        assert!(builder::character_type("h1").is_subtype(&my_union, &Context::empty()).0);
     }
 
     #[test]
     fn test_litteral_union_subtyping2() {
         let my_union = "\"html\" | \"h1\"".parse::<Type>().unwrap();
-        assert!(
-            builder::character_type("h1")
-                .is_subtype(&my_union, &Context::empty())
-                .0
-        );
+        assert!(builder::character_type("h1").is_subtype(&my_union, &Context::empty()).0);
     }
 
     #[test]
@@ -1711,10 +2042,7 @@ mod tests {
         let a = builder::record_type(&[("x".to_string(), builder::integer_type_default())]);
         let b = builder::record_type(&[("y".to_string(), builder::character_type_default())]);
         let inter = builder::intersection_type(&[a, b]);
-        assert!(matches!(
-            inter,
-            Type::Operator(TypeOperator::Intersection, _, _, _)
-        ));
+        assert!(matches!(inter, Type::Operator(TypeOperator::Intersection, _, _, _)));
         let pretty = inter.pretty();
         assert!(pretty.contains(" & "));
     }
@@ -1768,5 +2096,32 @@ mod tests {
         let ab = builder::union_type(&[a.clone(), b]);
         let ac = builder::union_type(&[a, c]);
         assert_ne!(ab, ac);
+    }
+
+    fn refined_int(set: RefinementSet) -> Type {
+        Type::Refined(
+            Box::new(Type::Integer(Tint::Unknown, HelpData::default())),
+            set,
+            HelpData::default(),
+        )
+    }
+    fn gt(c: f64) -> RefinementSet {
+        RefinementSet::single(&Refinement::Gt(refinement::Num::new(c)))
+    }
+
+    /// Phase 4: only a *proven* refinement makes a subtype.
+    #[test]
+    fn refined_subtyping_answers_true_only_when_proven() {
+        let ctx = Context::default();
+        let int = Type::Integer(Tint::Unknown, HelpData::default());
+        let lit = |n| Type::Integer(Tint::Val(n), HelpData::default());
+        let (pos, big) = (refined_int(gt(0.0)), refined_int(gt(5.0)));
+
+        assert!(lit(3).is_subtype(&pos, &ctx).0, "3 <: int & (> 0)");
+        assert!(!lit(-3).is_subtype(&pos, &ctx).0, "-3 is refuted");
+        assert!(!int.is_subtype(&pos, &ctx).0, "int is unknown, so not a subtype");
+        assert!(pos.is_subtype(&int, &ctx).0, "Refined <: base");
+        assert!(big.is_subtype(&pos, &ctx).0, "(> 5) implies (> 0)");
+        assert!(!pos.is_subtype(&big, &ctx).0, "(> 0) does not imply (> 5)");
     }
 }

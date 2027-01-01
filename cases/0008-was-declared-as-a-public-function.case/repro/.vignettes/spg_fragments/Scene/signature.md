@@ -1,0 +1,1 @@
+Scene(animations, background, fps, height, objects, time, width)

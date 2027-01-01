@@ -1,0 +1,1 @@
+RFC erasure, rule 3. `lapply(cs, move)` hands a TypR function to a native one. The emitted R must wrap it (`function(c) erase(move(as.Coords(c)))`). Today it emits `to_native(move.integer)`, which does not exist and fails at run time (`objet move.integer introuvable`).

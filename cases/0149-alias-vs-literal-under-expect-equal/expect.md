@@ -1,0 +1,1 @@
+RFC `rfcs/0033-erasure-at-the-native-boundary.md` (decision 0044). `a.expect_equal([1, 1])` with `a: Coords` must pass: `expect_equal.default` erases both sides (rule 4). Today it fails with `target is Coords, current is numeric`.

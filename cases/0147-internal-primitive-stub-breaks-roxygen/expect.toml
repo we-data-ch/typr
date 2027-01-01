@@ -1,0 +1,21 @@
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('names'"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('dim'"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "<- base::names"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "<- base::dim"
+[[rule]]
+file = "R/generic_functions.R"
+must_contain = "UseMethod('nrow'"
+[[rule]]
+file = "@run"
+must_not_contain = "no applicable method"
+[[rule]]
+file = "@run"
+must_contain = "\"a\" \"b\" \"c\""

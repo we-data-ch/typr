@@ -2,9 +2,12 @@ use crate::components::error_message::syntax_error::SyntaxError;
 use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::var::Var;
+use crate::components::r#type::is_rigid_name;
 use crate::components::r#type::kind::Kind;
 use crate::components::r#type::type_system::TypeSystem;
+use crate::processes::type_checking::closure_inference::instantiate_function;
 use crate::processes::type_checking::facets;
+use crate::processes::type_checking::signature_normalization;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::ArgumentType;
 use crate::processes::type_checking::HelpData;
@@ -53,26 +56,22 @@ fn collect_generic_kind_occurrences(typ: &Type, acc: &mut Vec<(String, ObservedK
                 .for_each(|a| collect_generic_kind_occurrences(&a.get_type(), acc));
             collect_generic_kind_occurrences(ret, acc);
         }
-        Type::Vec(_, idx, body, _) => {
-            collect_generic_kind_occurrences(idx, acc);
+        Type::Vec(_, _, body, _) => {
+            if let Some(length) = typ.vec_length() {
+                collect_generic_kind_occurrences(&length, acc);
+            }
             collect_generic_kind_occurrences(body, acc);
         }
         Type::Record(fields, _) | Type::Interface(fields, _) => fields
             .iter()
             .for_each(|a| collect_generic_kind_occurrences(&a.get_type(), acc)),
-        Type::Tag(_, inner, _) | Type::Multi(inner, _) => {
-            collect_generic_kind_occurrences(inner, acc)
-        }
+        Type::Tag(_, inner, _) | Type::Multi(inner, _) => collect_generic_kind_occurrences(inner, acc),
         Type::Operator(_, a, b, _) => {
             collect_generic_kind_occurrences(a, acc);
             collect_generic_kind_occurrences(b, acc);
         }
-        Type::Params(ts, _) | Type::Tuple(ts, _) => ts
-            .iter()
-            .for_each(|t| collect_generic_kind_occurrences(t, acc)),
-        Type::Alias(_, params, _, _) => params
-            .iter()
-            .for_each(|t| collect_generic_kind_occurrences(t, acc)),
+        Type::Params(ts, _) | Type::Tuple(ts, _) => ts.iter().for_each(|t| collect_generic_kind_occurrences(t, acc)),
+        Type::Alias(_, params, _, _) => params.iter().for_each(|t| collect_generic_kind_occurrences(t, acc)),
         _ => {}
     }
 }
@@ -148,17 +147,9 @@ fn check_default_params(params: &[ArgumentType], context: &Context) -> Vec<TypRE
                 let reduced_declared = reduce_type(context, &declared_type);
                 let is_bare_generic = matches!(
                     reduced_declared,
-                    Type::Generic(_, _)
-                        | Type::IndexGen(_, _)
-                        | Type::LabelGen(_, _)
-                        | Type::KindedGen(_, _, _)
+                    Type::Generic(_, _) | Type::IndexGen(_, _) | Type::LabelGen(_, _) | Type::KindedGen(_, _, _)
                 );
-                if !is_bare_generic
-                    && !default_tc
-                        .value
-                        .reduce_and_subtype(&declared_type, context)
-                        .0
-                {
+                if !is_bare_generic && !default_tc.value.reduce_and_subtype(&declared_type, context).0 {
                     errors.push(TypRError::Type(TypeError::Param(
                         declared_type,
                         default_tc.value.clone(),
@@ -179,9 +170,7 @@ fn check_default_params(params: &[ArgumentType], context: &Context) -> Vec<TypRE
 
 fn is_opaque_of(body_type: &Type, declared_ret: &Type) -> bool {
     match (body_type, declared_ret) {
-        (Type::Alias(name1, _, true, _), Type::Alias(name2, _, false, _)) => {
-            name1 == &format!("{}_", name2)
-        }
+        (Type::Alias(name1, _, true, _), Type::Alias(name2, _, false, _)) => name1 == &format!("{}_", name2),
         _ => false,
     }
 }
@@ -206,23 +195,23 @@ fn collect_interface_leaf_types(context: &Context, typ: &Type, acc: &mut Vec<Typ
                 .for_each(|a| collect_interface_leaf_types(context, &a.get_type(), acc));
             collect_interface_leaf_types(context, ret, acc);
         }
-        Type::Vec(_, idx, body, _) => {
-            collect_interface_leaf_types(context, idx, acc);
+        Type::Vec(_, _, body, _) => {
+            if let Some(length) = typ.vec_length() {
+                collect_interface_leaf_types(context, &length, acc);
+            }
             collect_interface_leaf_types(context, body, acc);
         }
         Type::Record(fields, _) => fields
             .iter()
             .for_each(|a| collect_interface_leaf_types(context, &a.get_type(), acc)),
-        Type::Tag(_, inner, _) | Type::Multi(inner, _) => {
-            collect_interface_leaf_types(context, inner, acc)
-        }
+        Type::Tag(_, inner, _) | Type::Multi(inner, _) => collect_interface_leaf_types(context, inner, acc),
         Type::Operator(_, a, b, _) => {
             collect_interface_leaf_types(context, a, acc);
             collect_interface_leaf_types(context, b, acc);
         }
-        Type::Params(ts, _) | Type::Tuple(ts, _) => ts
-            .iter()
-            .for_each(|t| collect_interface_leaf_types(context, t, acc)),
+        Type::Params(ts, _) | Type::Tuple(ts, _) => {
+            ts.iter().for_each(|t| collect_interface_leaf_types(context, t, acc))
+        }
         Type::Alias(_, params, _, _) => params
             .iter()
             .for_each(|t| collect_interface_leaf_types(context, t, acc)),
@@ -252,6 +241,96 @@ fn is_interface_return_only(params: &[ArgumentType], ret_ty: &Type, context: &Co
     !anchors.contains(&reduced_ret)
 }
 
+/// Replaces every `Generic(name)` of `subs` inside `typ` (structurally, through
+/// arrays, records, tuples, functions, tags and alias parameters).
+fn substitute_generics(typ: &Type, subs: &std::collections::HashMap<String, Type>) -> Type {
+    let go = |t: &Type| substitute_generics(t, subs);
+    let go_args = |args: &[ArgumentType]| -> Vec<ArgumentType> {
+        args.iter()
+            .map(|a| ArgumentType::new(&a.get_argument_str(), &go(&a.get_type())))
+            .collect()
+    };
+    match typ {
+        Type::Generic(name, _) => subs.get(name).cloned().unwrap_or_else(|| typ.clone()),
+        Type::Vec(vt, _, elem, h) => match typ.vec_length() {
+            Some(len) => Type::vec(vt.clone(), len, go(elem), h.clone()),
+            None => typ.clone(),
+        },
+        Type::Function(args, ret, h) => Type::Function(go_args(args), Box::new(go(ret)), h.clone()),
+        Type::Record(fields, h) => Type::Record(
+            go_args(&fields.iter().cloned().collect::<Vec<_>>())
+                .into_iter()
+                .collect(),
+            h.clone(),
+        ),
+        Type::Tuple(ts, h) => Type::Tuple(ts.iter().map(go).collect(), h.clone()),
+        Type::Tag(n, inner, h) => Type::Tag(n.clone(), Box::new(go(inner)), h.clone()),
+        Type::Multi(inner, h) => Type::Multi(Box::new(go(inner)), h.clone()),
+        Type::Refined(base, set, h) => Type::Refined(Box::new(go(base)), set.clone(), h.clone()),
+        // `[#N, T] & length(> 0)` is still an intersection before reduction.
+        Type::Operator(op, left, right, h) => Type::Operator(*op, Box::new(go(left)), Box::new(go(right)), h.clone()),
+        Type::Alias(n, params, o, h) => Type::Alias(n.clone(), params.iter().map(go).collect(), *o, h.clone()),
+        _ => typ.clone(),
+    }
+}
+
+/// The rigid standing for `id` in the body, created (with `bound` as its
+/// interface constraint) the first time the id is met.
+fn rigid_for_id(
+    ctx: &mut Context,
+    rigid_of_id: &mut std::collections::HashMap<String, String>,
+    id: &str,
+    bound: Type,
+) -> String {
+    if let Some(name) = rigid_of_id.get(id) {
+        return name.clone();
+    }
+    let (name, new_ctx) = ctx.clone().fresh_rigid_name();
+    *ctx = new_ctx.add_interface_constraint(name.clone(), reduce_type(ctx, &bound));
+    rigid_of_id.insert(id.to_string(), name.clone());
+    name
+}
+
+/// Every `Bounded(id, bound)` in `typ` becomes the rigid of `id`.
+fn replace_bounded_with_rigids(
+    ctx: &mut Context,
+    rigid_of_id: &mut std::collections::HashMap<String, String>,
+    typ: &Type,
+    h: &HelpData,
+) -> Type {
+    signature_normalization::rewrite(typ, &mut |t| match t {
+        Type::Bounded(id, bound, _) => {
+            let name = rigid_for_id(ctx, rigid_of_id, id, (**bound).clone());
+            Some(Type::Generic(name, h.clone()))
+        }
+        _ => None,
+    })
+}
+
+/// Rewrites the rigids of `typ` back to what the user wrote (`Lovable@B`, or
+/// plain `Lovable` for a bare interface) so an error never shows `__RIGID_1`.
+fn name_rigids(typ: &Type, rigid_of_id: &std::collections::HashMap<String, String>, params: &[ArgumentType]) -> Type {
+    let mut bounds: Vec<(String, Type)> = Vec::new();
+    for p in params {
+        signature_normalization::visit(&p.get_type(), &mut |t| {
+            if let Type::Bounded(id, bound, _) = t {
+                bounds.push((id.clone(), (**bound).clone()));
+            }
+        });
+    }
+    signature_normalization::rewrite(typ, &mut |t| {
+        let Type::Generic(name, h) = t else { return None };
+        let (id, _) = rigid_of_id.iter().find(|(_, rigid)| *rigid == name)?;
+        let (_, bound) = bounds.iter().find(|(b, _)| b == id)?;
+        let bare = signature_normalization::bare_interface_id(bound).as_ref() == Some(id);
+        Some(if bare {
+            bound.clone()
+        } else {
+            Type::Bounded(id.clone(), Box::new(bound.clone()), h.clone())
+        })
+    })
+}
+
 /// Check if a type is a constrained rigid generic that satisfies the declared return type.
 /// This handles the case where the body returns a rigid variable `A` and the declared return
 /// is the interface `I` that constrains `A`.
@@ -260,11 +339,85 @@ fn is_rigid_compatible(body_type: &Type, declared_ret: &Type, context: &Context)
         Type::Generic(name, _) => name,
         _ => return false,
     };
+    // A declared rigid (`Lovable@B`) is matched by that very rigid only; the
+    // bound-based rule below would let any `Lovable` rigid through.
+    if let Type::Generic(declared, _) = declared_ret {
+        if is_rigid_name(declared) {
+            return declared == name;
+        }
+    }
     let Some(interface) = context.get_interface_constraint(name) else {
         return false;
     };
     let reduced_ret = reduce_type(context, declared_ret);
     *interface == reduced_ret || interface.is_subtype_raw(&reduced_ret, context)
+}
+
+/// Shared compatibility check between a produced type and a function's declared
+/// return type — used both for the trailing (last-expression) return value in
+/// `function()` and for every `return` statement inside the body (see
+/// `Lang::Return` in `type_checking/mod.rs`, audit item C1), so an early
+/// `return` is held to the same bar as the implicit final-expression return.
+pub fn is_compatible_return_type(body_type: &Type, declared_ret: &Type, context: &Context) -> bool {
+    is_opaque_of(body_type, declared_ret)
+        || body_type.reduce_and_subtype(declared_ret, context).0
+        || is_rigid_compatible(body_type, declared_ret, context)
+        || instantiate_function(context, body_type, declared_ret)
+            .is_some_and(|function| function.reduce_and_subtype(declared_ret, context).0)
+}
+
+/// The expression whose value a body returns: its last statement.
+fn tail_expression(body: &Lang) -> &Lang {
+    match body {
+        Lang::Scope { body, .. } => body.last().map(tail_expression).unwrap_or(body_fallback()),
+        other => other,
+    }
+}
+
+fn body_fallback() -> &'static Lang {
+    static EMPTY: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| Lang::Empty(HelpData::default()))
+}
+
+/// Checks `found`, the type of the returned expression `returned`, against the
+/// type `declared` the body is held to. `written` is what the author wrote, used
+/// in the message. `None` when it is accepted.
+///
+/// A record literal is closed by construction, so it satisfies an `exact` return
+/// (record_bound_generics RFC, *exact*); a literal where the caller's record is
+/// expected gets its own error (`RecordReturnNotCaller`).
+pub fn check_return(
+    returned: &Lang,
+    found: &Type,
+    declared: &Type,
+    written: &Type,
+    context: &Context,
+) -> Option<TypRError> {
+    let closed_literal = matches!(returned, Lang::List { spreads, .. } if spreads.is_empty());
+    let closed_found = match found {
+        Type::Record(..) if closed_literal => Type::Exact(Box::new(found.clone()), found.get_help_data()),
+        _ => found.clone(),
+    };
+    if is_compatible_return_type(&closed_found, declared, context) {
+        return None;
+    }
+    let rigid_record = match declared {
+        Type::Generic(name, _) if is_rigid_name(name) => context.get_interface_constraint(name).filter(|bound| {
+            matches!(
+                bound,
+                Type::Record(..) | Type::Vec(crate::components::r#type::vector_type::VecType::DataFrame, ..)
+            )
+        }),
+        _ => None,
+    };
+    let found_plain = matches!(reduce_type(context, found), Type::Record(..));
+    Some(if rigid_record.is_some() && found_plain {
+        builder::record_return_not_caller(written, found)
+    } else if matches!(declared, Type::Exact(..)) && found_plain {
+        builder::exact_mismatch(declared, found)
+    } else {
+        builder::unmatching_return_type(written, found)
+    })
 }
 
 pub fn function(
@@ -301,10 +454,13 @@ pub fn function(
             expr.clone(),
             context.clone(),
         )
-        .with_errors(vec![TypRError::Type(TypeError::InterfaceReturnOnly(
-            ret_ty.clone(),
-        ))]);
+        .with_errors(vec![TypRError::Type(TypeError::InterfaceReturnOnly(ret_ty.clone()))]);
     }
+
+    // RFC interface_generic_unification §7.3 — `I@Id` well-formedness. Only the
+    // errors are consumed for now; the desugared signature is used from phase 3.
+    let normalized = signature_normalization::normalize_signature(context, params, ret_ty);
+    let bound_errors = normalized.errors;
 
     // RFC sigils.md §7 — intra-signature kind-consistency pass.
     let kind_consistency_errors = check_kind_consistency(params, ret_ty);
@@ -316,16 +472,9 @@ pub fn function(
     let undefined_alias_errors: Vec<TypRError> = params
         .iter()
         .flat_map(|p| {
-            crate::processes::type_checking::let_expression::collect_undefined_aliases(
-                context,
-                &p.get_type(),
-            )
+            crate::processes::type_checking::let_expression::collect_undefined_aliases(context, &p.get_type())
         })
-        .chain(
-            crate::processes::type_checking::let_expression::collect_undefined_aliases(
-                context, ret_ty,
-            ),
-        )
+        .chain(crate::processes::type_checking::let_expression::collect_undefined_aliases(context, ret_ty))
         .collect();
 
     // Build sub-context: interface parameters (including a `List & Interface`
@@ -335,52 +484,139 @@ pub fn function(
     // as the constraint, so `facets::record_facet` can still recover the
     // record side of a mixed intersection through the rigid generic.
     let mut sub_context = context.clone();
-    for arg_typ in params {
-        let param_type = arg_typ.body_type();
-        let reduced = reduce_type(&sub_context, &param_type);
-        if facets::interface_facet(&sub_context, &reduced).is_some() {
-            let (rigid_name, new_ctx) = sub_context.clone().fresh_rigid_name();
-            let rigid_type = Type::Generic(rigid_name.clone(), h.clone());
-            sub_context = new_ctx
-                .add_interface_constraint(rigid_name, reduced)
-                .push_var_type(
-                    Var::from_name(&arg_typ.get_argument_str()).set_type(rigid_type.clone()),
-                    rigid_type,
-                    &sub_context,
-                );
-        } else {
-            let var = arg_typ
-                .clone()
-                .set_type(param_type.clone())
-                .to_var(&sub_context);
-            sub_context = sub_context
-                .clone()
-                .push_var_type(var, param_type.clone(), &sub_context);
+    // D4: one rigid per `I@Id` identifier (a bare `I` being `I@I`), so two
+    // parameters sharing an id share their rigid, and distinct ids stay distinct.
+    let mut rigid_of_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // A generic written in a parameter type (`fn(a: T, b: U): T`, `[#N, T]`) is
+    // an empty-interface rigid: opaque in the body, one per name, so `T` and `U`
+    // cannot be mixed up. Nested occurrences (`[#N, T]`, the return type) are
+    // rewritten to the same rigid below.
+    let mut generic_rigids: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
+    for arg_typ in params.iter().filter(|a| !a.is_variadic()) {
+        let mut names: Vec<String> = arg_typ
+            .body_type()
+            .extract_generics()
+            .into_iter()
+            .filter_map(|g| match g {
+                Type::Generic(name, _) => Some(name),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        for name in names {
+            if name != "Self" && !is_rigid_name(&name) && !generic_rigids.contains_key(&name) {
+                let (rigid, new_ctx) = sub_context.clone().fresh_rigid_name();
+                sub_context =
+                    new_ctx.add_interface_constraint(rigid.clone(), Type::Interface(Default::default(), h.clone()));
+                generic_rigids.insert(name, Type::Generic(rigid, h.clone()));
+            }
         }
     }
+    for (arg_typ, normalized_param) in params.iter().zip(normalized.params.iter()) {
+        // `Lovable@A` is typed through its bound; the id only decides sharing.
+        let param_type = match arg_typ.body_type() {
+            Type::Bounded(_, bound, _) => *bound,
+            other => other,
+        };
+        let param_type = if generic_rigids.is_empty() {
+            param_type
+        } else {
+            substitute_generics(&param_type, &generic_rigids)
+        };
+        let reduced = reduce_type(&sub_context, &param_type);
+        let already_rigid = matches!(&param_type, Type::Generic(n, _) if is_rigid_name(n));
+        if already_rigid {
+            let var = arg_typ.clone().set_type(param_type.clone()).to_var(&sub_context);
+            sub_context = sub_context.clone().push_var_type(var, param_type.clone(), &sub_context);
+        } else if facets::interface_facet(&sub_context, &reduced).is_some() {
+            let id = match normalized_param.get_type() {
+                Type::Bounded(id, _, _) if !arg_typ.is_variadic() => Some(id),
+                _ => None,
+            };
+            let rigid_name = match id {
+                Some(id) => rigid_for_id(&mut sub_context, &mut rigid_of_id, &id, reduced),
+                None => {
+                    let (name, new_ctx) = sub_context.clone().fresh_rigid_name();
+                    sub_context = new_ctx.add_interface_constraint(name.clone(), reduced);
+                    name
+                }
+            };
+            let rigid_type = Type::Generic(rigid_name, h.clone());
+            sub_context = sub_context.clone().push_var_type(
+                Var::from_name(&arg_typ.get_argument_str()).set_type(rigid_type.clone()),
+                rigid_type,
+                &sub_context,
+            );
+        } else if !arg_typ.is_variadic() && signature_normalization::has_bounded(&normalized_param.get_type()) {
+            // `[#N, Lovable@A]`, `tuple{Lovable@A, T}`: the bound sits below the
+            // top, so the parameter keeps its shape with a rigid at each `@Id`.
+            let nested =
+                replace_bounded_with_rigids(&mut sub_context, &mut rigid_of_id, &normalized_param.get_type(), h);
+            let var = arg_typ.clone().set_type(nested.clone()).to_var(&sub_context);
+            sub_context = sub_context.clone().push_var_type(var, nested, &sub_context);
+        } else {
+            let var = arg_typ.clone().set_type(param_type.clone()).to_var(&sub_context);
+            sub_context = sub_context.clone().push_var_type(var, param_type.clone(), &sub_context);
+        }
+    }
+
+    // A return type `Lovable@B` (or `tuple{Lovable@B, …}`) is held to the rigid
+    // of `B`, not to any rigid whose bound is `Lovable`.
+    let checked_ret = if signature_normalization::has_bounded(&normalized.ret) {
+        replace_bounded_with_rigids(&mut sub_context, &mut rigid_of_id, &normalized.ret, h)
+    } else if generic_rigids.is_empty() {
+        ret_ty.clone()
+    } else {
+        substitute_generics(ret_ty, &generic_rigids)
+    };
 
     // `Self:{ ... }` (generic_constructor.md §4.1): bind `Self` to whatever
     // type the first parameter ended up with in `sub_context` (the declared
     // type, or a fresh rigid generic for an interface param), so it's only
     // valid for the duration of typing this body.
     if let Some(first_param) = params.first() {
-        if let Ok(first_type) =
-            sub_context.get_type_from_variable(&Var::from_name(&first_param.get_argument_str()))
-        {
+        if let Ok(first_type) = sub_context.get_type_from_variable(&Var::from_name(&first_param.get_argument_str())) {
             sub_context = sub_context.set_self_type(Some(first_type));
         }
     }
 
+    // C1 (audit_type_checking.md): thread the declared return type through so
+    // every early `return` inside the body — not just the trailing expression
+    // — gets checked against it (see `Lang::Return` in `type_checking/mod.rs`).
+    sub_context = sub_context
+        .set_expected_return_type(Some(checked_ret.clone()))
+        .set_return_position(true);
+
     let body_type = body.typing(&sub_context);
     let mut errors = body_type.errors;
+    errors.extend(bound_errors);
     errors.extend(kind_consistency_errors);
     errors.extend(default_param_errors);
     errors.extend(undefined_alias_errors);
-    let is_compatible = is_opaque_of(&body_type.value, ret_ty)
-        || body_type.value.reduce_and_subtype(ret_ty, &sub_context).0
-        || is_rigid_compatible(&body_type.value, ret_ty, &sub_context);
-    (!is_compatible)
-        .then(|| errors.push(builder::unmatching_return_type(ret_ty, &body_type.value)));
+    let tail_error = check_return(
+        tail_expression(body),
+        &body_type.value,
+        &checked_ret,
+        ret_ty,
+        &sub_context,
+    );
+    if let Some(error) = tail_error {
+        let error = if matches!(error, TypRError::Type(TypeError::UnmatchingReturnType(..))) {
+            let found = name_rigids(&body_type.value, &rigid_of_id, &normalized.params);
+            let back: std::collections::HashMap<String, Type> = generic_rigids
+                .iter()
+                .filter_map(|(name, rigid)| match rigid {
+                    Type::Generic(r, _) => Some((r.clone(), Type::Generic(name.clone(), h.clone()))),
+                    _ => None,
+                })
+                .collect();
+            let found = substitute_generics(&found, &back);
+            builder::unmatching_return_type(ret_ty, &found)
+        } else {
+            error
+        };
+        errors.push(error);
+    }
     // Structural types registered on the fly while typing the body (e.g. the
     // `ArrayN` alias created by an inline `expr as! [T]` cast) must survive
     // into the outer context: the transpiler resolves them there to emit the
@@ -424,14 +660,10 @@ mod tests {
     /// should type-check successfully when the body calls that method.
     #[test]
     fn test_function_with_interface_param_single_method() {
-        let res = FluentParser::new()
-            .check_typing("fn(x: interface { view: (Self) -> char }): char { view(x) }");
+        let res = FluentParser::new().check_typing("fn(x: interface { view: (Self) -> char }): char { view(x) }");
         let interface = builder::interface_type(&[(
             "view",
-            builder::function_type(
-                &[builder::self_generic_type()],
-                builder::character_type_default(),
-            ),
+            builder::function_type(&[builder::self_generic_type()], builder::character_type_default()),
         )]);
         let expected = Type::Function(
             vec![ArgumentType::new("x", &interface)],
@@ -446,23 +678,15 @@ mod tests {
     #[test]
     fn test_function_with_interface_param_multiple_methods() {
         let res = FluentParser::new()
-            .check_typing(
-                "fn(x: interface { to_char: (Self) -> char, to_int: (Self) -> int }): char { to_char(x) }"
-            );
+            .check_typing("fn(x: interface { to_char: (Self) -> char, to_int: (Self) -> int }): char { to_char(x) }");
         let interface = builder::interface_type(&[
             (
                 "to_char",
-                builder::function_type(
-                    &[builder::self_generic_type()],
-                    builder::character_type_default(),
-                ),
+                builder::function_type(&[builder::self_generic_type()], builder::character_type_default()),
             ),
             (
                 "to_int",
-                builder::function_type(
-                    &[builder::self_generic_type()],
-                    builder::integer_type_default(),
-                ),
+                builder::function_type(&[builder::self_generic_type()], builder::integer_type_default()),
             ),
         ]);
         let expected = Type::Function(
@@ -499,10 +723,7 @@ mod tests {
         // This should produce an error
         let interface = builder::interface_type(&[(
             "view",
-            builder::function_type(
-                &[builder::self_generic_type()],
-                builder::character_type_default(),
-            ),
+            builder::function_type(&[builder::self_generic_type()], builder::character_type_default()),
         )]);
         let expected = Type::Function(
             vec![ArgumentType::new("x", &interface)],
@@ -515,14 +736,11 @@ mod tests {
     /// A function with an interface parameter alongside a regular parameter.
     #[test]
     fn test_function_with_interface_and_regular_params() {
-        let res = FluentParser::new()
-            .check_typing("fn(x: interface { view: (Self) -> char }, y: int): char { view(x) }");
+        let res =
+            FluentParser::new().check_typing("fn(x: interface { view: (Self) -> char }, y: int): char { view(x) }");
         let interface = builder::interface_type(&[(
             "view",
-            builder::function_type(
-                &[builder::self_generic_type()],
-                builder::character_type_default(),
-            ),
+            builder::function_type(&[builder::self_generic_type()], builder::character_type_default()),
         )]);
         let expected = Type::Function(
             vec![
@@ -540,15 +758,11 @@ mod tests {
     /// preserving other parameter types.
     #[test]
     fn test_function_with_interface_multi_param_method() {
-        let res = FluentParser::new()
-            .check_typing("fn(x: interface { add: (Self, int) -> Self }): int { 5 }");
+        let res = FluentParser::new().check_typing("fn(x: interface { add: (Self, int) -> Self }): int { 5 }");
         let interface = builder::interface_type(&[(
             "add",
             builder::function_type(
-                &[
-                    builder::self_generic_type(),
-                    builder::integer_type_default(),
-                ],
+                &[builder::self_generic_type(), builder::integer_type_default()],
                 builder::self_generic_type(),
             ),
         )]);
@@ -577,14 +791,10 @@ mod tests {
     /// in one of its methods. The body calls the method and returns the result.
     #[test]
     fn test_function_with_interface_self_return() {
-        let res = FluentParser::new()
-            .check_typing("fn(x: interface { identity: (Self) -> Self }): int { 5 }");
+        let res = FluentParser::new().check_typing("fn(x: interface { identity: (Self) -> Self }): int { 5 }");
         let interface = builder::interface_type(&[(
             "identity",
-            builder::function_type(
-                &[builder::self_generic_type()],
-                builder::self_generic_type(),
-            ),
+            builder::function_type(&[builder::self_generic_type()], builder::self_generic_type()),
         )]);
         let expected = Type::Function(
             vec![ArgumentType::new("x", &interface)],
@@ -628,7 +838,7 @@ mod tests {
             .type_next();
         // With a named alias, the function type uses Alias("Addable") not the expanded Interface
         let addable = Type::Alias("Addable".to_string(), vec![], false, HelpData::default());
-        let expected = builder::function_type(&[addable.clone()], addable);
+        let expected = builder::function_type(std::slice::from_ref(&addable), addable.clone());
         assert_eq!(fp.get_last_type(), expected);
     }
 
@@ -642,8 +852,7 @@ mod tests {
         use crate::processes::type_checking::type_checker::TypeChecker;
 
         // First, parse and type-check the type alias
-        let code1 =
-            parse2("type Addable <- interface { `+`: (Self, Self) -> Self };".into()).unwrap();
+        let code1 = parse2("type Addable <- interface { `+`: (Self, Self) -> Self };".into()).unwrap();
         let tc = TypeChecker::new(Context::empty()).typing_no_panic(&code1);
 
         // Then parse and type-check the function
@@ -668,17 +877,11 @@ mod tests {
         use crate::components::context::Context;
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
-        let code = parse2(
-            "fn(o: Option<int>, f: (int) -> int): int { match o { .Some(x) => f(x), .None => 0 } }"
-                .into(),
-        )
-        .unwrap();
+        let code =
+            parse2("fn(o: Option<int>, f: (int) -> int): int { match o { .Some(x) => f(x), .None => 0 } }".into())
+                .unwrap();
         let tc = TypeChecker::new(Context::default()).typing_no_panic(&code);
-        assert!(
-            !tc.has_errors(),
-            "Expected no type errors, got: {:?}",
-            tc.get_errors()
-        );
+        assert!(!tc.has_errors(), "Expected no type errors, got: {:?}", tc.get_errors());
     }
 
     /// A parameter typed `list { ... } & interface { ... }` should support
@@ -690,16 +893,9 @@ mod tests {
         use crate::components::context::Context;
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
-        let code = parse2(
-            "fn(v: list { x: int } & interface { view: (Self) -> char }): int { v$x }".into(),
-        )
-        .unwrap();
+        let code = parse2("fn(v: list { x: int } & interface { view: (Self) -> char }): int { v$x }".into()).unwrap();
         let tc = TypeChecker::new(Context::default()).typing_no_panic(&code);
-        assert!(
-            !tc.has_errors(),
-            "Expected no type errors, got: {:?}",
-            tc.get_errors()
-        );
+        assert!(!tc.has_errors(), "Expected no type errors, got: {:?}", tc.get_errors());
     }
 
     #[test]
@@ -707,16 +903,10 @@ mod tests {
         use crate::components::context::Context;
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
-        let code = parse2(
-            "fn(v: list { x: int } & interface { view: (Self) -> char }): char { view(v) }".into(),
-        )
-        .unwrap();
+        let code =
+            parse2("fn(v: list { x: int } & interface { view: (Self) -> char }): char { view(v) }".into()).unwrap();
         let tc = TypeChecker::new(Context::default()).typing_no_panic(&code);
-        assert!(
-            !tc.has_errors(),
-            "Expected no type errors, got: {:?}",
-            tc.get_errors()
-        );
+        assert!(!tc.has_errors(), "Expected no type errors, got: {:?}", tc.get_errors());
     }
 
     #[test]
@@ -725,16 +915,11 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
         let code = parse2(
-            "fn(v: list { x: int } & interface { view: (Self) -> char }): char { let n <- v$x; view(v) }"
-                .into(),
+            "fn(v: list { x: int } & interface { view: (Self) -> char }): char { let n <- v$x; view(v) }".into(),
         )
         .unwrap();
         let tc = TypeChecker::new(Context::default()).typing_no_panic(&code);
-        assert!(
-            !tc.has_errors(),
-            "Expected no type errors, got: {:?}",
-            tc.get_errors()
-        );
+        assert!(!tc.has_errors(), "Expected no type errors, got: {:?}", tc.get_errors());
     }
 
     #[test]
@@ -746,10 +931,7 @@ mod tests {
         use crate::processes::type_checking::type_checker::TypeChecker;
         let code = parse2("fn(): Any {}".into()).unwrap();
         let tc = TypeChecker::new(Context::empty()).typing_no_panic(&code);
-        assert!(
-            tc.has_errors(),
-            "Expected at least one error for empty function body"
-        );
+        assert!(tc.has_errors(), "Expected at least one error for empty function body");
         let errors = tc.get_errors();
         assert!(
             errors
@@ -841,10 +1023,7 @@ mod tests {
         use crate::processes::type_checking::type_checker::TypeChecker;
         let code = parse2("fn(a: %R, b: @R): %R { a }".into()).unwrap();
         let tc = TypeChecker::new(Context::default()).typing_no_panic(&code);
-        assert!(
-            tc.has_errors(),
-            "Expected a kind-conflict error for %R vs @R"
-        );
+        assert!(tc.has_errors(), "Expected a kind-conflict error for %R vs @R");
     }
 
     #[test]
@@ -877,19 +1056,11 @@ mod tests {
 
         let code1 = parse2("let f <- fn(...xs: num): num { sum(xs) };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::default()).typing_no_panic(&code1);
-        assert!(
-            !tc1.has_errors(),
-            "variadic decl errors: {:?}",
-            tc1.get_errors()
-        );
+        assert!(!tc1.has_errors(), "variadic decl errors: {:?}", tc1.get_errors());
 
         let code2 = parse2("f(1.0, 2.0, 3.0)".into()).unwrap();
         let tc2 = tc1.typing_no_panic(&code2);
-        assert!(
-            !tc2.has_errors(),
-            "variadic call errors: {:?}",
-            tc2.get_errors()
-        );
+        assert!(!tc2.has_errors(), "variadic call errors: {:?}", tc2.get_errors());
     }
 
     #[test]
@@ -930,9 +1101,7 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
 
-        let code1 =
-            parse2("let concat <- fn(sep: char, ...args: char): [#N, char] { args };".into())
-                .unwrap();
+        let code1 = parse2("let concat <- fn(sep: char, ...args: char): [#N, char] { args };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::default()).typing_no_panic(&code1);
         assert!(
             !tc1.has_errors(),
@@ -998,11 +1167,7 @@ mod tests {
 
         let code3 = parse2("f(1, 2)".into()).unwrap();
         let tc3 = tc1.typing_no_panic(&code3);
-        assert!(
-            !tc3.has_errors(),
-            "call with all args errors: {:?}",
-            tc3.get_errors()
-        );
+        assert!(!tc3.has_errors(), "call with all args errors: {:?}", tc3.get_errors());
     }
 
     #[test]
@@ -1017,11 +1182,7 @@ mod tests {
 
         let code2 = parse2("f()".into()).unwrap();
         let tc2 = tc1.typing_no_panic(&code2);
-        assert!(
-            !tc2.has_errors(),
-            "zero-arg call errors: {:?}",
-            tc2.get_errors()
-        );
+        assert!(!tc2.has_errors(), "zero-arg call errors: {:?}", tc2.get_errors());
     }
 
     #[test]
@@ -1044,7 +1205,7 @@ mod tests {
         let tc2 = tc1.typing_no_panic(&code2);
         assert!(
             tc2.has_errors(),
-            "expected FunctionNotFound for too-few-args call with no default"
+            "expected NoMatchingSignature for too-few-args call with no default"
         );
     }
 
@@ -1100,20 +1261,14 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
 
-        let code1 =
-            parse2("type Character <- list { name: char, attack: int, health: int };".into())
-                .unwrap();
+        let code1 = parse2("type Character <- list { name: char, attack: int, health: int };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::default()).typing_no_panic(&code1);
 
         let code2 = parse2(
             "let new_character <- fn(name: char, attack: int, health: int): Character { list(name=name, attack=attack, health=health) };".into()
         ).unwrap();
         let tc2 = tc1.typing_no_panic(&code2);
-        assert!(
-            !tc2.has_errors(),
-            "Expected no errors, got: {:?}",
-            tc2.get_errors()
-        );
+        assert!(!tc2.has_errors(), "Expected no errors, got: {:?}", tc2.get_errors());
     }
 
     // =====================================================================
@@ -1130,8 +1285,7 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
 
-        let code1 =
-            parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
+        let code1 = parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::empty()).typing_no_panic(&code1);
 
         let code2 = parse2("fn(): Incrementable { ... }".into()).unwrap();
@@ -1157,8 +1311,7 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
 
-        let code1 =
-            parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
+        let code1 = parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::empty()).typing_no_panic(&code1);
 
         let code2 = parse2("fn(x: int): Incrementable { ... }".into()).unwrap();
@@ -1184,8 +1337,7 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
 
-        let code1 =
-            parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
+        let code1 = parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::empty()).typing_no_panic(&code1);
 
         let code2 = parse2("fn(i: Incrementable): Incrementable { i.incr() }".into()).unwrap();
@@ -1212,12 +1364,10 @@ mod tests {
         use crate::processes::parsing::parse2;
         use crate::processes::type_checking::type_checker::TypeChecker;
 
-        let code1 =
-            parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
+        let code1 = parse2("type Incrementable <- interface { incr: (Self) -> Self };".into()).unwrap();
         let tc1 = TypeChecker::new(Context::empty()).typing_no_panic(&code1);
 
-        let code2 =
-            parse2("fn(items: [Incrementable]): Incrementable { items[0] }".into()).unwrap();
+        let code2 = parse2("fn(items: [Incrementable]): Incrementable { items[0] }".into()).unwrap();
         let tc2 = tc1.typing_no_panic(&code2);
 
         assert!(
@@ -1227,5 +1377,81 @@ mod tests {
             "Should not have InterfaceReturnOnly error, got: {:?}",
             tc2.get_errors()
         );
+    }
+
+    // =====================================================================
+    // `I@Id` in the body (interface_generic_unification, phase 3)
+    // =====================================================================
+
+    /// Type-checks the interface declarations followed by `src` (one source, as
+    /// the CLI does); true when it is error-free.
+    fn body_is_ok(src: &str) -> bool {
+        use crate::components::context::Context;
+        use crate::processes::parsing::parse2;
+        use crate::processes::type_checking::type_checker::TypeChecker;
+
+        let program = format!(
+            "type Lovable <- interface {{ love: (Self) -> char }};\n\
+             type Same <- interface {{ same: (Self, Self) -> bool }};\n\
+             type Cat <- list {{ name: char }};\n\
+             let love <- fn(c: Cat): char {{ \"meow\" }};\n\
+             let same <- fn(a: Cat, b: Cat): bool {{ true }};\n\
+             let f <- {src};"
+        );
+        let tc = TypeChecker::new(Context::default())
+            .typing_no_panic(&crate::processes::parsing::parse_from_string(&program, "t.ty"));
+        !tc.has_errors()
+    }
+
+    #[test]
+    fn test_bound_return_follows_its_own_id() {
+        assert!(body_is_ok("fn(a: Lovable@A, b: Lovable@B): Lovable@B { b }"));
+        assert!(body_is_ok("fn(a: Lovable@A, b: Lovable@B): Lovable@A { a }"));
+    }
+
+    #[test]
+    fn test_bound_return_rejects_another_id() {
+        assert!(!body_is_ok("fn(a: Lovable@A, b: Lovable@B): Lovable@A { b }"));
+        assert!(!body_is_ok("fn(a: Lovable@A, b: Lovable@B): Lovable@B { a }"));
+    }
+
+    #[test]
+    fn test_bound_methods_are_callable_on_distinct_ids() {
+        assert!(body_is_ok(
+            "fn(a: Lovable@A, b: Lovable@B): bool { a.love() == b.love() }"
+        ));
+    }
+
+    #[test]
+    fn test_self_self_method_needs_a_shared_id() {
+        assert!(!body_is_ok("fn(a: Same@A, b: Same@B): bool { a.same(b) }"));
+        assert!(body_is_ok("fn(a: Same@A, b: Same@A): bool { a.same(b) }"));
+        // D3-A: two bare occurrences of an interface share one variable.
+        assert!(body_is_ok("fn(a: Same, b: Same): bool { a.same(b) }"));
+    }
+
+    #[test]
+    fn test_bare_interface_return_is_tied_to_the_shared_variable() {
+        assert!(body_is_ok("fn(a: Lovable, b: Lovable): Lovable { b }"));
+    }
+
+    // A bare generic written as a whole parameter type is an empty-interface rigid.
+    #[test]
+    fn test_bare_generics_are_rigid_in_the_body() {
+        assert!(body_is_ok("fn(a: T, b: U): T { a }"));
+        assert!(body_is_ok("fn(a: T, b: U): list { a: T, b: U } { list(a = a, b = b) }"));
+        assert!(!body_is_ok("fn(a: T, b: U): T { b }"));
+        assert!(!body_is_ok(
+            "fn(a: T, b: U): list { a: U, b: T } { list(a = a, b = b) }"
+        ));
+        assert!(!body_is_ok("fn(x: T): T { x + 1 }"));
+    }
+
+    #[test]
+    fn test_nested_generics_are_rigid_in_the_body() {
+        assert!(body_is_ok("fn(a: [#N, T]): [#N, T] { a }"));
+        assert!(body_is_ok("fn(a: [#N, T], b: U): U { b }"));
+        assert!(!body_is_ok("fn(a: [#N, T], b: U): T { b }"));
+        assert!(!body_is_ok("fn(a: [#N, T], b: [#N, U]): [#N, T] { b }"));
     }
 }

@@ -1,10 +1,4 @@
-#![allow(
-    dead_code,
-    unused_variables,
-    unused_imports,
-    unreachable_code,
-    unused_assignments
-)]
+#![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 
 use crate::components::error_message::help_data::HelpData;
 use crate::components::error_message::type_error::TypeError;
@@ -57,17 +51,11 @@ pub fn character_type_default() -> Type {
 }
 
 pub fn number_type() -> Type {
-    Type::Number(
-        crate::components::r#type::tnumber::Tnum::Unknown,
-        HelpData::default(),
-    )
+    Type::Number(crate::components::r#type::tnumber::Tnum::Unknown, HelpData::default())
 }
 
 pub fn boolean_type() -> Type {
-    Type::Boolean(
-        crate::components::r#type::tbool::Tbool::Unknown,
-        HelpData::default(),
-    )
+    Type::Boolean(crate::components::r#type::tbool::Tbool::Unknown, HelpData::default())
 }
 
 pub fn record_type(params: &[(String, Type)]) -> Type {
@@ -95,12 +83,12 @@ pub fn tuple_type(types: &[Type]) -> Type {
 }
 
 pub fn array_type(i: Type, t: Type) -> Type {
-    Type::Vec(VecType::S3, Box::new(i), Box::new(t), HelpData::default())
+    Type::vec(VecType::S3, i, t, HelpData::default())
 }
 
 pub fn array_type2(i: i32, t: Type) -> Type {
     let i2 = integer_type(i);
-    Type::Vec(VecType::S3, Box::new(i2), Box::new(t), HelpData::default())
+    Type::vec(VecType::S3, i2, t, HelpData::default())
 }
 
 pub fn dataframe_type(i: Type, columns: &[(String, Type)]) -> Type {
@@ -108,10 +96,10 @@ pub fn dataframe_type(i: Type, columns: &[(String, Type)]) -> Type {
         .iter()
         .map(|param| ArgumentType::from(param.to_owned()))
         .collect::<HashSet<_>>();
-    Type::Vec(
+    Type::vec(
         VecType::DataFrame,
-        Box::new(i),
-        Box::new(Type::Record(fields, HelpData::default())),
+        i,
+        Type::Record(fields, HelpData::default()),
         HelpData::default(),
     )
 }
@@ -169,14 +157,7 @@ pub fn union_type(types: &[Type]) -> Type {
     types
         .iter()
         .cloned()
-        .reduce(|acc, t| {
-            Type::Operator(
-                TypeOperator::Union,
-                Box::new(acc),
-                Box::new(t),
-                HelpData::default(),
-            )
-        })
+        .reduce(|acc, t| Type::Operator(TypeOperator::Union, Box::new(acc), Box::new(t), HelpData::default()))
         .unwrap_or(Type::Empty(HelpData::default()))
 }
 
@@ -207,6 +188,14 @@ pub fn na_type() -> Type {
 
 pub fn null_lang() -> Lang {
     Lang::Null(HelpData::default())
+}
+
+pub fn record_return_not_caller(declared: &Type, found: &Type) -> TypRError {
+    TypRError::Type(TypeError::RecordReturnNotCaller(declared.clone(), found.clone()))
+}
+
+pub fn exact_mismatch(expected: &Type, found: &Type) -> TypRError {
+    TypRError::Type(TypeError::ExactMismatch(expected.clone(), found.clone()))
 }
 
 pub fn unmatching_return_type(typ1: &Type, typ2: &Type) -> TypRError {

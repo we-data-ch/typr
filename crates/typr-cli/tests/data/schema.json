@@ -1,0 +1,294 @@
+{
+  "version": 2,
+  "types": {
+    "Qte": {
+      "kind": "alias",
+      "type": "int",
+      "refine": {
+        "value": {
+          "lo": 0,
+          "lo_open": true,
+          "hi": null
+        }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    },
+    "Cat": {
+      "kind": "alias",
+      "type": "char",
+      "enum": [
+        "cat_02",
+        "cat_01"
+      ],
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    },
+    "Adresse": {
+      "kind": "record",
+      "fields": {
+        "ville": {
+          "type": "char"
+        },
+        "cp": {
+          "type": "array",
+          "of": {
+            "type": "char"
+          },
+          "refine": {
+            "length": {
+              "lo": 5,
+              "lo_open": false,
+              "hi": 5,
+              "hi_open": false
+            }
+          }
+        }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    },
+    "Vente": {
+      "kind": "record",
+      "fields": {
+        "produit": {
+          "type": "char",
+          "enum": [
+            "cat_02",
+            "cat_01"
+          ]
+        },
+        "cat": {
+          "type": "ref",
+          "name": "Cat",
+          "na": true,
+          "optional": true
+        },
+        "qte": {
+          "type": "int",
+          "refine": {
+            "value": {
+              "lo": 0,
+              "lo_open": true,
+              "hi": 100,
+              "hi_open": true
+            }
+          }
+        },
+        "stock": {
+          "type": "ref",
+          "name": "Qte"
+        },
+        "prix": {
+          "type": "num",
+          "refine": {
+            "value": {
+              "lo": 0.5,
+              "lo_open": false,
+              "hi": null
+            }
+          }
+        },
+        "remise": {
+          "type": "num",
+          "na": true,
+          "optional": true
+        },
+        "note": {
+          "type": "char",
+          "null": true
+        },
+        "tags": {
+          "type": "array",
+          "of": {
+            "type": "char"
+          },
+          "refine": {
+            "length": {
+              "lo": 0,
+              "lo_open": true,
+              "hi": null
+            }
+          }
+        },
+        "adresse": {
+          "type": "ref",
+          "name": "Adresse"
+        },
+        "autres": {
+          "type": "array",
+          "of": {
+            "type": "ref",
+            "name": "Adresse"
+          }
+        },
+        "inline": {
+          "type": "record",
+          "fields": {
+            "zz": {
+              "type": "bool"
+            },
+            "aa": {
+              "type": "int"
+            }
+          }
+        },
+        "action": {
+          "type": "opaque",
+          "repr": "fn(a: int) -> int"
+        },
+        "mixte": {
+          "type": "union",
+          "variants": [
+            {
+              "type": "int"
+            },
+            {
+              "type": "char"
+            }
+          ]
+        }
+      },
+      "meta": {
+        "gen": [
+          "qte: poisson(lambda = 3)",
+          "remise: na = 0.05"
+        ]
+      },
+      "exported": true,
+      "package": "unknown",
+      "generated": {
+        "constructor": "Vente",
+        "validator": "validate_Vente",
+        "coercer": null
+      }
+    },
+    "Table": {
+      "kind": "dataframe",
+      "fields": {
+        "nom": {
+          "type": "char"
+        },
+        "age": {
+          "type": "int",
+          "refine": {
+            "value": {
+              "lo": 0,
+              "lo_open": false,
+              "hi": null
+            }
+          }
+        }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    },
+    "Pair": {
+      "kind": "record",
+      "generics": [
+        "T"
+      ],
+      "fields": {
+        "left": {
+          "type": "generic",
+          "name": "T"
+        },
+        "right": {
+          "type": "generic",
+          "name": "T"
+        }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    },
+    "Paire": {
+      "kind": "record",
+      "fields": {
+        "valeurs": {
+          "type": "record",
+          "fields": {
+            "left": {
+              "type": "int"
+            },
+            "right": {
+              "type": "int"
+            }
+          }
+        }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    },
+    "geo::Point": {
+      "kind": "record",
+      "fields": {
+        "xx": {
+          "type": "num"
+        }
+      },
+      "meta": {
+        "gen": [
+          "xx: uniforme()"
+        ]
+      },
+      "exported": true,
+      "package": "unknown",
+      "generated": {
+        "constructor": "Point",
+        "validator": "validate_Point",
+        "coercer": null
+      }
+    },
+    "Route": {
+      "kind": "record",
+      "fields": {
+        "depart": {
+          "type": "ref",
+          "name": "geo::Point"
+        }
+      },
+      "exported": false,
+      "package": null,
+      "generated": {
+        "constructor": null,
+        "validator": null,
+        "coercer": null
+      }
+    }
+  },
+  "generator": {
+    "compiler": "@COMPILER_VERSION@",
+    "schema_version": 2,
+    "sources": "sha256:6f919cba0e3dbe139ba4cde7cd61c1c38c95fa14c7df86a3a364a2b535fde15f"
+  }
+}

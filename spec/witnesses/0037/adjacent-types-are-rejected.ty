@@ -1,0 +1,3 @@
+#@witness 0037
+#@expect rejects S025
+let x: int foo <- 3;          # two types with no operator between them

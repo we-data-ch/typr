@@ -1,0 +1,1 @@
+new_animation(id, from, to, duration)

@@ -1,0 +1,8 @@
+title = "Une fonction dont le 1er paramètre est un tableau composite est émise sous une autre classe ArrayN que la valeur"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

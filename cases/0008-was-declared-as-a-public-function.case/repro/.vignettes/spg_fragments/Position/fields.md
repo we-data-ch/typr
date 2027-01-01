@@ -1,0 +1,2 @@
+- id: char
+- position: Vec[2, int]

@@ -1,6 +1,11 @@
+pub mod availability;
+pub mod conformance;
+pub mod ir;
 pub mod lexing;
 pub mod parsing;
 pub mod parsing_new;
+pub mod rust_backend;
+pub mod schema;
 pub mod spg;
 pub mod transpiling;
 pub mod type_checking;

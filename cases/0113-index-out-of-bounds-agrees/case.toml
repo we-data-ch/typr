@@ -1,0 +1,7 @@
+title = "An out-of-range index is an error on both targets, not an `NA` held by an `int`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-10-13"
+origin = "perso"
+tags = ["targets"]

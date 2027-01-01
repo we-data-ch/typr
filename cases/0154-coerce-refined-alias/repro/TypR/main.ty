@@ -1,0 +1,4 @@
+type Age <- int & (>= 0);
+#! coerce
+@pub
+type Profile <- list { age: Age, tags: [Age] };

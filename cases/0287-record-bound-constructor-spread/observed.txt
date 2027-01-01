@@ -1,0 +1,36 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (6 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: Cannot spread a value of type __RIGID_0: only records can be
+  │ spread
+   ╭─[TypR/main.ty:4:55]
+ 3 │ let a <- Tagged:{ x = 1, tag = "t" };
+ 4 │ let up <- fn(p: Point@A): Point@A { Point:{ x = 3, ...p } };
+   ·                                                       ┬
+   ·                                                       ╰── this is a __RIGID_0
+ 5 │ let t: char <- up(a)$tag;
+   ╰────
+  help: `...e` copies the fields of a record (`list { ... }`) into the one
+        being built.
+
+  × Type error: This function must return the caller's record, received a new
+  │ Point
+   ╭─[TypR/main.ty:4:28]
+ 3 │ let a <- Tagged:{ x = 1, tag = "t" };
+ 4 │ let up <- fn(p: Point@A): Point@A { Point:{ x = 3, ...p } };
+   ·                            ▲             ┬
+   ·                            │             ╰── a new Point: the caller's other fields are lost
+   ·                            ╰── the return type is tied to the parameter: it is whatever record the caller passed
+ 5 │ let t: char <- up(a)$tag;
+   ╰────
+  help: copy the parameter and override its fields (`list(...x, a = 2)`), or,
+        to return a plain new record, declare `: exact Point@A`
+
+
+
+## R généré
+

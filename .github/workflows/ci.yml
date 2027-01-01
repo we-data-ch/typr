@@ -8,20 +8,19 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_MIN_STACK: 8388608
 
 jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/bin/
@@ -33,22 +32,356 @@ jobs:
           
       - name: Run tests
         run: cargo test --workspace
-        continue-on-error: true
         
       - name: Check formatting
         run: cargo fmt --all -- --check
         
+      # Non bloquant tant que les ~17 avertissements existants ne sont pas
+      # résorbés — passer à `-- -D warnings` une fois le nettoyage fait.
       - name: Clippy
-        run: cargo clippy --workspace
+        run: cargo clippy --workspace --all-targets
 
   build-check:
     name: Build Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         
       - name: Build
         run: cargo build --release
+
+  coherence:
+    name: Version coherence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Cargo.toml et les éditeurs doivent porter la même version
+        run: |
+          CARGO_VERSION=$(sed -n '/^\[workspace\.package\]/,/^\[/p' Cargo.toml \
+                          | grep '^version' | head -1 | cut -d'"' -f2)
+          VSCODE_VERSION=$(grep -m1 '"version"' editors/vscode/package.json | cut -d'"' -f4)
+          RSTUDIO_VERSION=$(grep -m1 '^Version:' editors/rstudio/DESCRIPTION | awk '{print $2}')
+
+          echo "compilateur : $CARGO_VERSION"
+          echo "vscode      : $VSCODE_VERSION"
+          echo "rstudio     : $RSTUDIO_VERSION"
+
+          FAIL=0
+          [ "$VSCODE_VERSION" != "$CARGO_VERSION" ] && { echo "::error file=editors/vscode/package.json::désaligné — lance 'nu publish.nu sync'"; FAIL=1; }
+          [ "$RSTUDIO_VERSION" != "$CARGO_VERSION" ] && { echo "::error file=editors/rstudio/DESCRIPTION::désaligné — lance 'nu publish.nu sync'"; FAIL=1; }
+          exit $FAIL
+
+      - name: Aucun binaire ne doit être commité
+        run: |
+          # Ce qui a fait gonfler l'ancien dépôt du runner à 140 Mo pour 100 Ko
+          # de source. Le runner utilise le `typr` installé sur le système.
+          FOUND=$(git ls-files | grep -E '(^|/)(typr|typr\.exe)$' || true)
+          if [ -n "$FOUND" ]; then
+            echo "::error::binaire commité détecté :"
+            echo "$FOUND"
+            exit 1
+          fi
+          echo "Aucun binaire commité."
+
+  editors:
+    name: Editors build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+
+      - name: Extension VS Code — compilation
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run compile
+
+      - name: Grammaire TextMate — snapshot contre le corpus .ty
+        working-directory: editors/vscode
+        run: npm run test:grammar
+
+      - name: Runner RStudio — analyse syntaxique
+        run: |
+          sudo apt-get update && sudo apt-get install -y r-base-core
+          Rscript -e 'invisible(lapply(list.files("editors/rstudio/R", full.names=TRUE), parse)); cat("parse OK\n")'
+
+      - name: Plugin Vim — le runtime se charge sans erreur
+        run: |
+          sudo apt-get update && sudo apt-get install -y vim neovim
+          printf 'type Option<T> = .Some(T) | .None;\nlet x: Option<int> <- .Some(42);\n' > /tmp/typr_sample.ty
+          set +e
+          OUT=$(vim -Nu NONE -n -es \
+            --cmd 'set rtp+=editors/vim' \
+            --cmd 'let $PATH = "/usr/bin"' \
+            -c 'filetype detect' \
+            -c 'syntax on' \
+            -c 'runtime plugin/typr.vim' \
+            -c 'if &filetype != "typr" | call writefile(["BAD FT: " . &filetype], "/tmp/typr_ft_err") | endif' \
+            -c 'if !exists(":TyprCheck") || !exists(":TyprBuild") || !exists(":TyprRun") || !exists(":TyprTest") || !exists(":TyprRepl") || !exists(":TyprCheckFile") || !exists(":TyprBuildFile") || !exists(":TyprRunFile") | call writefile(["MISSING :Typr cmd"], "/tmp/typr_cmd_err") | endif' \
+            -c 'call typr#run("check", "", "", 0)' \
+            -c 'quitall' \
+            /tmp/typr_sample.ty 2>&1)
+          RC=$?
+          set -e
+          rm -f /tmp/typr_sample.ty
+          if [ "$RC" != "0" ]; then
+            echo "::error file=editors/vim::le plugin Vim a échoué (rc=$RC)"
+            echo "$OUT"
+            exit 1
+          fi
+          if [ -f /tmp/typr_ft_err ]; then
+            echo "::error file=editors/vim::la détection de fichiertype a échoué"
+            cat /tmp/typr_ft_err
+            exit 1
+          fi
+          if [ -f /tmp/typr_cmd_err ]; then
+            echo "::error file=editors/vim::les commandes :Typr* sont manquantes"
+            cat /tmp/typr_cmd_err
+            exit 1
+          fi
+          echo "plugin Vim OK"
+
+      - name: Plugin Neovim — le module Lua et le setup se chargent
+        run: |
+          printf 'let x: int <- 5;\n' > /tmp/typr_sample2.ty
+          set +e
+          NOUT=$(nvim --headless -u NONE \
+            --cmd 'set rtp+=editors/vim' \
+            -c 'filetype detect' \
+            -c 'runtime plugin/typr.vim' \
+            -c 'lua local ok = pcall(require, "typr"); if not ok then error("require typr failed") end; require("typr").setup()' \
+            -c 'if &filetype != "typr" | call writefile(["BAD FT"], "/tmp/typr_nft_err") | endif' \
+            -c 'if !exists(":TyprCheck") || !exists(":TyprRunFile") || !exists(":TyprTest") | call writefile(["MISSING nvim cmd"], "/tmp/typr_ncmd_err") | endif' \
+            -c 'quitall' \
+            /tmp/typr_sample2.ty 2>&1)
+          NRC=$?
+          set -e
+          rm -f /tmp/typr_sample2.ty
+          if [ "$NRC" != "0" ]; then
+            echo "::error file=editors/vim/lua::le module Lua a échoué (rc=$NRC)"
+            echo "$NOUT"
+            exit 1
+          fi
+          if [ -f /tmp/typr_ncmd_err ]; then
+            echo "::error file=editors/vim::les commandes :Typr* sont manquantes côté Neovim"
+            cat /tmp/typr_ncmd_err
+            exit 1
+          fi
+          echo "plugin Neovim OK"
+
+  cases:
+    name: Regression catalog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install R and the packages the cases exercise
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y r-base-core r-cran-testthat
+          sudo Rscript -e "install.packages(c('R6','S7','Matrix'), repos='https://cloud.r-project.org')"
+
+      - name: Install air (formats the generated R code)
+        run: |
+          curl -LsSf https://github.com/posit-dev/air/releases/latest/download/air-installer.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build typr
+        run: cargo build --release
+
+      - name: Replay the catalog
+        run: |
+          # `typr case run` ne sort en erreur que sur REGRESS : un cas marqué
+          # `fixed` qui casse à nouveau. Les cas OPEN/SKIP n'échouent pas.
+          # `pipefail` : sans lui, le code de sortie est celui de `tee` et un
+          # REGRESS laisse l'étape verte.
+          set -o pipefail
+          ./target/release/typr case run | tee case-run.log
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -5 case-run.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Replay the witnesses and check the ledger
+        run: |
+          # rfcs/0037-project-ledger.md : un témoin est un petit programme avec un verdict
+          # déclaré (`#@expect`). Sort en erreur sur FAIL ou MALFORMED ; PENDING et READY
+          # n'échouent pas. Puis `typr ledger check` : décisions, spec.lock
+          # (le digest de spec/ doit correspondre), témoins. Sort en erreur sur toute erreur.
+          ./target/release/typr ledger verdicts
+          ./target/release/typr ledger check
+
+  packaging:
+    name: Packaging (générateur Homebrew)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Installer shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: render.sh — shellcheck
+        run: shellcheck -s sh packaging/homebrew/render.sh
+
+      - name: render.sh — analyse syntaxique
+        run: |
+          # `dash -n` avec le dash du runner : c'est l'interpréteur le plus
+          # strict, il refuse les extensions de bash que `sh -n` tolère.
+          dash -n packaging/homebrew/render.sh
+          bash -n packaging/homebrew/render.sh
+          bash -n packaging/homebrew/tests/run-tests.sh
+
+      - name: render.sh — suite de tests
+        run: bash packaging/homebrew/tests/run-tests.sh
+
+  install:
+    name: Install scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # La suite Unix tourne nativement : `sh` et `dash` existent sur le runner,
+      # et c'est `sh` qui interprète le script chez la plupart des utilisateurs.
+      # Le conteneur ne servirait qu'à re-vérifier les mêmes interpréteurs avec
+      # un système de fichiers différent — ce que fait déjà le job `test` pour
+      # le compilateur.
+      - name: Installer shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: install.sh — shellcheck (script)
+        run: shellcheck -s sh install/install.sh
+
+      - name: install.sh — shellcheck (tests)
+        run: shellcheck -s bash install/tests/run-tests.sh
+
+      - name: install.sh — analyse syntaxique
+        run: |
+          # `sh -n` avec le dash du runner : c'est l'interpréteur le plus
+          # strict, il refuse les extensions de bash que `sh -n` tolère.
+          dash -n install/install.sh
+          bash -n install/install.sh
+
+      - name: install.sh — suite de tests
+        run: bash install/tests/run-tests.sh
+
+      # install.ps1 est une suite séparée : elle a besoin de PowerShell, de
+      # PSScriptAnalyzer et d'un serveur de fixtures en Python. Le conteneur
+      # est construit depuis install/tests/Dockerfile, épinglé sur un tag
+      # PowerShell précis — `latest` ferait échouer la CI au jour où la base
+      # change, sans qu'aucune modification du dépôt soit en cause.
+      - name: install.ps1 — build de l image de test
+        run: docker build -t typr-install-tests -f install/tests/Dockerfile .
+
+      - name: install.ps1 — suite de tests
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w typr-install-tests
+          pwsh -NoProfile -File install/tests/run-tests.ps1
+
+      # Les deux suites précédentes tournent sous Linux : ni le registre Windows,
+  # ni %LOCALAPPDATA%, ni Expand-Archive ne sont réellement exercés. Ce job
+  # attrape ce que Linux ne peut pas voir.
+  #
+  # Il ne remplace pas la preuve qu'un binaire y démarre : le runner n'a pas de
+  # VC++ Redistributable, et la fixture n'est de toute façon pas un exécutable
+  # Windows. La validation de bout en bout se fait sur une machine réelle, avec
+  # une vraie release publiée.
+  install-windows:
+    name: Install scripts (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Le script s'exécute et distingue ses deux codes d'échec
+        shell: pwsh
+        run: |
+          # Rien n'est installé : -DryRun ne télécharge rien, et le ORIGIN
+          # explicite évite de dépendre du réseau. On vérifie surtout que le
+          # script tourne sous Windows PowerShell 5.1 — le runtime le plus
+          # ancien encore présent sur une machine de bureau — et pas seulement
+          # sous PowerShell 7.
+          $env:TYPR_INSTALL_ORIGIN = 'https://we-data-ch.github.io/typr.github.io'
+
+          & ./install/install.ps1 -DryRun -Version 'v0.0.0'
+          if ($LASTEXITCODE -ne 0) { throw "-DryRun a échoué (code $LASTEXITCODE)" }
+
+          & ./install/install.ps1 -DryRun -Version 'pas-un-tag'
+          if ($LASTEXITCODE -ne 2) {
+            throw "un tag illisible doit sortir en 2 (code obtenu : $LASTEXITCODE)"
+          }
+
+          Write-Host "install.ps1 — PowerShell $($PSVersionTable.PSVersion) sur $env:OS"
+          # Le dernier code natif (2, attendu) ferait sinon échouer l'étape.
+          exit 0
+
+  install-hosting:
+    name: Install hosting
+    runs-on: ubuntu-latest
+    needs: install
+    # Le dépôt de documentation est poussé seulement sur les branches publiées :
+    # un push sur une PR laisserait une page d installation qui peut mentir.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Vérifier le jeton de déploiement
+        env:
+          DOCS_DEPLOY_TOKEN: ${{ secrets.DOCS_DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$DOCS_DEPLOY_TOKEN" ]; then
+            echo "::error::DOCS_DEPLOY_TOKEN absent : la copie vers typr.github.io ne peut pas avoir lieu."
+            exit 1
+          fi
+
+      # Les scripts d installation sont servis depuis le dépôt de documentation,
+      # pas depuis celui-ci : c est là que GitHub Pages est branché, et les deux
+      # URLs doivent rester stables même si le code bouge.
+      #
+      # On ne copie que ce que Pages sert. Les tests et le Dockerfile n ont rien
+      # à faire dans le site, et le publier reviendrait à exposer la mécanique de
+      # test — y compris les détails du protocole de fixture.
+      - name: Copier les scripts vers le dépôt de documentation
+        env:
+          DOCS_DEPLOY_TOKEN: ${{ secrets.DOCS_DEPLOY_TOKEN }}
+        run: |
+          git clone --depth 1 \
+            "https://x-access-token:${DOCS_DEPLOY_TOKEN}@github.com/we-data-ch/typr.github.io.git" \
+            site
+
+          mkdir -p site/static/install
+          # Le BOM est nécessaire : le script affiche des accents, et Pages sert
+          # le fichier tel quel. Sans BOM, un navigateur et PS 5.1 le liraient
+          # en ANSI.
+          cp install/install.sh install/install.ps1 site/static/install/
+
+          # Aucun autre fichier n est attendu sous static/install : un reste
+          # d une version précédente (un vieux install.bat) continuerait d être
+          # servi à l adresse où il a déjà été indexé.
+          git -C site status --porcelain
+          git -C site add static/install/install.sh static/install/install.ps1
+          if git -C site diff --cached --quiet; then
+            echo "Les scripts publiés sont déjà à jour."
+            exit 0
+          fi
+
+          git -C site -c user.name='github-actions[bot]' \
+                  -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                  commit -m "install : scripts d installation ($(git rev-parse --short HEAD))"
+
+          # Un push direct sur main est refusé si la branche est protégée. Le
+          # contournement par empty commit + force n est pas utilisé : mieux
+          # vaut voir le job échouer bruyamment qu écraser une protection
+          # posée par un humain.
+          git -C site push

@@ -1,0 +1,1 @@
+RFC 0050: `{ a + b }` takes `a` and `b` as parameters even though an outer `a` exists (warning S027 on that binding). Longer names such as `limit` are captured. The braces of a `match` branch stay a block.

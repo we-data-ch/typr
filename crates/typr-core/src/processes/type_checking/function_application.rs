@@ -1,19 +1,20 @@
-#![allow(
-    dead_code,
-    unused_variables,
-    unused_imports,
-    unreachable_code,
-    unused_assignments
-)]
+#![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 use crate::components::error_message::help_message::ErrorMsg;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::set_related_type_if_variable;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::function_type::FunctionType;
+use crate::components::r#type::refinement::{Length, RefinementSet};
 use crate::components::r#type::type_system::TypeSystem;
+use crate::processes::type_checking::closure_inference;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::interface_satisfaction;
 use crate::processes::type_checking::match_types_to_generic;
+use crate::processes::type_checking::refinement_check::{
+    coerce_to, field_obligations, residual, with_obligations, Coercion,
+};
+use crate::processes::type_checking::signature_normalization::{self, CallInstance};
+use crate::processes::type_checking::type_arithmetic::declared_refinements;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
 use crate::processes::type_checking::Context;
@@ -29,11 +30,7 @@ use crate::utils::builder;
 /// Try to resolve a method call on a constrained rigid generic variable.
 /// §5 elimination rule: when the receiver has type `A` with constraint `A: I`,
 /// and `m: (Self, …) -> T` is a method of `I`, then `e.m(x₁, …, xⱼ) : T[Self ↦ A]`.
-fn try_constrained_variable_match(
-    var: &Var,
-    types: &[Type],
-    context: &Context,
-) -> Option<FunctionType> {
+fn try_constrained_variable_match(var: &Var, types: &[Type], context: &Context) -> Option<FunctionType> {
     let first_type = types.first()?;
     if !matches!(first_type, Type::Generic(_, _)) {
         return None;
@@ -43,9 +40,7 @@ fn try_constrained_variable_match(
     // `List & Interface` intersection — either way this recovers the method
     // set, so a mixed-intersection parameter can still dispatch method calls.
     let methods = facets::interface_facet(context, first_type)?;
-    let method = methods
-        .iter()
-        .find(|m| m.get_argument_str() == var.get_name())?;
+    let method = methods.iter().find(|m| m.get_argument_str() == var.get_name())?;
     let method_type = method.get_type(); // e.g. Function([Self], Self) or Function([Self, Self], Self)
 
     // Substitute Self → receiver type in the method signature
@@ -97,11 +92,7 @@ fn build_success(
     TypeContext::new(return_type, new_expr, context.clone()).with_errors(param_errors)
 }
 
-fn filter_by_first_param(
-    signatures: &[FunctionType],
-    first_arg_type: &Type,
-    context: &Context,
-) -> Vec<FunctionType> {
+fn filter_by_first_param(signatures: &[FunctionType], first_arg_type: &Type, context: &Context) -> Vec<FunctionType> {
     let reduced_arg = reduce_type(context, first_arg_type);
     // Reduce each candidate's first param exactly once — this used to be
     // recomputed a second time for every signature that fell through to the
@@ -119,10 +110,7 @@ fn filter_by_first_param(
         *reduced_p == reduced_arg
             || matches!(
                 reduced_p,
-                Type::Generic(_, _)
-                    | Type::IndexGen(_, _)
-                    | Type::LabelGen(_, _)
-                    | Type::KindedGen(_, _, _)
+                Type::Generic(_, _) | Type::IndexGen(_, _) | Type::LabelGen(_, _) | Type::KindedGen(_, _, _)
             )
     });
     // Composite generic params (e.g. `[#N, T]` against an argument `[#N, num]`)
@@ -145,6 +133,7 @@ fn filter_by_first_param(
             || match_types_to_generic(context, &reduced_arg, p)
                 .map(|bindings| !bindings.is_empty())
                 .unwrap_or(false)
+            || fits_any_length(&reduced_arg, reduced_p, context)
     });
     exact
         .into_iter()
@@ -153,11 +142,22 @@ fn filter_by_first_param(
         .collect()
 }
 
-fn try_direct_match(
-    candidates: &[FunctionType],
-    types: &[Type],
-    context: &Context,
-) -> Option<FunctionType> {
+/// `#N` in a parameter stands for whatever length the caller has, an unknown
+/// one included: `[int]` is an argument of `[#N, int]`. The subtype relation
+/// says no (an unsized array proves no length) and unification binds nothing,
+/// so without this the call fell through to the vector lift.
+fn fits_any_length(arg: &Type, param: &Type, context: &Context) -> bool {
+    match (arg, param) {
+        (Type::Vec(k1, _, t1, _), Type::Vec(k2, Length::Sym(n), t2, _)) => {
+            matches!(**n, Type::IndexGen(_, _))
+                && matches!(k1, VecType::DataFrame) == matches!(k2, VecType::DataFrame)
+                && t1.is_subtype_raw(t2, context)
+        }
+        _ => false,
+    }
+}
+
+fn try_direct_match(candidates: &[FunctionType], types: &[Type], context: &Context) -> Option<FunctionType> {
     candidates
         .iter()
         .flat_map(|x| x.clone().infer_return_type_direct(types, context))
@@ -231,9 +231,9 @@ fn collect_tuple_spread(
     concrete: &[Type],
     params: &[Type],
 ) -> Option<()> {
-    let spread_pos = params.iter().position(
-        |p| matches!(p, Type::Multi(inner, _) if matches!(inner.as_ref(), Type::Generic(_, _))),
-    );
+    let spread_pos = params
+        .iter()
+        .position(|p| matches!(p, Type::Multi(inner, _) if matches!(inner.as_ref(), Type::Generic(_, _))));
 
     match spread_pos {
         None => {
@@ -260,10 +260,7 @@ fn collect_tuple_spread(
             }
             if let Type::Multi(inner, _) = &params[pos] {
                 if let Type::Generic(name, _) = inner.as_ref() {
-                    subs.insert(
-                        name.clone(),
-                        SpreadSub::Seq(concrete[pos..spread_end].to_vec()),
-                    );
+                    subs.insert(name.clone(), SpreadSub::Seq(concrete[pos..spread_end].to_vec()));
                 }
             }
             for (c, p) in concrete[spread_end..].iter().zip(params[pos + 1..].iter()) {
@@ -369,11 +366,7 @@ fn try_spread_tuple_match(
 // This alternative path builds a `String`-keyed map so that T and U are kept
 // separate.  It is tried *after* the standard paths fail.
 
-fn collect_named_generics(
-    concrete: &Type,
-    param: &Type,
-    subs: &mut std::collections::HashMap<String, Type>,
-) {
+fn collect_named_generics(concrete: &Type, param: &Type, subs: &mut std::collections::HashMap<String, Type>) {
     // Any is the error sentinel (lambda body failed to type with abstract params).
     // Don't let it bind generics — it would produce spurious [any, any] returns.
     if matches!(concrete, Type::Any(_)) {
@@ -395,9 +388,11 @@ fn collect_named_generics(
         Type::IndexGen(name, _) => {
             subs.entry(name.clone()).or_insert_with(|| concrete.clone());
         }
-        Type::Vec(_, size_param, elem_param, _) => {
-            if let Type::Vec(_, size_concrete, elem_concrete, _) = concrete {
-                collect_named_generics(size_concrete, size_param, subs);
+        Type::Vec(_, _, elem_param, _) => {
+            if let Type::Vec(_, _, elem_concrete, _) = concrete {
+                if let (Some(size_concrete), Some(size_param)) = (concrete.vec_length(), param.vec_length()) {
+                    collect_named_generics(&size_concrete, &size_param, subs);
+                }
                 collect_named_generics(elem_concrete, elem_param, subs);
             }
         }
@@ -407,6 +402,26 @@ fn collect_named_generics(
                     collect_named_generics(&p_c.get_type(), &p_p.get_type(), subs);
                 }
                 collect_named_generics(ret_c, ret_p, subs);
+            }
+        }
+        // `(cols: record{a: [#N, T]})`: fields pair up by name, not position.
+        Type::Record(fields_p, _) => {
+            if let Type::Record(fields_c, _) = concrete {
+                for fp in fields_p {
+                    if let Some(fc) = fields_c
+                        .iter()
+                        .find(|fc| fc.get_argument_str() == fp.get_argument_str())
+                    {
+                        collect_named_generics(&fc.get_type(), &fp.get_type(), subs);
+                    }
+                }
+            }
+        }
+        Type::Tuple(elems_p, _) => {
+            if let Type::Tuple(elems_c, _) = concrete {
+                for (c, p) in elems_c.iter().zip(elems_p.iter()) {
+                    collect_named_generics(c, p, subs);
+                }
             }
         }
         _ => {}
@@ -450,16 +465,36 @@ fn verify_named_generics(
                 false
             }
         }
-        Type::Function(params_p, ret_p, _) => {
-            if let Type::Function(params_c, ret_c, _) = concrete {
-                params_c.iter().zip(params_p.iter()).all(|(pc, pp)| {
-                    verify_named_generics(&pc.get_type(), &pp.get_type(), subs, context)
-                }) && verify_named_generics(ret_c, ret_p, subs, context)
+        Type::Record(fields_p, _) if fields_p.iter().any(|f| f.get_type().has_generic()) => {
+            if let Type::Record(fields_c, _) = concrete {
+                fields_p.iter().all(|fp| {
+                    fields_c
+                        .iter()
+                        .find(|fc| fc.get_argument_str() == fp.get_argument_str())
+                        .is_some_and(|fc| verify_named_generics(&fc.get_type(), &fp.get_type(), subs, context))
+                })
             } else {
                 false
             }
         }
-        concrete_param => concrete.is_subtype_raw(concrete_param, context),
+        Type::Function(params_p, ret_p, _) => {
+            if let Type::Function(params_c, ret_c, _) = concrete {
+                params_c
+                    .iter()
+                    .zip(params_p.iter())
+                    .all(|(pc, pp)| verify_named_generics(&pc.get_type(), &pp.get_type(), subs, context))
+                    && verify_named_generics(ret_c, ret_p, subs, context)
+            } else {
+                false
+            }
+        }
+        // Reduce first: an interface-bound slot (e.g. `Eq` in `[#N, Eq]`)
+        // arrives here as the raw, unreduced alias, and `is_subtype_raw`'s
+        // `(_, Interface)` arm only matches a literal `Type::Interface` —
+        // without reducing, `Point.is_subtype_raw(Alias("Eq"), _)` falls
+        // through to a plain (and false) alias-name comparison instead of
+        // the interface-satisfaction check.
+        concrete_param => concrete.is_subtype_raw(&reduce_type(context, concrete_param), context),
     }
 }
 
@@ -485,10 +520,99 @@ fn apply_named_generics(ty: &Type, subs: &std::collections::HashMap<String, Type
             resolve_named_generic_chain(name, subs, &mut seen)
         }
         Type::IndexGen(name, _) => subs.get(name).cloned().unwrap_or_else(|| ty.clone()),
-        Type::Vec(vt, size, elem, h) => Type::Vec(
+        Type::Vec(vt, _, elem, h) => Type::vec(
             vt.clone(),
-            Box::new(apply_named_generics(size, subs)),
-            Box::new(apply_named_generics(elem, subs)),
+            apply_named_generics(&ty.vec_length().unwrap_or_else(builder::any_type), subs),
+            apply_named_generics(elem, subs),
+            h.clone(),
+        ),
+        Type::Function(params, ret, h) => Type::Function(
+            params
+                .iter()
+                .map(|p| ArgumentType::new(&p.get_argument_str(), &apply_named_generics(&p.get_type(), subs)))
+                .collect(),
+            Box::new(apply_named_generics(ret, subs)),
+            h.clone(),
+        ),
+        Type::Alias(name, params, opacity, h) => Type::Alias(
+            name.clone(),
+            params.iter().map(|p| apply_named_generics(p, subs)).collect(),
+            *opacity,
+            h.clone(),
+        ),
+        // `-> df[#N]{a: T}`: without these the record body kept a bare `T`.
+        Type::Record(fields, h) => Type::Record(
+            fields
+                .iter()
+                .map(|f| ArgumentType(f.0.clone(), apply_named_generics(&f.1, subs), f.2, f.3, f.4.clone()))
+                .collect(),
+            h.clone(),
+        ),
+        Type::Tuple(elems, h) => Type::Tuple(elems.iter().map(|e| apply_named_generics(e, subs)).collect(), h.clone()),
+        Type::Tag(name, inner, h) => Type::Tag(name.clone(), Box::new(apply_named_generics(inner, subs)), h.clone()),
+        Type::Refined(base, set, h) => {
+            Type::Refined(Box::new(apply_named_generics(base, subs)), set.clone(), h.clone())
+        }
+        Type::Operator(op, t1, t2, h) => Type::Operator(
+            *op,
+            Box::new(apply_named_generics(t1, subs)),
+            Box::new(apply_named_generics(t2, subs)),
+            h.clone(),
+        ),
+        _ => ty.clone(),
+    }
+}
+
+// Interface-typed slots (e.g. `Eq` in `[#N, Eq]`) are not `Type::Generic`, so
+// `collect_named_generics`/`apply_named_generics` above leave them untouched —
+// `subs` is a name-keyed map and an interface position has no generic name to
+// key on. `collect_interface_bindings`/`substitute_interface_types` mirror the
+// same idea structurally instead (`Vec<(Type, Type)>`, matched by type
+// equality rather than by name), so a signature mixing a real generic with an
+// interface-bound element — `@unique: (a: [#N, Eq]) -> [#N, Eq];` — keeps the
+// caller's concrete element type (e.g. `Point`) in its inferred return type,
+// same desugaring as `try_interface_subtype_match` (`fn(i: I): I => forall
+// A: I. A -> A`) but reachable even when `try_named_generic_match` wins the
+// candidate first (it always does when the signature also has a true generic
+// like the array's `#N` size).
+fn collect_interface_bindings(concrete: &Type, param: &Type, context: &Context, mapping: &mut Vec<(Type, Type)>) {
+    let reduced_param = reduce_type(context, param);
+    if facets::interface_facet(context, &reduced_param).is_some() {
+        // Key by the *raw* (unreduced) `param` node — e.g. `Type::Alias("Eq",
+        // …)` — not `reduced_param`: `apply_named_generics` preserves aliases
+        // structurally unchanged, so `substitute_interface_types` walks a
+        // tree that still has the unreduced alias node and must match it.
+        if concrete.is_subtype_raw(&reduced_param, context) && !mapping.iter().any(|(k, _)| k == param) {
+            mapping.push((param.clone(), concrete.clone()));
+        }
+        return;
+    }
+    match (concrete, param) {
+        (Type::Vec(_, _, elem_c, _), Type::Vec(_, _, elem_p, _)) => {
+            if let (Some(size_c), Some(size_p)) = (concrete.vec_length(), param.vec_length()) {
+                collect_interface_bindings(&size_c, &size_p, context, mapping);
+            }
+            collect_interface_bindings(elem_c, elem_p, context, mapping);
+        }
+        (Type::Function(params_c, ret_c, _), Type::Function(params_p, ret_p, _)) => {
+            for (pc, pp) in params_c.iter().zip(params_p.iter()) {
+                collect_interface_bindings(&pc.get_type(), &pp.get_type(), context, mapping);
+            }
+            collect_interface_bindings(ret_c, ret_p, context, mapping);
+        }
+        _ => {}
+    }
+}
+
+fn substitute_interface_types(ty: &Type, mapping: &[(Type, Type)]) -> Type {
+    if let Some((_, concrete)) = mapping.iter().find(|(iface, _)| iface == ty) {
+        return concrete.clone();
+    }
+    match ty {
+        Type::Vec(vt, _, elem, h) => Type::vec(
+            vt.clone(),
+            substitute_interface_types(&ty.vec_length().unwrap_or_else(builder::any_type), mapping),
+            substitute_interface_types(elem, mapping),
             h.clone(),
         ),
         Type::Function(params, ret, h) => Type::Function(
@@ -497,31 +621,18 @@ fn apply_named_generics(ty: &Type, subs: &std::collections::HashMap<String, Type
                 .map(|p| {
                     ArgumentType::new(
                         &p.get_argument_str(),
-                        &apply_named_generics(&p.get_type(), subs),
+                        &substitute_interface_types(&p.get_type(), mapping),
                     )
                 })
                 .collect(),
-            Box::new(apply_named_generics(ret, subs)),
-            h.clone(),
-        ),
-        Type::Alias(name, params, opacity, h) => Type::Alias(
-            name.clone(),
-            params
-                .iter()
-                .map(|p| apply_named_generics(p, subs))
-                .collect(),
-            *opacity,
+            Box::new(substitute_interface_types(ret, mapping)),
             h.clone(),
         ),
         _ => ty.clone(),
     }
 }
 
-fn try_named_generic_match(
-    all_signatures: &[FunctionType],
-    types: &[Type],
-    context: &Context,
-) -> Option<FunctionType> {
+fn try_named_generic_match(all_signatures: &[FunctionType], types: &[Type], context: &Context) -> Option<FunctionType> {
     for sig in all_signatures {
         let param_types = sig.get_param_types();
         if param_types.len() != types.len() {
@@ -542,7 +653,16 @@ fn try_named_generic_match(
         if !valid {
             continue;
         }
+        let mut iface_mapping = Vec::new();
+        for (arg, param) in types.iter().zip(param_types.iter()) {
+            collect_interface_bindings(arg, param, context, &mut iface_mapping);
+        }
         let new_return = apply_named_generics(&sig.get_return_type(), &subs);
+        let new_return = if iface_mapping.is_empty() {
+            new_return
+        } else {
+            substitute_interface_types(&new_return, &iface_mapping)
+        };
         if !matches!(new_return, Type::Generic(_, _)) {
             // Also apply subs to argument types so that specialize_lambdas can
             // see the concrete expected type for each lambda parameter (e.g. T
@@ -554,11 +674,7 @@ fn try_named_generic_match(
                 .iter()
                 .map(|arg| apply_named_generics(arg, &subs))
                 .collect();
-            return Some(
-                sig.clone()
-                    .set_params(new_args)
-                    .set_infered_return_type(new_return),
-            );
+            return Some(sig.clone().set_params(new_args).set_infered_return_type(new_return));
         }
     }
     None
@@ -570,7 +686,12 @@ fn try_named_generic_match(
 /// parameter (using is_subtype_raw for interface params, subtype check otherwise).
 /// When the return type reduces to the same interface as one of the matched
 /// parameters, it is replaced by the concrete argument type for that parameter.
-/// This implements the desugaring: fn(i: I): I  =>  forall A: I. A -> A.
+/// This implements the desugaring: fn(i: I): I  =>  forall A: I. A -> A. Also
+/// covers one level of array wrapping (`has_interface_facet`, shared with
+/// FILTERING 2.5's candidate selection): `fn(a: [N, I]): [N, I]` desugars the
+/// same way to `forall A: I. [N, A] -> [N, A]`, so `unique`/`sort`-shaped
+/// stdlib signatures keep the caller's concrete element type (e.g. `Point`)
+/// instead of widening the result to `[N, I]`.
 fn try_interface_subtype_match(
     candidates: &[FunctionType],
     arg_types: &[Type],
@@ -584,27 +705,21 @@ fn try_interface_subtype_match(
 
         // Collect interface-param → concrete-arg mappings while verifying all params match.
         let mut interface_to_concrete: Vec<(Type, Type)> = Vec::new();
-        let all_match = param_types
-            .iter()
-            .zip(arg_types.iter())
-            .all(|(param, arg)| {
-                let reduced_param = reduce_type(context, param);
-                if facets::interface_facet(context, &reduced_param).is_some() {
-                    if arg.is_subtype_raw(&reduced_param, context) {
-                        if !interface_to_concrete
-                            .iter()
-                            .any(|(k, _)| k == &reduced_param)
-                        {
-                            interface_to_concrete.push((reduced_param, arg.clone()));
-                        }
-                        true
-                    } else {
-                        false
+        let all_match = param_types.iter().zip(arg_types.iter()).all(|(param, arg)| {
+            let reduced_param = reduce_type(context, param);
+            if has_interface_facet(context, &reduced_param) {
+                if arg.is_subtype_raw(&reduced_param, context) {
+                    if !interface_to_concrete.iter().any(|(k, _)| k == &reduced_param) {
+                        interface_to_concrete.push((reduced_param, arg.clone()));
                     }
+                    true
                 } else {
-                    arg.is_subtype_raw(&reduced_param, context)
+                    false
                 }
-            });
+            } else {
+                arg.is_subtype_raw(&reduced_param, context)
+            }
+        });
 
         if !all_match {
             continue;
@@ -643,9 +758,7 @@ fn get_generic_params_from_type(typ: &Type) -> Vec<(String, Type)> {
     }
 }
 
-fn build_substitution_map(
-    lambda_types: &[(Type, Type)],
-) -> std::collections::HashMap<String, Type> {
+fn build_substitution_map(lambda_types: &[(Type, Type)]) -> std::collections::HashMap<String, Type> {
     let mut subs = std::collections::HashMap::new();
     for (fresh_type, concrete_type) in lambda_types {
         if let Type::Generic(name, _) = fresh_type {
@@ -752,10 +865,7 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             help_data: h,
         } => Lang::FunctionApp {
             identifier: Box::new(substitute_type_in_lang(func, subs)),
-            arguments: args
-                .iter()
-                .map(|a| substitute_type_in_lang(a, subs))
-                .collect(),
+            arguments: args.iter().map(|a| substitute_type_in_lang(a, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::VecFunctionApp {
@@ -766,10 +876,7 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
         } => Lang::VecFunctionApp {
             vector_type: vec_type.clone(),
             identifier: Box::new(substitute_type_in_lang(func, subs)),
-            arguments: args
-                .iter()
-                .map(|a| substitute_type_in_lang(a, subs))
-                .collect(),
+            arguments: args.iter().map(|a| substitute_type_in_lang(a, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::Operator {
@@ -825,24 +932,25 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             value: Box::new(substitute_type_in_lang(exp, subs)),
             help_data: h.clone(),
         },
+        Lang::Neg {
+            value: exp,
+            help_data: h,
+        } => Lang::Neg {
+            value: Box::new(substitute_type_in_lang(exp, subs)),
+            help_data: h.clone(),
+        },
         Lang::Scope {
             body: exprs,
             help_data: h,
         } => Lang::Scope {
-            body: exprs
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            body: exprs.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::Lines {
             value: exprs,
             help_data: h,
         } => Lang::Lines {
-            value: exprs
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            value: exprs.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::Assign {
@@ -886,9 +994,7 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             target: Box::new(substitute_type_in_lang(exp, subs)),
             branches: branches
                 .iter()
-                .map(|(pat, exp): &(Lang, Box<Lang>)| {
-                    (pat.clone(), Box::new(substitute_type_in_lang(exp, subs)))
-                })
+                .map(|(pat, exp): &(Lang, Box<Lang>)| (pat.clone(), Box::new(substitute_type_in_lang(exp, subs))))
                 .collect(),
             help_data: h.clone(),
         },
@@ -896,30 +1002,21 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             value: elems,
             help_data: h,
         } => Lang::Array {
-            value: elems
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            value: elems.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::Vector {
             value: elems,
             help_data: h,
         } => Lang::Vector {
-            value: elems
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            value: elems.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::Tuple {
             value: elems,
             help_data: h,
         } => Lang::Tuple {
-            value: elems
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            value: elems.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::ArrayIndexing {
@@ -946,10 +1043,7 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             help_data: h,
         } => Lang::List {
             value: fields.clone(),
-            spreads: spreads
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            spreads: spreads.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             help_data: h.clone(),
         },
         Lang::DataFrame {
@@ -967,10 +1061,7 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             help_data: h,
         } => Lang::Module {
             name: name.clone(),
-            body: exprs
-                .iter()
-                .map(|e| substitute_type_in_lang(e, subs))
-                .collect(),
+            body: exprs.iter().map(|e| substitute_type_in_lang(e, subs)).collect(),
             module_position: pos.clone(),
             config: config.clone(),
             help_data: h.clone(),
@@ -980,11 +1071,7 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
             Box::new(substitute_type_in_lang(right, subs)),
             h.clone(),
         ),
-        Lang::JSBlock(body, id, h) => Lang::JSBlock(
-            Box::new(substitute_type_in_lang(body, subs)),
-            *id,
-            h.clone(),
-        ),
+        Lang::JSBlock(body, id, h) => Lang::JSBlock(Box::new(substitute_type_in_lang(body, subs)), *id, h.clone()),
         Lang::VecBlock { .. } => lang.clone(),
         Lang::RFunction { help_data: h, .. } => lang.clone(),
         Lang::Signature { help_data: h, .. } => lang.clone(),
@@ -996,24 +1083,23 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
     }
 }
 
+/// The closure retyped with the parameter types `expected_type` gives it, and
+/// the operators of its body those types do not support.
 fn specialize_lambda(
     lambda_lang: &Lang,
     lambda_type: &Type,
     expected_type: &Type,
     context: &Context,
-) -> (Lang, Type) {
-    if let (
-        Type::Function(expected_params, expected_ret, _),
-        Type::Function(_lambda_params, lambda_ret, _),
-    ) = (expected_type, lambda_type)
+) -> (Lang, Type, Vec<TypRError>) {
+    if let (Type::Function(expected_params, expected_ret, _), Type::Function(_lambda_params, lambda_ret, _)) =
+        (expected_type, lambda_type)
     {
         // Map the lambda's parameter *names* (e.g. "x") to the concrete
         // expected types. Keying by name is what both substitute_type_in_lang
         // (which matches Lang::Variable by name) and the body re-typing below
         // need — the fresh generic names (T0, T1, …) assigned during the
         // initial abstract typing never appear as variable names in the Lang.
-        let mut substitutions: std::collections::HashMap<String, Type> =
-            std::collections::HashMap::new();
+        let mut substitutions: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
 
         let (parameters, body, help_data) = match lambda_lang {
             Lang::Lambda {
@@ -1021,7 +1107,7 @@ fn specialize_lambda(
                 body,
                 help_data,
             } => (parameters, body, help_data),
-            _ => return (lambda_lang.clone(), lambda_type.clone()),
+            _ => return (lambda_lang.clone(), lambda_type.clone(), Vec::new()),
         };
 
         for (param_lang, expected_param) in parameters.iter().zip(expected_params.iter()) {
@@ -1034,7 +1120,7 @@ fn specialize_lambda(
         }
 
         if substitutions.is_empty() {
-            return (lambda_lang.clone(), lambda_type.clone());
+            return (lambda_lang.clone(), lambda_type.clone(), Vec::new());
         }
 
         // Annotate the lambda's Lang (params + body variables get their
@@ -1057,25 +1143,32 @@ fn specialize_lambda(
         // method call resolves `Self` to the rigid variable itself, so a
         // body that just returns the receiver unchanged (`fn(a: Self) -> Self`)
         // types to the bare rigid generic, not the concrete type.
-        let mut rigid_to_concrete: std::collections::HashMap<String, Type> =
-            std::collections::HashMap::new();
-        let specialized_context = substitutions
-            .iter()
-            .fold(context.clone(), |ctx, (name, typ)| {
-                let reduced = reduce_type(&ctx, typ);
-                if facets::interface_facet(&ctx, &reduced).is_some() {
-                    let (rigid_name, new_ctx) = ctx.clone().fresh_rigid_name();
-                    rigid_to_concrete.insert(rigid_name.clone(), typ.clone());
-                    let rigid_type = Type::Generic(rigid_name.clone(), HelpData::default());
-                    new_ctx
-                        .add_interface_constraint(rigid_name, reduced)
-                        .push_var_type(Var::from_name(name), rigid_type, &ctx)
-                } else {
-                    ctx.clone()
-                        .push_var_type(Var::from_name(name), typ.clone(), &ctx)
-                }
-            });
+        let mut rigid_to_concrete: std::collections::HashMap<String, Type> = std::collections::HashMap::new();
+        let specialized_context = substitutions.iter().fold(context.clone(), |ctx, (name, typ)| {
+            let reduced = reduce_type(&ctx, typ);
+            if facets::interface_facet(&ctx, &reduced).is_some() {
+                let (rigid_name, new_ctx) = ctx.clone().fresh_rigid_name();
+                rigid_to_concrete.insert(rigid_name.clone(), typ.clone());
+                let rigid_type = Type::Generic(rigid_name.clone(), HelpData::default());
+                new_ctx.add_interface_constraint(rigid_name, reduced).push_var_type(
+                    Var::from_name(name),
+                    rigid_type,
+                    &ctx,
+                )
+            } else {
+                ctx.clone().push_var_type(Var::from_name(name), typ.clone(), &ctx)
+            }
+        });
         let body_tc = typing(&specialized_context, body);
+        let settled = parameters.len() == expected_params.len()
+            && expected_params
+                .iter()
+                .all(|p| closure_inference::is_known(&p.get_type()));
+        let errors = body_tc
+            .errors
+            .into_iter()
+            .filter(|e| settled && closure_inference::is_operator_error(e))
+            .collect();
 
         // Keep the concrete body type when re-typing succeeded; otherwise fall
         // back to the abstract lambda return (Any sentinel or generic).
@@ -1102,17 +1195,88 @@ fn specialize_lambda(
             lambda_type.get_help_data().clone(),
         );
 
-        return (new_lang, new_type);
+        return (new_lang, new_type, errors);
     }
-    (lambda_lang.clone(), lambda_type.clone())
+    (lambda_lang.clone(), lambda_type.clone(), Vec::new())
 }
 
-pub fn apply_from_variable(
-    var: Var,
-    context: &Context,
-    parameters: &[Lang],
-    h: &HelpData,
-) -> TypeContext {
+/// Literal `n` of an index type `Integer(Val(n))`, if it is one.
+fn literal_index(t: &Type) -> Option<i64> {
+    match t {
+        Type::Integer(crate::components::r#type::tint::Tint::Val(n), _) => Some(*n as i64),
+        _ => None,
+    }
+}
+
+/// Declared effects of a few base-R primitives on a vector's length
+/// (refined_types_plan.md, phase 7). The effect is hard-coded here and applied
+/// only to a result that is otherwise `Any`, or that the standard
+/// signature leaves unrefined (see `result_accepts_effect`).
+/// Every other function keeps the conservative default: its declared return
+/// type, with no refinement.
+///
+/// - `length(x)`, `x : [N, T]`  -> the literal `N`
+/// - `rev(x)`                   -> `x`'s own type (same length, same elements)
+/// - `head(x, k)` / `tail(x, k)`, literal `k`, `x : [N, T]`
+///   -> `[min(N, k), T]` (`[max(N + k, 0), T]` for `k < 0`)
+fn known_effect_call(var: &Var, context: &Context, parameters: &[Lang]) -> Option<Type> {
+    let name = var.get_name();
+    let arity = match name.as_str() {
+        "length" | "rev" => 1,
+        "head" | "tail" => 2,
+        _ => return None,
+    };
+    if parameters.len() != arity {
+        return None;
+    }
+    let arg = reduce_type(context, &typing(context, &parameters[0]).value);
+    let Type::Vec(vt, _, elem, h) = &arg else {
+        return None;
+    };
+    let n = arg.vec_length()?;
+    match name.as_str() {
+        "length" => literal_index(&n).map(|_| n.clone()),
+        "rev" => Some(arg.clone()),
+        _ => {
+            let len = literal_index(&n)?;
+            let k = literal_index(&reduce_type(context, &typing(context, &parameters[1]).value))?;
+            let kept = if k >= 0 { len.min(k) } else { (len + k).max(0) };
+            let index = Type::Integer(crate::components::r#type::tint::Tint::Val(kept as _), h.clone());
+            Some(Type::vec(vt.clone(), index, (**elem).clone(), h.clone()))
+        }
+    }
+}
+
+/// Whether a call's declared result may be sharpened by `known_effect_call`:
+/// `Any`, or what the standard signatures of `length` (`int`) and `head`/`tail`
+/// (`[#M, T]`) leave unknown. The latter only while nothing more specific than
+/// those signatures is in scope: a `length` or `head` the user defines on their
+/// own type returns whatever it wants.
+fn result_accepts_effect(var: &Var, result: &Type, context: &Context) -> bool {
+    let name = var.get_name();
+    let only_standard = |accepts: fn(&Type) -> bool| {
+        context
+            .typing_context
+            .entries_named(&name)
+            .iter()
+            .all(|(v, _)| accepts(&v.get_type()))
+    };
+    match result {
+        Type::Any(_) => true,
+        Type::Integer(crate::components::r#type::tint::Tint::Unknown, _) if name == "length" => {
+            only_standard(Type::is_any)
+        }
+        Type::Vec(..) if name == "head" || name == "tail" => {
+            result.vec_length().is_some_and(|n| literal_index(&n).is_none())
+                && only_standard(|t| {
+                    t.is_any() || matches!(t, Type::Vec(_, _, e, _) if matches!(**e, Type::Generic(..)))
+                })
+        }
+        _ => false,
+    }
+}
+
+pub fn apply_from_variable(var: Var, context: &Context, parameters: &[Lang], h: &HelpData) -> TypeContext {
     thread_local! {
         static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
@@ -1124,12 +1288,15 @@ pub fn apply_from_variable(
     if prev > 200 {
         DEPTH.with(|d| d.set(d.get() - 1));
         return TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone())
-            .with_errors(vec![TypRError::Type(TypeError::FunctionNotFound(
-                var.clone(),
-            ))]);
+            .with_errors(vec![TypRError::Type(TypeError::FunctionNotFound(var.clone()))]);
     }
-    let result = apply_from_variable_inner(var, context, parameters, h);
+    let mut result = apply_from_variable_inner(var.clone(), context, parameters, h);
     DEPTH.with(|d| d.set(d.get() - 1));
+    if result_accepts_effect(&var, &result.value, context) {
+        if let Some(len) = known_effect_call(&var, context, parameters) {
+            result.value = len;
+        }
+    }
     result
 }
 
@@ -1141,8 +1308,7 @@ pub fn apply_from_variable(
 // not in every step.
 
 /// Signature of a single filter: `(all_signatures, arg_types, fn_var, context) -> Option<matched_signature>`
-type FilterFn =
-    for<'a> fn(&'a [FunctionType], &'a [Type], &'a Var, &'a Context) -> Option<FunctionType>;
+type FilterFn = for<'a> fn(&'a [FunctionType], &'a [Type], &'a Var, &'a Context) -> Option<FunctionType>;
 
 /// Refinement function: re-run after lambda specialization with concrete arg types.
 type RefineFn = fn(&[FunctionType], &[Type], &Context) -> Option<FunctionType>;
@@ -1165,12 +1331,7 @@ fn filter_constrained_variable(
 }
 
 /// FILTERING 0.5: zero-argument call to a plain (non-variadic) function
-fn filter_zero_arg(
-    sigs: &[FunctionType],
-    types: &[Type],
-    _var: &Var,
-    ctx: &Context,
-) -> Option<FunctionType> {
+fn filter_zero_arg(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: &Context) -> Option<FunctionType> {
     if !types.is_empty() {
         return None;
     }
@@ -1187,12 +1348,7 @@ fn filter_zero_arg(
 }
 
 /// FILTERING 1: first-param equality, then full unification
-fn filter_first_param_match(
-    sigs: &[FunctionType],
-    types: &[Type],
-    _var: &Var,
-    ctx: &Context,
-) -> Option<FunctionType> {
+fn filter_first_param_match(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: &Context) -> Option<FunctionType> {
     let first_arg_type = types.first()?;
     let candidates = filter_by_first_param(sigs, first_arg_type, ctx);
     if candidates.is_empty() {
@@ -1202,12 +1358,7 @@ fn filter_first_param_match(
 }
 
 /// FILTERING 2: super-type chain (walk ancestors of the first argument)
-fn filter_supertype_match(
-    sigs: &[FunctionType],
-    types: &[Type],
-    _var: &Var,
-    ctx: &Context,
-) -> Option<FunctionType> {
+fn filter_supertype_match(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: &Context) -> Option<FunctionType> {
     let first_arg_type = types.first()?;
     let super_types = ctx.subtypes.get_ordered_supertypes(first_arg_type, ctx);
     for super_type in &super_types {
@@ -1239,12 +1390,7 @@ fn has_interface_facet(ctx: &Context, typ: &Type) -> bool {
 }
 
 /// FILTERING 2.5: interface structural subtyping
-fn filter_interface_match(
-    sigs: &[FunctionType],
-    types: &[Type],
-    _var: &Var,
-    ctx: &Context,
-) -> Option<FunctionType> {
+fn filter_interface_match(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: &Context) -> Option<FunctionType> {
     let first_arg_type = types.first()?;
     let interface_candidates: Vec<FunctionType> = sigs
         .iter()
@@ -1252,8 +1398,7 @@ fn filter_interface_match(
             sig.get_first_param()
                 .map(|p| {
                     let reduced_param = reduce_type(ctx, &p);
-                    has_interface_facet(ctx, &reduced_param)
-                        && first_arg_type.is_subtype_raw(&reduced_param, ctx)
+                    has_interface_facet(ctx, &reduced_param) && first_arg_type.is_subtype_raw(&reduced_param, ctx)
                 })
                 .unwrap_or(false)
         })
@@ -1266,96 +1411,618 @@ fn filter_interface_match(
 }
 
 /// Wrapper so `try_named_generic_match` can serve as a `FilterFn`.
-fn filter_named_generic(
-    sigs: &[FunctionType],
-    types: &[Type],
-    _var: &Var,
-    ctx: &Context,
-) -> Option<FunctionType> {
+fn filter_named_generic(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: &Context) -> Option<FunctionType> {
     try_named_generic_match(sigs, types, ctx)
 }
 
-fn apply_from_variable_inner(
-    var: Var,
+/// The filter chain of a call by name, in priority order.
+const FILTERS: &[FilterStep] = &[
+    FilterStep {
+        filter: filter_constrained_variable,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_zero_arg,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_named_generic,
+        refine: Some(try_named_generic_match),
+    },
+    FilterStep {
+        filter: filter_first_param_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_supertype_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_interface_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: try_vectorized_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: try_default_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: try_variadic_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: try_spread_tuple_match,
+        refine: None,
+    },
+];
+
+/// The filter chain of a call on an array of functions: the same matching
+/// rules without the vector lift, and without the steps for defaults and
+/// variadics, which a function type does not carry
+/// (rfcs/0000-call-array-of-functions.md).
+const FUNCTION_ARRAY_FILTERS: &[FilterStep] = &[
+    FilterStep {
+        filter: filter_zero_arg,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_named_generic,
+        refine: Some(try_named_generic_match),
+    },
+    FilterStep {
+        filter: filter_first_param_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_supertype_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_interface_match,
+        refine: None,
+    },
+    FilterStep {
+        filter: filter_direct_match,
+        refine: None,
+    },
+];
+
+/// Every parameter against its argument, `Any` parameters included: those are
+/// otherwise left to the vector lift.
+fn filter_direct_match(sigs: &[FunctionType], types: &[Type], _var: &Var, ctx: &Context) -> Option<FunctionType> {
+    try_direct_match(sigs, types, ctx)
+}
+
+/// `I@Id` variables (and repeated bare interfaces) are bound against the
+/// arguments up front; the filters then see concrete signatures.
+fn instantiate_signatures(
+    signatures: &[FunctionType],
+    types: &[Type],
     context: &Context,
-    parameters: &[Lang],
+) -> (Vec<FunctionType>, Vec<signature_normalization::IdClash>) {
+    let mut id_clashes = Vec::new();
+    let instantiated = signatures
+        .iter()
+        .filter_map(|sig| {
+            match signature_normalization::instantiate_at_call(
+                context,
+                &sig.get_param_types(),
+                &sig.get_return_type(),
+                sig.is_variadic(),
+                types,
+            ) {
+                CallInstance::NotBounded => Some(sig.clone()),
+                CallInstance::Rejected => None,
+                CallInstance::Clash(clash) => {
+                    id_clashes.push(clash);
+                    None
+                }
+                CallInstance::Instantiated(params, ret) => Some(sig.clone().set_params(params).set_return_type(ret)),
+            }
+        })
+        .collect();
+    (instantiated, id_clashes)
+}
+
+/// A call resolved to one signature.
+struct MatchedCall {
+    signature: FunctionType,
+    parameters: Vec<Lang>,
+    types: Vec<Type>,
+    /// The call's context, with the runtime checks its arguments still owe.
+    context: Context,
+    /// Errors of the closures passed as arguments.
+    errors: Vec<TypRError>,
+}
+
+/// Find the first signature that accepts the arguments.
+fn match_call(
+    signatures: &[FunctionType],
+    filters: &[FilterStep],
+    types: &[Type],
+    args: &[Lang],
+    var: &Var,
+    context: &Context,
+) -> Option<MatchedCall> {
+    if !types.iter().any(closure_inference::is_bounded_function) {
+        return match_call_types(signatures, filters, types, args, var, context);
+    }
+    signatures
+        .iter()
+        .find_map(|sig| match_bounded_functions(sig, filters, types, args, var, context))
+}
+
+/// `match_call` when an argument is a function like `(Add@A, Add@A) -> Add@A`.
+/// Where `sig` expects a known function type, the ids are bound to it. Where it
+/// expects its own generics (`(T, T) -> T`), the ids are type variables while
+/// the call is resolved, then the bounds are checked against the result.
+fn match_bounded_functions(
+    sig: &FunctionType,
+    filters: &[FilterStep],
+    types: &[Type],
+    args: &[Lang],
+    var: &Var,
+    context: &Context,
+) -> Option<MatchedCall> {
+    let has_known_params = |expected: &Type| match reduce_type(context, expected) {
+        Type::Function(params, _, _) => params.iter().all(|p| closure_inference::is_known(&p.get_type())),
+        _ => false,
+    };
+    let expected = sig.get_param_types();
+    let mut resolved = Vec::with_capacity(types.len());
+    let mut pending = Vec::new();
+    for (i, typ) in types.iter().enumerate() {
+        if !closure_inference::is_bounded_function(typ) {
+            resolved.push(typ.clone());
+            continue;
+        }
+        match expected.get(i).filter(|e| has_known_params(e)) {
+            // The return type may still be open (`(int) -> U`).
+            Some(e) => resolved.push(closure_inference::instantiate_function(context, typ, e)?),
+            None => {
+                pending.push(i);
+                resolved.push(closure_inference::without_bounds(typ));
+            }
+        }
+    }
+    let mut call = match_call_types(std::slice::from_ref(sig), filters, &resolved, args, var, context)?;
+    let settled = call.signature.get_param_types();
+    let mut instantiated = false;
+    for i in pending {
+        let Some(e) = settled.get(i).filter(|e| has_known_params(e)) else {
+            continue;
+        };
+        // `fold(v, 0, add)` settles `U` on the literal `0`: the function works
+        // on its general type.
+        let general = signature_normalization::rewrite(&reduce_type(context, e), &mut |t| match t {
+            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) => Some(t.clone().generalize()),
+            _ => None,
+        });
+        let instance = closure_inference::instantiate_function(context, &types[i], &general)?;
+        if !instance.is_subtype_raw(&general, context) {
+            return None;
+        }
+        resolved[i] = instance;
+        instantiated = true;
+    }
+    if instantiated {
+        // The instances say more than type variables did (the return type).
+        match match_call_types(std::slice::from_ref(sig), filters, &resolved, args, var, context) {
+            Some(precise) => call = precise,
+            None => call.types = resolved,
+        }
+    }
+    Some(call)
+}
+
+fn match_call_types(
+    signatures: &[FunctionType],
+    filters: &[FilterStep],
+    types: &[Type],
+    args: &[Lang],
+    var: &Var,
+    context: &Context,
+) -> Option<MatchedCall> {
+    // Second attempt (refined types, plan Phase 5): when no signature accepts
+    // the arguments as typed, retry with each argument that only fails to
+    // *prove* a refinement (`[int]` given for `[3, int]`) standing in as the
+    // parameter type. The check that could not be proven statically becomes a
+    // runtime obligation on that argument, recorded in the context.
+    //
+    // Third attempt (record_bound_generics RFC, *exact*): a record literal is
+    // closed by construction, so it may flow into an `exact` parameter that
+    // its open type is refused by.
+    for attempt in 0..3 {
+        let (try_types, obligations): (Vec<Type>, Vec<(HelpData, RefinementSet)>) = if attempt == 0 {
+            (types.to_vec(), Vec::new())
+        } else if attempt == 2 {
+            let closed: Vec<Type> = types
+                .iter()
+                .zip(args.iter())
+                .map(|(t, arg)| match (t, arg) {
+                    (Type::Record(..), Lang::List { spreads, .. }) if spreads.is_empty() => {
+                        Type::Exact(Box::new(t.clone()), t.get_help_data())
+                    }
+                    _ => t.clone(),
+                })
+                .collect();
+            if closed.as_slice() == types {
+                break;
+            }
+            (closed, Vec::new())
+        } else {
+            match relax_refined_arguments(signatures, types, args, context) {
+                Some(relaxed) => relaxed,
+                None => continue,
+            }
+        };
+        let context = &obligations
+            .into_iter()
+            .fold(context.clone(), |ctx, (h, set)| ctx.add_refinement_obligation(&h, set));
+        for step in filters {
+            if let Some(fun_typ) = (step.filter)(signatures, &try_types, var, context) {
+                let (final_params, final_types, errors) = specialize_lambdas(context, args, &try_types, &fun_typ);
+                let final_fun_typ = match step.refine {
+                    Some(refine) => refine(signatures, &final_types, context).unwrap_or(fun_typ),
+                    None => fun_typ,
+                };
+                // A generic base (`[#N, T] & length(> 0)`) unifies whatever the
+                // refinements say: decide them here, against the arguments.
+                let Some(generic_obligations) =
+                    generic_refinement_obligations(&final_fun_typ, &final_types, args, context)
+                else {
+                    continue;
+                };
+                return Some(MatchedCall {
+                    signature: final_fun_typ,
+                    parameters: final_params,
+                    types: final_types,
+                    context: with_obligations(context.clone(), generic_obligations),
+                    errors,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The signature shared by the functions of `var`, when `var` is an array of
+/// functions, and the array's own type. Defaults and variadics are dropped:
+/// they belong to a definition, not to a function type.
+pub fn array_of_functions(context: &Context, var: &Var) -> Option<(Type, Type)> {
+    split_function_array(context, &context.get_type_from_variable(var).ok()?)
+}
+
+/// `[N, (A) -> R]` as (itself, `(A) -> R`), looking through aliases.
+pub fn split_function_array(context: &Context, typ: &Type) -> Option<(Type, Type)> {
+    let head = |t: &Type| match t.unrefined() {
+        Type::Alias(..) => t.reduce(context).unrefined().clone(),
+        other => other.clone(),
+    };
+    let array = head(typ);
+    let Type::Vec(kind, _, elem, _) = &array else {
+        return None;
+    };
+    if matches!(kind, VecType::DataFrame) {
+        return None;
+    }
+    let Type::Function(params, ret, h) = head(elem) else {
+        return None;
+    };
+    let params = params
+        .iter()
+        .map(|p| ArgumentType::new(&p.get_argument_str(), &p.get_type()))
+        .collect();
+    Some((array, Type::Function(params, ret, h)))
+}
+
+/// `fs(a, b)` with `fs: [N, (A, B) -> R]`: every function receives the same
+/// arguments, and the result is a `[N, R]`.
+fn apply_function_array(
+    (array, signature): (Type, Type),
+    var: &Var,
+    context: &Context,
+    args: Vec<Lang>,
+    types: Vec<Type>,
+    mut errors: Vec<TypRError>,
     h: &HelpData,
 ) -> TypeContext {
+    let signatures: Vec<FunctionType> = signature.to_function_type().into_iter().collect();
+    let (instantiated, _) = instantiate_signatures(&signatures, &types, context);
+    match match_call(&instantiated, FUNCTION_ARRAY_FILTERS, &types, &args, var, context) {
+        Some(call) => {
+            let mut result = build_success(
+                var,
+                &call.signature,
+                call.parameters,
+                &call.types,
+                errors,
+                &call.context,
+                h,
+            );
+            result.value = array.with_vec_elem(result.value).set_help_data(h.clone());
+            // Record the callee's type: `ir::lower` tells this call from a plain one by it.
+            typing(context, &var.clone().to_language());
+            result
+        }
+        None => {
+            // An argument is already in error: its type says nothing useful.
+            if errors.is_empty() {
+                let lifted = try_vectorized_match(&instantiated, &types, var, context).is_some();
+                errors.push(TypRError::Type(TypeError::FunctionArrayMismatch(
+                    var.get_name(),
+                    signature,
+                    types,
+                    lifted,
+                    h.clone(),
+                )));
+            }
+            TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone()).with_errors(errors)
+        }
+    }
+}
+
+/// The argument types when each closure takes its parameter types from the
+/// function type `sig` expects there. `None` when that says nothing new, or
+/// when the body of a closure does not accept those types.
+fn type_closures_as_expected(
+    sig: &FunctionType,
+    types: &[Type],
+    args: &[Lang],
+    context: &Context,
+) -> Option<Vec<Type>> {
+    let expected = sig.get_param_types();
+    let mut result = types.to_vec();
+    let mut changed = false;
+    for (i, arg) in args.iter().enumerate() {
+        let (Lang::Lambda { parameters, .. }, Some(wanted)) = (arg, expected.get(i)) else {
+            continue;
+        };
+        let has_known_params = matches!(reduce_type(context, wanted), Type::Function(params, _, _)
+            if params.len() == parameters.len()
+                && params.iter().all(|p| closure_inference::is_known(&p.get_type())));
+        if !has_known_params {
+            continue;
+        }
+        let closure = closure_inference::typing_closure(context, arg, Some(wanted));
+        if closure.has_errors() {
+            return None;
+        }
+        result[i] = closure.value;
+        changed = true;
+    }
+    changed.then_some(result)
+}
+
+fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h: &HelpData) -> TypeContext {
     let (expanded_parameters, types, param_errors, arg_context) =
         get_expanded_parameters_with_their_types(context, parameters);
     let context = &arg_context;
-    let all_signatures = var.get_functions_from_name(context);
+    let declared_signatures = var.get_functions_from_name(context);
+    let (all_signatures, id_clashes) = instantiate_signatures(&declared_signatures, &types, context);
 
-    let filters: &[FilterStep] = &[
-        FilterStep {
-            filter: filter_constrained_variable,
-            refine: None,
-        },
-        FilterStep {
-            filter: filter_zero_arg,
-            refine: None,
-        },
-        FilterStep {
-            filter: filter_named_generic,
-            refine: Some(try_named_generic_match),
-        },
-        FilterStep {
-            filter: filter_first_param_match,
-            refine: None,
-        },
-        FilterStep {
-            filter: filter_supertype_match,
-            refine: None,
-        },
-        FilterStep {
-            filter: filter_interface_match,
-            refine: None,
-        },
-        FilterStep {
-            filter: try_vectorized_match,
-            refine: None,
-        },
-        FilterStep {
-            filter: try_default_match,
-            refine: None,
-        },
-        FilterStep {
-            filter: try_variadic_match,
-            refine: None,
-        },
-        FilterStep {
-            filter: try_spread_tuple_match,
-            refine: None,
-        },
-    ];
-
-    for step in filters {
-        if let Some(fun_typ) = (step.filter)(&all_signatures, &types, &var, context) {
-            let (final_params, final_types) =
-                specialize_lambdas(context, &expanded_parameters, &types, &fun_typ);
-            let final_fun_typ = match step.refine {
-                Some(refine) => refine(&all_signatures, &final_types, context).unwrap_or(fun_typ),
-                None => fun_typ,
-            };
+    // A closure first takes the parameter types the signature expects.
+    let expected: Vec<(&FunctionType, Vec<Type>)> = all_signatures
+        .iter()
+        .filter_map(|sig| {
+            Some((
+                sig,
+                type_closures_as_expected(sig, &types, &expanded_parameters, context)?,
+            ))
+        })
+        .collect();
+    let expected_call = expected.iter().find_map(|(sig, types)| {
+        match_call(
+            std::slice::from_ref(*sig),
+            FILTERS,
+            types,
+            &expanded_parameters,
+            &var,
+            context,
+        )
+    });
+    if let Some(call) = expected_call {
+        return build_success(
+            &var,
+            &call.signature,
+            call.parameters,
+            &call.types,
+            param_errors.into_iter().chain(call.errors).collect(),
+            &call.context,
+            h,
+        );
+    }
+    if let Some(call) = match_call(&all_signatures, FILTERS, &types, &expanded_parameters, &var, context) {
+        return build_success(
+            &var,
+            &call.signature,
+            call.parameters,
+            &call.types,
+            param_errors.into_iter().chain(call.errors).collect(),
+            &call.context,
+            h,
+        );
+    }
+    // No signature takes a closure of unknown parameter types: retry with the
+    // types its body implies.
+    let types: Vec<Type> = expanded_parameters
+        .iter()
+        .zip(types)
+        .map(|(value, typ)| match value {
+            Lang::Lambda { .. } => closure_inference::typing_closure(context, value, None).value,
+            _ => typ,
+        })
+        .collect();
+    if expanded_parameters
+        .iter()
+        .any(|value| matches!(value, Lang::Lambda { .. }))
+    {
+        if let Some(call) = match_call(&all_signatures, FILTERS, &types, &expanded_parameters, &var, context) {
             return build_success(
                 &var,
-                &final_fun_typ,
-                final_params,
-                &final_types,
-                param_errors,
-                context,
+                &call.signature,
+                call.parameters,
+                &call.types,
+                param_errors.into_iter().chain(call.errors).collect(),
+                &call.context,
                 h,
             );
+        }
+    }
+    if declared_signatures.is_empty() {
+        if let Some(functions) = array_of_functions(context, &var) {
+            return apply_function_array(functions, &var, context, expanded_parameters, types, param_errors, h);
         }
     }
 
     // === ERROR : no filtering worked ===
     let mut errors = param_errors;
-    errors.push(TypRError::Type(TypeError::FunctionNotFound(
-        var.clone().set_type_from_params(parameters, context),
-    )));
-    TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone())
-        .with_errors(errors)
+    // No signature at all under this name (`get_functions_from_name` came back
+    // empty) may mean it's declared in an in-scope module but never `use`d —
+    // same idea as `VariableNotImported` for a bare variable reference, just
+    // reached through function-call resolution instead of `Lang::Variable`.
+    let not_imported = declared_signatures
+        .is_empty()
+        .then(|| context.find_variable_source_module(&var.get_name()))
+        .flatten();
+    match not_imported {
+        Some((module_name, is_public)) => {
+            errors.push(TypRError::Type(TypeError::VariableNotImported(
+                var.get_name(),
+                module_name,
+                is_public,
+                h.clone(),
+            )));
+        }
+        // RFC 0028: a name bound to exactly one signature shaped like an
+        // untyped R function (n `Any` params, `Any` return, non-variadic —
+        // `Lang::RFunction`'s typing rule) gets its own arity message instead
+        // of `NoMatchingSignature`, which would otherwise print the callee's
+        // own `Any` signature back at the caller as if it were informative.
+        None if declared_signatures.len() == 1 && declared_signatures[0].is_r_function() => {
+            errors.push(TypRError::Type(TypeError::UntypedFunctionArity(
+                var.get_name(),
+                declared_signatures[0].get_param_types().len(),
+                types.len(),
+                h.clone(),
+            )));
+        }
+        // Every signature was turned down for the same reason: one `@Id`
+        // bound to two argument types. Say which, instead of listing signatures.
+        None if !id_clashes.is_empty() && id_clashes.len() == declared_signatures.len() => {
+            let c = &id_clashes[0];
+            errors.push(TypRError::Type(TypeError::IdBoundToTwoTypes(
+                c.id.clone(),
+                c.first_type.pretty(),
+                expanded_parameters[c.first_arg].get_help_data(),
+                c.second_type.pretty(),
+                expanded_parameters[c.second_arg].get_help_data(),
+            )));
+        }
+        None if !declared_signatures.is_empty() => {
+            // The name IS bound to function signature(s) — the call just
+            // doesn't match any of them (wrong arity or argument types).
+            // Reporting `FunctionNotFound` here reads as "the variable
+            // doesn't exist", which is wrong and misleading (e.g. `f()` on
+            // a 1-parameter lambda looked like lambda-lets were unsupported).
+            let signatures = declared_signatures
+                .iter()
+                .map(|sig| {
+                    format!(
+                        "({}) -> {}",
+                        sig.get_param_types()
+                            .iter()
+                            .map(|t| t.pretty())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        sig.get_return_type().pretty()
+                    )
+                })
+                .collect::<Vec<_>>();
+            errors.push(TypRError::Type(TypeError::NoMatchingSignature(
+                var.get_name(),
+                types.clone(),
+                signatures,
+                h.clone(),
+            )));
+        }
+        None => {
+            errors.push(TypRError::Type(TypeError::FunctionNotFound(
+                var.clone().set_type_from_params(parameters, context),
+            )));
+        }
+    }
+    TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone()).with_errors(errors)
+}
+
+/// The refinements of a matched signature's parameters against the argument
+/// types: `None` when one provably fails (the signature does not match), else
+/// the runtime checks still owed, one per argument. Parameters whose base is
+/// concrete were already decided by the subtype test; what this adds is the
+/// generic ones, which unification accepts without looking at refinements.
+fn generic_refinement_obligations(
+    sig: &FunctionType,
+    types: &[Type],
+    args: &[Lang],
+    context: &Context,
+) -> Option<Vec<(HelpData, RefinementSet)>> {
+    let mut out = Vec::new();
+    for (i, (arg, param)) in types.iter().zip(sig.get_param_types().iter()).enumerate() {
+        // not reduced: the signature is already substituted (`N ↦ 0`), and reducing
+        // `[0, char] & length(> 0)` would collapse it to an error
+        let Some((base, want)) = declared_refinements(param) else {
+            continue;
+        };
+        let have = arg.reduce(context).refinements_of();
+        if have.implies(&want) {
+            continue;
+        }
+        let integral = matches!(base, Type::Vec(..));
+        if have.contradicts(&want, integral) {
+            return None;
+        }
+        out.push((args.get(i)?.get_help_data(), residual(&have, &want)));
+    }
+    Some(out)
+}
+
+/// For the first signature of the right arity that every argument can flow
+/// into (`coerce_to` is never `Reject`) with at least one argument that needs
+/// a runtime check: the argument types with those arguments replaced by the
+/// parameter type, and the residual to check at each replaced position.
+fn relax_refined_arguments(
+    signatures: &[FunctionType],
+    types: &[Type],
+    args: &[Lang],
+    context: &Context,
+) -> Option<(Vec<Type>, Vec<(HelpData, RefinementSet)>)> {
+    signatures.iter().find_map(|sig| {
+        let params = sig.get_param_types();
+        if params.len() != types.len() {
+            return None;
+        }
+        let mut relaxed = Vec::with_capacity(types.len());
+        let mut obligations = Vec::new();
+        for (i, (arg, param)) in types.iter().zip(params.iter()).enumerate() {
+            match coerce_to(arg, param, context) {
+                Coercion::Static => relaxed.push(arg.clone()),
+                Coercion::Runtime(set) => {
+                    relaxed.push(param.clone());
+                    obligations.push((args[i].get_help_data(), set));
+                }
+                // a record literal argument: the checks go on its fields
+                Coercion::Reject => {
+                    let fields = args.get(i).and_then(|a| field_obligations(a, arg, param, context))?;
+                    relaxed.push(param.clone());
+                    obligations.extend(fields);
+                }
+            }
+        }
+        (!obligations.is_empty()).then_some((relaxed, obligations))
+    })
 }
 
 fn specialize_lambdas(
@@ -1363,7 +2030,8 @@ fn specialize_lambdas(
     params: &[Lang],
     types: &[Type],
     fun_typ: &FunctionType,
-) -> (Vec<Lang>, Vec<Type>) {
+) -> (Vec<Lang>, Vec<Type>, Vec<TypRError>) {
+    let mut errors = Vec::new();
     let mut new_params: Vec<Lang> = params.to_vec();
     let mut new_types: Vec<Type> = types.to_vec();
     let fun_params = fun_typ.get_param_types();
@@ -1371,15 +2039,16 @@ fn specialize_lambdas(
     for (i, (param, param_type)) in params.iter().zip(types.iter()).enumerate() {
         if let Lang::Lambda { .. } = param {
             if let Some(expected_type) = fun_params.get(i) {
-                let (specialized_lang, specialized_type) =
+                let (specialized_lang, specialized_type, specialized_errors) =
                     specialize_lambda(param, param_type, expected_type, context);
+                errors.extend(specialized_errors);
                 new_params[i] = specialized_lang;
                 new_types[i] = specialized_type;
             }
         }
     }
 
-    (new_params, new_types)
+    (new_params, new_types, errors)
 }
 
 fn get_expanded_parameters_with_their_types(
@@ -1396,7 +2065,10 @@ fn get_expanded_parameters_with_their_types(
     let mut types = Vec::with_capacity(values.len());
     let mut errors: Vec<TypRError> = Vec::new();
     for value in values {
-        let tc = typing(&new_context, value);
+        let tc = match value {
+            Lang::Lambda { .. } => closure_inference::typing_closure_argument(&new_context, value),
+            _ => typing(&new_context, value),
+        };
         new_context = new_context.hoist_aliases(&tc.context);
         errors.extend(tc.errors);
         types.push(tc.value);
@@ -1405,12 +2077,7 @@ fn get_expanded_parameters_with_their_types(
     (new_values, types, errors, new_context)
 }
 
-fn build_function_lang(
-    h: &HelpData,
-    new_values: Vec<Lang>,
-    fun_typ: &FunctionType,
-    lang: Lang,
-) -> Lang {
+fn build_function_lang(h: &HelpData, new_values: Vec<Lang>, fun_typ: &FunctionType, lang: Lang) -> Lang {
     if fun_typ.is_vectorized() {
         Lang::VecFunctionApp {
             vector_type: fun_typ.get_vec_type(),
@@ -1427,27 +2094,15 @@ fn build_function_lang(
     }
 }
 
-pub fn apply_from_expression(
-    context: &Context,
-    fn_var_name: &Lang,
-    values: &[Lang],
-    h: &HelpData,
-) -> TypeContext {
+pub fn apply_from_expression(context: &Context, fn_var_name: &Lang, values: &[Lang], h: &HelpData) -> TypeContext {
     // Collect errors from parameters but return Any type
-    let (_expanded_parameters, _types, param_errors, _) =
-        get_expanded_parameters_with_their_types(context, values);
+    let (_expanded_parameters, _types, param_errors, _) = get_expanded_parameters_with_their_types(context, values);
     let mut errors = param_errors;
     errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
-    TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone())
-        .with_errors(errors)
+    TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone()).with_errors(errors)
 }
 
-pub fn function_application(
-    context: &Context,
-    fn_var_name: &Lang,
-    values: &[Lang],
-    h: &HelpData,
-) -> TypeContext {
+pub fn function_application(context: &Context, fn_var_name: &Lang, values: &[Lang], h: &HelpData) -> TypeContext {
     // Interface constructor call (`I(x)`, interface_constructeurs.md §3/§4):
     // when the callee name resolves to an alias with an interface facet, this
     // isn't an ordinary function call — aliases live in a separate namespace
@@ -1459,23 +2114,28 @@ pub fn function_application(
     // unchanged, exactly like `Self:{...}`/`PartialApp` desugaring elsewhere.
     if values.len() == 1 {
         if let Ok(var) = Var::try_from(fn_var_name.clone()) {
-            if let Some(alias_type) =
-                context.get_type_from_aliases(&Var::from_name(&var.get_name()))
-            {
+            if let Some(alias_type) = context.get_type_from_aliases(&Var::from_name(&var.get_name())) {
                 if let Some(required_methods) = facets::interface_facet(context, &alias_type) {
-                    return interface_constructor_call(
-                        context,
-                        &var.get_name(),
-                        &required_methods,
-                        &values[0],
-                        h,
-                    );
+                    return interface_constructor_call(context, &var.get_name(), &required_methods, &values[0], h);
                 }
             }
         }
     }
     match Var::try_from(fn_var_name.clone()) {
-        Ok(var) => apply_from_variable(var, context, values, h),
+        Ok(var) => {
+            // `name<Type>(...)` (turbofish-style forced S3 dispatch): the
+            // callee never reaches the generic `typing()` dispatcher's
+            // `Lang::Variable` arm from here (the filter chain below
+            // resolves purely from argument types), so the forced-type
+            // validation has to run explicitly on this path too — see
+            // `validate_forced_dispatch`.
+            let forced_dispatch_error = crate::processes::type_checking::validate_forced_dispatch(context, &var);
+            let tc = apply_from_variable(var, context, values, h);
+            match forced_dispatch_error {
+                Some(err) => tc.with_errors(vec![err]),
+                None => tc,
+            }
+        }
         _ => apply_from_expression(context, fn_var_name, values, h),
     }
 }
@@ -1494,26 +2154,17 @@ fn interface_constructor_call(
 ) -> TypeContext {
     let arg_tc = typing(context, argument);
     let mut errors = arg_tc.errors;
-    if let Err(err) = interface_satisfaction::check_interface_satisfaction(
-        &arg_tc.context,
-        &arg_tc.value,
-        required_methods,
-    ) {
+    if let Err(err) =
+        interface_satisfaction::check_interface_satisfaction(&arg_tc.context, &arg_tc.value, required_methods)
+    {
         let interface_typ = Type::Alias(interface_name.to_string(), vec![], false, h.clone());
         errors.push(TypRError::Type(match err {
             interface_satisfaction::InterfaceSatisfactionError::Missing(names) => {
-                TypeError::InterfaceNotSatisfied(
-                    arg_tc.value.clone(),
-                    interface_typ,
-                    names,
-                    h.clone(),
-                )
+                TypeError::InterfaceNotSatisfied(arg_tc.value.clone(), interface_typ, names, h.clone())
             }
-            interface_satisfaction::InterfaceSatisfactionError::Incompatible(
-                name,
-                expected,
-                found,
-            ) => TypeError::IncompatibleInterfaceMethod(name, *expected, *found, h.clone()),
+            interface_satisfaction::InterfaceSatisfactionError::Incompatible(name, expected, found) => {
+                TypeError::IncompatibleInterfaceMethod(name, *expected, *found, h.clone())
+            }
         }));
     }
     TypeContext::new(arg_tc.value, arg_tc.lang, arg_tc.context).with_errors(errors)
@@ -1527,6 +2178,24 @@ mod tests {
     use crate::utils::builder;
     use crate::utils::fluent_parser::FluentParser;
 
+    // --- variadic stdlib signatures ---
+
+    #[test]
+    fn test_cat_variadic_mixed_args_types_to_empty() {
+        // `@cat: (...values: Any) -> Empty;` (std_R.ty) — mixed argument
+        // types all match the Any variadic, and the Empty return satisfies
+        // an enclosing `-> Empty` annotation (the shape `cat("x:", v, "\n")`
+        // inside a printing function).
+        // FluentParser::new() starts from Context::empty() (no stdlib);
+        // the preloaded typed signatures live in Context::default().
+        let fp = FluentParser::new()
+            .set_context(Context::default())
+            .push(r#"cat("Todo:", "a", true, "\n");"#)
+            .parse_type_next();
+        assert_eq!(fp.get_last_type(), builder::empty_type());
+        assert_eq!(fp.get_last_log(), "The logs are empty");
+    }
+
     // --- interface constructors (interface_constructeurs.md) ---
 
     #[test]
@@ -1538,11 +2207,7 @@ mod tests {
                    Movable(p);";
         let ast = parse_from_string(src, "test.ty");
         let result = typing_with_errors(&Context::default(), &ast);
-        assert!(
-            !result.has_errors(),
-            "expected no errors, got: {:?}",
-            result.errors
-        );
+        assert!(!result.has_errors(), "expected no errors, got: {:?}", result.errors);
     }
 
     #[test]
@@ -1559,12 +2224,7 @@ mod tests {
             .push("Movable(p)")
             .run();
         assert_eq!(fp.get_last_log(), "The logs are empty");
-        let r_code = fp
-            .get_r_code()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let r_code = fp.get_r_code().iter().cloned().collect::<Vec<_>>().join("\n");
         // `I(x)` desugars to `x` itself: no wrapper call in the generated R.
         assert!(
             !r_code.contains("Movable("),
@@ -1585,10 +2245,10 @@ mod tests {
         let ast = parse_from_string(src, "test.ty");
         let result = typing_with_errors(&Context::default(), &ast);
         assert!(result.has_errors(), "expected a missing-method error");
-        assert!(result.errors.iter().any(|e| matches!(
-            e,
-            TypRError::Type(TypeError::InterfaceNotSatisfied(_, _, _, _))
-        )));
+        assert!(result
+            .errors
+            .iter()
+            .any(|e| matches!(e, TypRError::Type(TypeError::InterfaceNotSatisfied(_, _, _, _)))));
     }
 
     #[test]
@@ -1600,10 +2260,7 @@ mod tests {
                    Movable(p);";
         let ast = parse_from_string(src, "test.ty");
         let result = typing_with_errors(&Context::default(), &ast);
-        assert!(
-            result.has_errors(),
-            "expected an incompatible-signature error"
-        );
+        assert!(result.has_errors(), "expected an incompatible-signature error");
         assert!(result.errors.iter().any(|e| matches!(
             e,
             TypRError::Type(TypeError::InterfaceNotSatisfied(_, _, _, _))
@@ -1627,11 +2284,7 @@ mod tests {
                    DrawableMovable(p);";
         let ast = parse_from_string(src, "test.ty");
         let result = typing_with_errors(&Context::default(), &ast);
-        assert!(
-            !result.has_errors(),
-            "expected no errors, got: {:?}",
-            result.errors
-        );
+        assert!(!result.has_errors(), "expected no errors, got: {:?}", result.errors);
     }
 
     #[test]
@@ -1658,8 +2311,7 @@ mod tests {
             .push("@f1: (int) -> int;")
             .run()
             .check_typing("f1([1, 2])");
-        let fun_typ =
-            builder::array_type(builder::integer_type(2), builder::integer_type_default());
+        let fun_typ = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, fun_typ);
     }
 
@@ -1698,8 +2350,7 @@ mod tests {
             .push("@f2: (int, int) -> int;")
             .run()
             .check_typing("f2([1, 2, 3, 4], 1)");
-        let expected =
-            builder::array_type(builder::integer_type(4), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(4), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1712,7 +2363,8 @@ mod tests {
         assert_eq!(
             res.iter().cloned().collect::<Vec<_>>(),
             vec![
-                "`f3.Union0` <- (function(a) {\n\"hello\" |> as.Character()\n} |> as.Character()) |> as.Function0()\n".to_string(),
+                "`f3.Union0` <- (function(a) {\n\"hello\" |> as.Character()\n} |> as.Character()) |> as.Function0()\n"
+                    .to_string(),
                 "f3(\"h1\" |> as.Character())".to_string(),
             ]
         );
@@ -1754,8 +2406,7 @@ mod tests {
             .push("@add: (int, int) -> int;")
             .run()
             .check_typing("add([1, 2], 1)");
-        let expected =
-            builder::array_type(builder::integer_type(2), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1766,8 +2417,7 @@ mod tests {
             .push("@add: (int, int) -> int;")
             .run()
             .check_typing("add(1, [1, 2])");
-        let expected =
-            builder::array_type(builder::integer_type(2), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1778,8 +2428,7 @@ mod tests {
             .push("@add: (int, int) -> int;")
             .run()
             .check_typing("add([1, 2], [3, 4])");
-        let expected =
-            builder::array_type(builder::integer_type(2), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1790,8 +2439,63 @@ mod tests {
             .push("@add: (int, int) -> int;")
             .run()
             .check_typing("add([1, 2, 3, 4, 5], 1)");
-        let expected =
-            builder::array_type(builder::integer_type(5), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(5), builder::integer_type_default());
+        assert_eq!(res, expected);
+    }
+
+    // --- Array alias argument: `type Numbers <- [int]` lifts like the array itself ---
+    #[test]
+    fn test_lift_array_alias_argument() {
+        let res = FluentParser::new()
+            .push("type Numbers <- [int];")
+            .run()
+            .push("@f1: (int) -> int;")
+            .run()
+            .check_typing("f1(Numbers:[1, 2, 3, 4])");
+        // The alias carries no static size, so the lifted result is an
+        // unknown-size (index 0) array.
+        let expected = builder::array_type(builder::integer_type(0), builder::integer_type_default());
+        assert_eq!(res, expected);
+    }
+
+    // --- Opaque array alias argument stays scalar: no lifting through opacity ---
+    #[test]
+    fn test_no_lift_through_opaque_array_alias() {
+        let res = FluentParser::new()
+            .set_context(Context::default())
+            .push("opaque Numbers <- [int];")
+            .run()
+            .push("@f1: (int) -> int;")
+            .run()
+            .check_typing("f1(Numbers:[1, 2, 3, 4])");
+        assert!(
+            !matches!(res, Type::Vec(_, _, _, _)),
+            "opaque alias got lifted: {:?}",
+            res
+        );
+    }
+
+    // --- Generic-size array argument ([#N, int]) lifts too ---
+    #[test]
+    fn test_lift_generic_size_array_argument() {
+        let res = FluentParser::new()
+            .push("@f1: (int) -> int;")
+            .run()
+            .push("let g <- fn(v: [#N, int]): [#N, int] { f1(v) };")
+            .run()
+            .check_typing("g([1, 2, 3])");
+        let expected = builder::array_type(builder::integer_type(3), builder::integer_type_default());
+        assert_eq!(res, expected);
+    }
+
+    // --- Single-element array [1, int] lifts (used to be rejected by the size > 1 gate) ---
+    #[test]
+    fn test_lift_single_element_array() {
+        let res = FluentParser::new()
+            .push("@f1: (int) -> int;")
+            .run()
+            .check_typing("f1([1])");
+        let expected = builder::array_type(builder::integer_type(1), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1812,8 +2516,7 @@ mod tests {
             .push("@sub: (int, int) -> int;")
             .run()
             .check_typing("sub([1, 2, 3], 1)");
-        let expected =
-            builder::array_type(builder::integer_type(3), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(3), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1824,8 +2527,7 @@ mod tests {
             .push("@mul: (int, int) -> int;")
             .run()
             .check_typing("mul(2, [1, 2, 3])");
-        let expected =
-            builder::array_type(builder::integer_type(3), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(3), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1836,9 +2538,37 @@ mod tests {
             .push("@div: (int, int) -> int;")
             .run()
             .check_typing("div([10, 20], [2, 4])");
-        let expected =
-            builder::array_type(builder::integer_type(2), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, expected);
+    }
+
+    #[test]
+    fn known_length_effects_survive_the_standard_signatures() {
+        let ty = |last: &str| {
+            crate::utils::fluent_parser::FluentParser::new()
+                .push("let a: [5, int] <- [1, 2, 3, 4, 5];")
+                .run()
+                .push(last)
+                .run()
+                .get_last_type()
+                .pretty()
+        };
+        assert_eq!(ty("length(a);"), "5");
+        assert_eq!(ty("head(a, 2);"), "[2, int]");
+        assert_eq!(ty("tail(a, 9);"), "[5, int]");
+    }
+
+    #[test]
+    fn user_defined_length_keeps_its_declared_type() {
+        let t = crate::utils::fluent_parser::FluentParser::new()
+            .push("let length <- fn(v: [#N, int]): int { 42 };")
+            .run()
+            .push("let a: [5, int] <- [1, 2, 3, 4, 5];")
+            .run()
+            .push("length(a);")
+            .run()
+            .get_last_type();
+        assert_eq!(t.pretty(), "int");
     }
 
     // --- Unary function: (int) -> bool lifted with [3, int] ---
@@ -1922,8 +2652,7 @@ mod tests {
             .push("@`+`: (int, int) -> int;")
             .run()
             .check_typing("1 + [1, 2]");
-        let expected =
-            builder::array_type(builder::integer_type(2), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(2), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1934,8 +2663,7 @@ mod tests {
             .push("@`*`: (int, int) -> int;")
             .run()
             .check_typing("2 * [1, 2, 3]");
-        let expected =
-            builder::array_type(builder::integer_type(3), builder::integer_type_default());
+        let expected = builder::array_type(builder::integer_type(3), builder::integer_type_default());
         assert_eq!(res, expected);
     }
 
@@ -1974,10 +2702,13 @@ mod tests {
             .type_next()
             .transpile_next();
         let r_code = fp.get_r_code();
-        let code = r_code.iter().last().unwrap().clone();
+        let code = r_code.iter().next_back().unwrap().clone();
+        // Step ③ (unification_arrays.md): `[1, 2, 3]` is a bare atomic
+        // vector and `*` is natively element-wise in R, so the lifted call
+        // is emitted directly (no vec_apply/vapply wrapper).
         assert!(
-            code.contains("vec_apply"),
-            "Expected vec_apply in transpiled code, got: {}",
+            code.contains("`*`(") && !code.contains("vec_apply") && !code.contains("vapply"),
+            "Expected a direct `*` call on the atomic vector, got: {}",
             code
         );
     }
@@ -2164,7 +2895,7 @@ mod tests {
         let last_type = fp.get_last_type();
         assert_eq!(
             last_type,
-            builder::integer_type_default(),
+            builder::integer_type(3),
             "Expected int, got: {:?}",
             last_type
         );
@@ -2178,7 +2909,7 @@ mod tests {
             .run()
             .push("extract(42)")
             .parse_type_next();
-        assert_eq!(res.get_last_type(), builder::integer_type_default());
+        assert_eq!(res.get_last_type(), builder::integer_type(42));
     }
 
     /// Test that Option<T> return type is properly inferred.
@@ -2193,7 +2924,7 @@ mod tests {
             .parse_type_next();
         assert_eq!(
             fp.get_last_type(),
-            builder::integer_type_default(),
+            builder::integer_type(3),
             "Expected int, got: {:?}",
             fp.get_last_type()
         );
@@ -2209,7 +2940,7 @@ mod tests {
             .parse_type_next();
         assert_eq!(
             fp.get_last_type(),
-            builder::integer_type_default(),
+            builder::integer_type(3),
             "Expected int, got: {:?}",
             fp.get_last_type()
         );
@@ -2252,7 +2983,7 @@ mod tests {
             .parse_type_next();
         assert_eq!(
             fp.get_last_type(),
-            builder::integer_type_default(),
+            builder::integer_type(3),
             "Expected int (concrete return type), got: {:?}",
             fp.get_last_type()
         );
@@ -2272,7 +3003,7 @@ mod tests {
             .parse_type_next();
         assert_eq!(
             fp.get_last_type(),
-            builder::integer_type_default(),
+            builder::integer_type(3),
             "Expected int, got: {:?}",
             fp.get_last_type()
         );
@@ -2424,13 +3155,8 @@ mod tests {
         use crate::processes::parsing::parse;
         use crate::processes::type_checking::type_checker::TypeChecker;
         // Use the same parse path as the CLI (parse → Lang::Lines).
-        let src =
-            "let f <- fn(a: [Any, int]): [Any, int] {\n    a\n        |> map(\\(x) x + 1)\n};";
-        let lang = parse(nom_locate::LocatedSpan::new_extra(
-            src,
-            "test.ty".to_string(),
-        ))
-        .ast;
+        let src = "let f <- fn(a: [Any, int]): [Any, int] {\n    a\n        |> map(\\(x) x + 1)\n};";
+        let lang = parse(nom_locate::LocatedSpan::new_extra(src, "test.ty".to_string())).ast;
         let tc = TypeChecker::new(Context::default()).typing_no_panic(&lang);
         let errors: Vec<String> = tc.get_errors().iter().map(|e| format!("{e:?}")).collect();
         assert!(
@@ -2438,5 +3164,210 @@ mod tests {
             "map over [Any, int] with untyped lambda produced unexpected type errors:\n{}",
             errors.join("\n")
         );
+    }
+
+    #[test]
+    fn test_lambda_let_call_with_matching_arity_type_checks() {
+        let src = "let ident <- \\(x) x;\nident(3);";
+        let ast = parse_from_string(src, "test.ty");
+        let result = typing_with_errors(&Context::default(), &ast);
+        assert!(!result.has_errors(), "expected no errors, got: {:?}", result.errors);
+    }
+
+    #[test]
+    fn test_arity_mismatch_reports_no_matching_signature_not_function_not_found() {
+        // `ident()` on a 1-parameter lambda used to report `FunctionNotFound`
+        // ("not defined in this scope"), which reads as lambda-lets being
+        // unsupported. The name is bound — the call just matches no signature.
+        let src = "let ident <- \\(x) x;\nident();";
+        let ast = parse_from_string(src, "test.ty");
+        let result = typing_with_errors(&Context::default(), &ast);
+        assert!(
+            result.errors.iter().any(|e| matches!(
+                e,
+                crate::components::error_message::typr_error::TypRError::Type(TypeError::NoMatchingSignature(
+                    name,
+                    args,
+                    _,
+                    _
+                )) if name == "ident" && args.is_empty()
+            )),
+            "expected NoMatchingSignature for zero-arg call on a 1-param lambda, got: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn test_forced_dispatch_with_no_implementation_reports_no_dispatch_implementation() {
+        // `greet<Voiture>(...)` (turbofish-style forced S3 dispatch) names a
+        // type with no registered `greet` implementation — must be a
+        // compile-time error, not a silent transpile to a nonexistent R
+        // function (`greet.Voiture`) that would only fail at runtime.
+        let src = "type Personne <- list{ name: char };\n\
+                   type Voiture <- list{ marque: char };\n\
+                   let greet <- fn(x: Personne, y: Personne): Personne { x };\n\
+                   let p1 <- Personne:{ name = \"a\" };\n\
+                   let p2 <- Personne:{ name = \"b\" };\n\
+                   greet<Voiture>(p1, p2);";
+        let ast = parse_from_string(src, "test.ty");
+        let result = typing_with_errors(&Context::default(), &ast);
+        assert!(
+            result.errors.iter().any(|e| matches!(
+                e,
+                crate::components::error_message::typr_error::TypRError::Type(
+                    TypeError::NoDispatchImplementation(name, _, _, _)
+                ) if name == "greet"
+            )),
+            "expected NoDispatchImplementation for a forced type with no implementation, got: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn test_forced_dispatch_with_matching_implementation_type_checks() {
+        let src = "type Personne <- list{ name: char };\n\
+                   type Animal <- list{ name: char };\n\
+                   let greet <- fn(x: Personne, y: Personne): Personne { x };\n\
+                   let greet <- fn(x: Animal, y: Animal): Animal { x };\n\
+                   let p1 <- Personne:{ name = \"a\" };\n\
+                   let p2 <- Personne:{ name = \"b\" };\n\
+                   greet<Personne>(p1, p2);";
+        let ast = parse_from_string(src, "test.ty");
+        let result = typing_with_errors(&Context::default(), &ast);
+        assert!(!result.has_errors(), "expected no errors, got: {:?}", result.errors);
+    }
+
+    // --- calls on arrays of functions (rfcs/0000-call-array-of-functions.md) ---
+
+    const FUNCTION_ARRAY: &str = "let f1 <- fn(x: int): int { x + 1 };\n\
+                                  let f2 <- fn(y: int): int { y * 2 };\n\
+                                  let fs <- [f1, f2];\n";
+
+    fn check_after(prelude: &str, src: &str) -> crate::processes::type_checking::TypingResult {
+        let ast = parse_from_string(&format!("{prelude}{src}"), "test.ty");
+        typing_with_errors(&Context::default(), &ast)
+    }
+
+    fn assert_accepted(prelude: &str, src: &str) {
+        let result = check_after(prelude, src);
+        assert!(!result.has_errors(), "{src}: {:?}", result.errors);
+    }
+
+    /// The `(would_match_by_lifting)` flag of the only error, a `FunctionArrayMismatch`.
+    fn mismatch_lifted(prelude: &str, src: &str) -> bool {
+        let result = check_after(prelude, src);
+        match result.errors.as_slice() {
+            [TypRError::Type(TypeError::FunctionArrayMismatch(name, _, _, lifted, _))] => {
+                assert_eq!(name, "fs");
+                *lifted
+            }
+            other => panic!("{src}: expected one FunctionArrayMismatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_function_array_call_returns_one_result_per_function() {
+        assert_accepted(FUNCTION_ARRAY, "let r: [2, int] <- fs(10);");
+        assert!(check_after(FUNCTION_ARRAY, "let r: [3, int] <- fs(10);").has_errors());
+        assert!(check_after(FUNCTION_ARRAY, "let r: [2, char] <- fs(10);").has_errors());
+    }
+
+    #[test]
+    fn test_function_array_call_in_method_syntax() {
+        assert_accepted(FUNCTION_ARRAY, "let r: [2, int] <- 10.fs();");
+    }
+
+    #[test]
+    fn test_function_array_parameter_carries_its_length() {
+        assert_accepted(
+            FUNCTION_ARRAY,
+            "let app <- fn(gs: [#N, (int) -> int], x: int): [#N, int] { gs(x) };\n\
+             let r: [2, int] <- app(fs, 5);",
+        );
+    }
+
+    #[test]
+    fn test_function_array_behind_an_alias() {
+        assert_accepted(
+            FUNCTION_ARRAY,
+            "type Ops <- [2, (int) -> int]; let os: Ops <- [f1, f2]; let r: [2, int] <- os(3);",
+        );
+    }
+
+    #[test]
+    fn test_function_array_passes_arrays_and_any_whole() {
+        assert_accepted(
+            "let p <- fn(v: [3, int]): int { 1 }; let q <- fn(w: [3, int]): int { 2 };",
+            "let fs <- [p, q]; let r: [2, int] <- fs([1, 2, 3]);",
+        );
+        assert_accepted(
+            "let p <- fn(v: Any): int { 1 }; let q <- fn(w: Any): int { 2 };",
+            "let fs <- [p, q]; let r: [2, int] <- fs([1, 2, 3]);",
+        );
+    }
+
+    #[test]
+    fn test_function_array_call_does_not_lift() {
+        assert!(mismatch_lifted(FUNCTION_ARRAY, "fs([1, 2, 3]);"));
+    }
+
+    #[test]
+    fn test_function_array_call_rejects_wrong_arguments() {
+        for src in ["fs(\"a\");", "fs();", "fs(1, 2);", "fs([\"a\"]);"] {
+            assert!(!mismatch_lifted(FUNCTION_ARRAY, src), "{src}");
+        }
+    }
+
+    #[test]
+    fn test_function_array_call_supplies_defaulted_parameters() {
+        let prelude = "let d <- fn(x: int, y: int = 2): int { x + y }; let fs <- [d, d];";
+        assert!(!mismatch_lifted(prelude, "fs(1);"));
+        assert_accepted(prelude, "let r: [2, int] <- fs(1, 2);");
+    }
+
+    #[test]
+    fn test_function_array_call_is_one_level_only() {
+        let result = check_after(FUNCTION_ARRAY, "let nested <- [fs, fs]; nested(1);");
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [TypRError::Type(TypeError::FunctionNotFound(_))]
+            ),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn test_a_function_wins_over_an_array_of_functions() {
+        let src = "let app <- fn(fs: [2, (int) -> int]): char { fs(1) };";
+        let prelude = "let fs <- fn(x: int): char { \"a\" };";
+        assert_accepted(prelude, src);
+    }
+
+    #[test]
+    fn test_any_is_not_called_as_an_array_of_functions() {
+        let result = check_after("", "let a: Any <- 3; a(3);");
+        assert!(
+            !result
+                .errors
+                .iter()
+                .any(|e| matches!(e, TypRError::Type(TypeError::FunctionArrayMismatch(..)))),
+            "{:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn test_function_array_call_transpiles_to_the_helper() {
+        let fp = FluentParser::new()
+            .push("let f1 <- fn(x: int): int { x + 1 };")
+            .run()
+            .push("let fs <- [f1, f1];")
+            .run()
+            .push("fs(10)")
+            .run();
+        let r_code = fp.get_r_code().iter().cloned().collect::<Vec<_>>().join("\n");
+        assert!(r_code.contains("typr_call_each(fs, 10L"), "{r_code}");
     }
 }

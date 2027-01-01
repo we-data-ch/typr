@@ -1,0 +1,8 @@
+title = "`floor` déclarée nativement est masquée par un stub `UseMethod` vide : l'appel échoue à l'exécution"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-30"
+origin = "perso"
+checked = false
+test = false

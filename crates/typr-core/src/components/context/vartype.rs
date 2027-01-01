@@ -1,12 +1,6 @@
-#![allow(
-    dead_code,
-    unused_variables,
-    unused_imports,
-    unreachable_code,
-    unused_assignments
-)]
+#![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 use crate::components::context::config::Config;
-use crate::components::context::config::TargetLanguage;
+use crate::components::context::config::Target;
 use crate::components::context::Context;
 use crate::components::language::var::Var;
 use crate::components::language::Lang;
@@ -16,6 +10,7 @@ use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
 use crate::processes::parsing::type_token::TypeToken;
+use crate::processes::type_checking::closure_inference::is_operator_interface;
 use crate::utils::builder;
 use countmap::CountMap;
 use indexmap::IndexSet;
@@ -34,8 +29,7 @@ use std::io::Read;
 use std::io::Write;
 
 pub fn same_var_type(element1: &(Var, Type), element2: &(Var, Type)) -> bool {
-    (element1.0.get_name() == element2.0.get_name())
-        && (element1.0.get_type() == element2.0.get_type())
+    (element1.0.get_name() == element2.0.get_name()) && (element1.0.get_type() == element2.0.get_type())
 }
 
 /// True for names shaped like the ones `push_alias_increment` generates:
@@ -46,15 +40,10 @@ pub fn same_var_type(element1: &(Var, Type), element2: &(Var, Type)) -> bool {
 /// harmless, it only widens where that name resolves.
 pub fn is_generated_alias_name(name: &str) -> bool {
     let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    prefix.len() < name.len()
-        && !prefix.is_empty()
-        && prefix.chars().all(|c| c.is_ascii_alphabetic())
+    prefix.len() < name.len() && !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_alphabetic())
 }
 
-pub fn merge_variables(
-    set1: IndexSet<(Var, Type)>,
-    set2: IndexSet<(Var, Type)>,
-) -> IndexSet<(Var, Type)> {
+pub fn merge_variables(set1: IndexSet<(Var, Type)>, set2: IndexSet<(Var, Type)>) -> IndexSet<(Var, Type)> {
     let mut result = IndexSet::new();
 
     for elem2 in &set2 {
@@ -138,10 +127,7 @@ impl PartialEq for VarType {
 fn build_name_index(variables: &IndexSet<(Var, Type)>) -> HashMap<String, Vec<(Var, Type)>> {
     let mut index: HashMap<String, Vec<(Var, Type)>> = HashMap::new();
     for pair in variables.iter().rev() {
-        index
-            .entry(pair.0.get_name())
-            .or_default()
-            .push(pair.clone());
+        index.entry(pair.0.get_name()).or_default().push(pair.clone());
     }
     index
 }
@@ -174,19 +160,11 @@ impl VarType {
             .unwrap_or_default()
     }
 
-    pub fn push_interface(
-        self,
-        var: Var,
-        typ: Type,
-        original_type: Type,
-        context: &Context,
-    ) -> VarType {
+    pub fn push_interface(self, var: Var, typ: Type, original_type: Type, context: &Context) -> VarType {
         match typ {
             Type::Interface(args, _) => {
                 let alias = match original_type.clone() {
-                    Type::Alias(name, params, _, h) => {
-                        Alias::new(format!("{}_", name), params, true, h).to_type()
-                    }
+                    Type::Alias(name, params, _, h) => Alias::new(format!("{}_", name), params, true, h).to_type(),
                     Type::Interface(_, _) => Alias::default().set_opacity(true).to_type(),
                     _ => Alias::default().set_opacity(true).to_type(),
                 };
@@ -194,10 +172,9 @@ impl VarType {
                     .map(|arg_typ| {
                         (
                             arg_typ.clone().to_var(context),
-                            arg_typ.get_type().replace_function_types(
-                                builder::self_generic_type(),
-                                alias.clone(),
-                            ),
+                            arg_typ
+                                .get_type()
+                                .replace_function_types(builder::self_generic_type(), alias.clone()),
                         )
                     })
                     .fold(self, |acc, x| acc.push_var_type(&[x]))
@@ -210,8 +187,8 @@ impl VarType {
     pub fn from_config(config: Config) -> VarType {
         let vartype = VarType::new();
         match config.target_language {
-            TargetLanguage::R => vartype.load_r().unwrap().load_typed_r().unwrap(),
-            TargetLanguage::JS => vartype.load_js().unwrap().load_typed_js().unwrap(),
+            Target::R | Target::Rust => vartype.load_r().unwrap().load_typed_r().unwrap(),
+            Target::JS => vartype.load_js().unwrap().load_typed_js().unwrap(),
         }
     }
 
@@ -279,9 +256,9 @@ impl VarType {
     }
 
     pub fn push_types(self, types: &[Type]) -> Self {
-        types.iter().fold(self, |vartyp, typ| {
-            vartyp.push_type_if_not_exists(typ.clone())
-        })
+        types
+            .iter()
+            .fold(self, |vartyp, typ| vartyp.push_type_if_not_exists(typ.clone()))
     }
 
     /// Carries auto-generated structural type registrations (`Array0`,
@@ -313,9 +290,7 @@ impl VarType {
             .collect()
     }
 
-    pub fn separate_variables_aliases(
-        val: Vec<(Var, Type)>,
-    ) -> (IndexSet<(Var, Type)>, IndexSet<(Var, Type)>) {
+    pub fn separate_variables_aliases(val: Vec<(Var, Type)>) -> (IndexSet<(Var, Type)>, IndexSet<(Var, Type)>) {
         let variables = val
             .iter()
             .filter(|(var, _)| var.is_variable())
@@ -402,37 +377,194 @@ impl VarType {
         }
     }
 
+    /// The R implicit class of a bare atomic vector holding `elem`-typed
+    /// values — the class `UseMethod` dispatches on when a value carries no
+    /// class attribute at all (step ③, unification_arrays.md).
+    fn implicit_atomic_class(elem: &Type) -> &'static str {
+        match elem {
+            Type::Integer(_, _) => "integer",
+            Type::Char(_, _) => "character",
+            Type::Boolean(_, _) => "logical",
+            _ => "numeric",
+        }
+    }
+
+    /// The name `t` was declared or registered under. An interface the program
+    /// declares for an operator goes before the standard one (`Add`), which has
+    /// the same methods.
+    fn alias_name_of(&self, t: &Type) -> Option<String> {
+        let mut names = self
+            .aliases
+            .iter()
+            .filter(|(_, typ)| typ == t)
+            .map(|(var, _)| var.get_name());
+        let first = names.next()?;
+        if is_operator_interface(&first) {
+            return Some(names.next().unwrap_or(first));
+        }
+        Some(first)
+    }
+
     pub fn get_class(&self, t: &Type) -> String {
         let res = match t {
+            // `Lovable@A` is transpiled as its bound; the id is type-checker only.
+            Type::Bounded(_, bound, _) => return self.get_class(bound),
             Type::Integer(_, _) => "integer".to_string(),
             Type::Char(_, _) => "character".to_string(),
             Type::Boolean(_, _) => "logical".to_string(),
             Type::Number(_, _) => "numeric".to_string(),
             Type::Any(_) => "Any".to_string(),
+            // A bare generic carries no class (see `get_class_unquoted`).
+            Type::Generic(_, _) => "default".to_string(),
+            // Atomic-representation arrays (step ③) are bare R atomic
+            // vectors: no `as.ArrayN` class is ever applied, so the only
+            // class S3 dispatch sees is the implicit one.
+            // A data frame is a plain R `data.frame`: no `as.ArrayN` class is
+            // applied to it, so that is the class `UseMethod` finds.
+            Type::Vec(VecType::DataFrame, _, _, _) => "data.frame".to_string(),
+            Type::Refined(base, _, _) if matches!(**base, Type::Vec(VecType::DataFrame, ..)) => {
+                "data.frame".to_string()
+            }
+            Type::Vec(_, _, _, _) if self.atomic_array_elem(t).is_some() => {
+                Self::implicit_atomic_class(&self.atomic_array_elem(t).unwrap()).to_string()
+            }
             // Unresolved type variables (`T`, `%T`, `#N`, `$L`, …) have no
             // fixed runtime class. R's `UseMethod` always falls back to
             // `<generic>.default` when no more specific class matches, so
             // that's the only suffix that actually dispatches at runtime —
             // unlike a literal `"Generic"` class, which no constructed value
             // (record types in particular) ever carries in its class chain.
-            _ => self
-                .aliases
-                .iter()
-                .find(|(_, typ)| typ == t)
-                .map(|(var, _)| var.get_name())
-                .unwrap_or("default".to_string()),
+            _ => self.alias_name_of(t).unwrap_or("default".to_string()),
         };
         "'".to_string() + &res + "'"
     }
 
+    /// Does `name` resolve (through zero or more single-parameter alias
+    /// hops) to the stdlib `Foreign<T>` alias (`opaque Foreign<T> <- Any;`,
+    /// `configs/std/foreign.ty`)? Foreign-family aliases (e.g. `type
+    /// DataFrame <- Foreign<Any>;`) name genuinely external R values (S4/R6/
+    /// RC instances, third-party S3 objects, …) that TypR cannot and must
+    /// not touch — see `is_foreign_alias`'s caller in `get_type_anotation`.
+    pub fn resolves_to_foreign(&self, name: &str) -> bool {
+        let mut current = name.to_string();
+        for _ in 0..16 {
+            if current == "Foreign" {
+                return true;
+            }
+            match self.aliases.iter().find(|(v, _)| v.get_name() == current) {
+                Some((_, Type::Alias(target_name, _, _, _))) => {
+                    current = target_name.clone();
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Step ③ of the vector/array unification plan (unification_arrays.md):
+    /// the single source of truth for an array type's runtime representation.
+    /// `Some(elem)` when `t` is an array (`Type::Vec`, any `VecType`) whose
+    /// element type resolves — through non-opaque alias hops, mirroring what
+    /// `reduce_type` pierces — to a structural primitive (`int`/`num`/`char`/
+    /// `bool`): the runtime value is a bare R atomic vector. `None` means the
+    /// list-backed `typed_vec` representation (records, unions, functions,
+    /// nested arrays, opaque/unresolved element types, …). Every site that
+    /// chooses between the two representations must call this predicate —
+    /// never re-derive the rule locally, or two sites can pick different
+    /// representations for the same value.
+    pub fn atomic_array_elem(&self, t: &Type) -> Option<Type> {
+        let resolve = |start: &Type| -> Type {
+            let mut current = start.clone();
+            for _ in 0..16 {
+                let Type::Alias(name, _, is_opaque, h) = &current else {
+                    break;
+                };
+                if *is_opaque {
+                    break;
+                }
+                // The builtin primitive aliases have no registered target.
+                let _ = h;
+                let builtin = match name.as_str() {
+                    "Integer" => Some(builder::integer_type_default()),
+                    "Number" => Some(builder::number_type()),
+                    "Character" => Some(builder::character_type_default()),
+                    "Boolean" => Some(builder::boolean_type()),
+                    _ => None,
+                };
+                if let Some(b) = builtin {
+                    return b;
+                }
+                // Opacity is carried by the *declaration* Var (see
+                // `Context::get_matching_alias_signature`), not by the
+                // use-site type node — an opaque alias must stop the walk
+                // exactly like it stops `reduce_type`.
+                match self.aliases.iter().find(|(v, _)| v.get_name() == *name) {
+                    Some((decl_var, _)) if decl_var.is_opaque() => break,
+                    Some((_, target)) => current = target.clone(),
+                    None => break,
+                }
+            }
+            current
+        };
+        let Type::Vec(_, _, elem, _) = resolve(t) else {
+            return None;
+        };
+        match resolve(&elem) {
+            e @ (Type::Integer(_, _) | Type::Number(_, _) | Type::Char(_, _) | Type::Boolean(_, _)) => Some(e),
+            _ => None,
+        }
+    }
+
     pub fn get_type_anotation(&self, t: &Type) -> String {
         let res = match t {
+            // `Lovable@A` is transpiled as its bound; the id is type-checker only.
+            Type::Bounded(_, bound, _) => return self.get_type_anotation(bound),
             Type::Boolean(_, _) => "as.Boolean".to_string(),
             Type::Integer(_, _) => "as.Integer".to_string(),
             Type::Number(_, _) => "as.Number".to_string(),
             Type::Char(_, _) => "as.Character".to_string(),
-            Type::Vec(vtype, _, _, _) if vtype.is_vector() => "".to_string(),
+            // `Any` is an untyped R value: tagging it would be a lie, and
+            // the alias fallback below used to match it against any alias
+            // whose target is `Any` (`opaque State<T> <- Any` -> `as.State`),
+            // breaking `identical`, `invisible()` and environments.
+            Type::Any(_) => "identity".to_string(),
+            // `Vec[N, T]` values — and, since step ③ of the vector/array
+            // unification, any array whose element type is primitive
+            // (`atomic_array_elem`) — are plain R atomic vectors: there is
+            // no TypR-side class to append. `identity` keeps the
+            // `expr |> f()` emission shape valid (the empty string used to
+            // render as `expr |> ()`, which is not parseable R).
+            Type::Vec(vtype, _, _, _) if vtype.is_vector() || self.atomic_array_elem(t).is_some() => {
+                "identity".to_string()
+            }
+            // `as.LmModel(x)` (`x |> struct(c('LmModel', ...))`) appends
+            // classes onto the runtime value's class vector. For a genuine
+            // foreign value that's actively harmful, not just redundant: R
+            // silently drops S4-ness the moment `class(x) <-` is assigned a
+            // multi-element vector (soundness_transpilation.md Phase D,
+            // found instrumenting `type LmModel <- Foreign<Any>;` — an `@`
+            // slot access on the annotated value failed with "no applicable
+            // method for `@`" after going through exactly this cast).
+            // `identity()` is the real base-R passthrough.
+            Type::Alias(name, _, _, _) if self.resolves_to_foreign(name) => "identity".to_string(),
             Type::Alias(name, _, _, _) => format!("as.{}", name),
+            // An unresolved generic (e.g. the function's own type `(T) -> T`
+            // for a generic `id`) has no fixed runtime shape to validate
+            // against, so `get_type_anotations()` (the definition emitter,
+            // `Context::get_type_anotations` in `components/context/mod.rs`)
+            // deliberately skips writing an `as.<AutoName>` cast for it. This
+            // arm must skip *calling* that same (never-emitted) cast for the
+            // same reason — otherwise a structurally-registered but
+            // generic-containing alias (e.g. an auto-numbered `FunctionN`
+            // hoisted while type-checking a generic function's own type)
+            // still matches the lookup below and produces a call to a
+            // function that was never defined, an R runtime "could not find
+            // function as.FunctionN" error at the very first typed generic
+            // function declared at project top level.
+            // An `I@Id` is a generic variable too, but `extract_generics` does not report it.
+            _ if t.has_generic() || crate::processes::type_checking::signature_normalization::has_bounded(t) => {
+                "as.Generic".to_string()
+            }
             _ => self
                 .aliases
                 .iter()
@@ -445,35 +577,46 @@ impl VarType {
 
     pub fn get_type_anotation_no_parentheses(&self, t: &Type) -> String {
         match t {
+            // `Lovable@A` is transpiled as its bound; the id is type-checker only.
+            Type::Bounded(_, bound, _) => self.get_type_anotation_no_parentheses(bound),
             Type::Boolean(_, _) => "logical".to_string(),
             Type::Integer(_, _) => "integer".to_string(),
             Type::Number(_, _) => "number".to_string(),
             Type::Char(_, _) => "character".to_string(),
             Type::Alias(name, _, _, _) => name.to_string(),
-            _ => self
-                .aliases
-                .iter()
-                .find(|(_, typ)| typ == t)
-                .map(|(var, _)| var.get_name())
-                .unwrap_or("Generic".to_string()),
+            // A bare generic carries no class: only `<name>.default` dispatches.
+            Type::Generic(_, _) => "default".to_string(),
+            _ => self.alias_name_of(t).unwrap_or("Generic".to_string()),
         }
     }
 
     pub fn get_class_unquoted(&self, t: &Type) -> String {
         match t {
+            // `Lovable@A` is transpiled as its bound; the id is type-checker only.
+            Type::Bounded(_, bound, _) => self.get_class_unquoted(bound),
             Type::Integer(_, _) => "integer".to_string(),
             Type::Char(_, _) => "character".to_string(),
             Type::Boolean(_, _) => "logical".to_string(),
             Type::Number(_, _) => "numeric".to_string(),
             Type::Any(_) => "Any".to_string(),
+            // A bare generic (`a: T`) has no class of its own: `PartialEq` deems
+            // it equal to the auto-registered `Generic` alias, which no value
+            // carries, so only the `default` method is ever reached.
+            Type::Generic(_, _) => "default".to_string(),
+            // Same rationale as `get_class`: atomic arrays only carry R's
+            // implicit class (step ③, unification_arrays.md).
+            // A data frame is a plain R `data.frame`: no `as.ArrayN` class is
+            // applied to it, so that is the class `UseMethod` finds.
+            Type::Vec(VecType::DataFrame, _, _, _) => "data.frame".to_string(),
+            Type::Refined(base, _, _) if matches!(**base, Type::Vec(VecType::DataFrame, ..)) => {
+                "data.frame".to_string()
+            }
+            Type::Vec(_, _, _, _) if self.atomic_array_elem(t).is_some() => {
+                Self::implicit_atomic_class(&self.atomic_array_elem(t).unwrap()).to_string()
+            }
             // Same rationale as `get_class`'s fallback above: "default" is
             // the only suffix `UseMethod` actually finds for these.
-            _ => self
-                .aliases
-                .iter()
-                .find(|(_, typ)| typ == t)
-                .map(|(var, _)| var.get_name())
-                .unwrap_or("default".to_string()),
+            _ => self.alias_name_of(t).unwrap_or("default".to_string()),
         }
     }
 
@@ -482,19 +625,12 @@ impl VarType {
             .iter()
             .find(|(var, _)| var.get_name() == class)
             .map(|(_, typ)| typ)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} isn't an existing Alias name (don't know where it come from)",
-                    class
-                )
-            })
+            .unwrap_or_else(|| panic!("{} isn't an existing Alias name (don't know where it come from)", class))
             .clone()
     }
 
     fn in_aliases(&self, alias_name: &str) -> bool {
-        self.aliases
-            .iter()
-            .any(|(var, _)| var.get_name() == alias_name)
+        self.aliases.iter().any(|(var, _)| var.get_name() == alias_name)
     }
 
     pub fn push_alias(self, alias_name: String, typ: Type) -> Self {
@@ -600,6 +736,58 @@ impl VarType {
         vars.iter().fold(self, |acc, x| acc.remove_var(x))
     }
 
+    /// Replace every entry named in `names` with the canonical `(Any,
+    /// UnknownFunction)` pair the compiler already uses everywhere for "a
+    /// real name, callable with any arguments, but not type-checked" (see
+    /// the `(Any, UnknownFunction)` preload for untyped R/JS builtins in
+    /// `build_function_list_vartype`, and the `UseSelector::Wildcard` comment
+    /// in `type_checking/mod.rs`). Used to degrade an external type
+    /// definition's entries that fall below the project's configured trust
+    /// threshold (`typR/registry.md` §5.4/D2,
+    /// `rfcs/0031-external-type-definitions.md` "Loading external `.ty` into
+    /// the context": entry tier < project trust -> load as
+    /// `Type::UnknownFunction` instead of its declared signature).
+    ///
+    /// A name absent from `self` is a no-op — degrading only ever removes
+    /// type information that would otherwise have been added, never invents
+    /// a new name.
+    pub fn degrade_to_any(self, names: &std::collections::HashSet<String>) -> Self {
+        if names.is_empty() {
+            return self;
+        }
+        let VarType {
+            variables,
+            aliases,
+            std,
+            alias_counter,
+            ..
+        } = self;
+        let mut new_variables = Arc::unwrap_or_clone(variables);
+        let mut degraded: std::collections::HashSet<String> = std::collections::HashSet::new();
+        new_variables.retain(|(var, _)| {
+            let name = var.get_name();
+            if names.contains(&name) {
+                degraded.insert(name);
+                false
+            } else {
+                true
+            }
+        });
+        for name in degraded {
+            new_variables.insert((
+                Var::from_name(&name).set_type(builder::any_type()),
+                builder::unknown_function_type(),
+            ));
+        }
+        Self {
+            variables: Arc::new(new_variables),
+            aliases,
+            std,
+            alias_counter,
+            name_index: Arc::new(OnceLock::new()),
+        }
+    }
+
     pub fn remove_var(self, var: &Var) -> Self {
         let VarType {
             variables,
@@ -642,10 +830,10 @@ impl VarType {
         self.set_default_var_types()
     }
 
-    pub fn source(self, target_language: TargetLanguage) -> Self {
+    pub fn source(self, target_language: Target) -> Self {
         match target_language {
-            TargetLanguage::JS => self.set_js_var_types(),
-            TargetLanguage::R => self.set_r_var_types(),
+            Target::JS => self.set_js_var_types(),
+            Target::R | Target::Rust => self.set_r_var_types(),
         }
     }
 
@@ -793,5 +981,104 @@ impl Add for VarType {
             alias_counter,
             name_index: Arc::new(OnceLock::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::fluent_parser::FluentParser;
+
+    fn parse_type(s: &str) -> Type {
+        s.parse::<Type>().unwrap()
+    }
+
+    #[test]
+    fn degrade_to_any_replaces_named_entries_with_any_unknown_function() {
+        let vt = VarType::new().push_var_type(&[
+            (
+                Var::from_name("keep_me").set_type(builder::integer_type_default()),
+                builder::integer_type_default(),
+            ),
+            (
+                Var::from_name("degrade_me").set_type(builder::integer_type_default()),
+                builder::integer_type_default(),
+            ),
+        ]);
+
+        let mut names = std::collections::HashSet::new();
+        names.insert("degrade_me".to_string());
+        let degraded = vt.degrade_to_any(&names);
+
+        let (kept_var, kept_type) = degraded
+            .entries_named("keep_me")
+            .into_iter()
+            .next()
+            .expect("untouched entry must survive");
+        assert_eq!(kept_type, builder::integer_type_default());
+        assert_eq!(kept_var.get_type(), builder::integer_type_default());
+
+        let (degraded_var, degraded_type) = degraded
+            .entries_named("degrade_me")
+            .into_iter()
+            .next()
+            .expect("degraded entry must still be present");
+        assert!(degraded_type.is_unknown_function());
+        assert!(degraded_var.get_type().is_any());
+    }
+
+    #[test]
+    fn degrade_to_any_is_a_no_op_for_a_name_not_present() {
+        let vt = VarType::new().push_var_type(&[(
+            Var::from_name("keep_me").set_type(builder::integer_type_default()),
+            builder::integer_type_default(),
+        )]);
+
+        let mut names = std::collections::HashSet::new();
+        names.insert("never_declared".to_string());
+        let degraded = vt.degrade_to_any(&names);
+
+        assert_eq!(degraded.entries_named("keep_me").len(), 1);
+        assert!(degraded.entries_named("never_declared").is_empty());
+    }
+
+    #[test]
+    fn atomic_array_elem_primitive_and_vec_are_atomic() {
+        let ctx = FluentParser::new().get_context();
+        assert!(ctx.atomic_array_elem(&parse_type("[3, int]")).is_some());
+        assert!(ctx.atomic_array_elem(&parse_type("Vec[3, num]")).is_some());
+        assert!(ctx.atomic_array_elem(&parse_type("[3, char]")).is_some());
+        assert!(ctx.atomic_array_elem(&parse_type("[3, bool]")).is_some());
+    }
+
+    #[test]
+    fn atomic_array_elem_composite_is_none() {
+        let ctx = FluentParser::new().get_context();
+        assert!(ctx.atomic_array_elem(&parse_type("[2, list { x: int }]")).is_none());
+        // nested array element → composite (v1 is 1-D only)
+        assert!(ctx.atomic_array_elem(&parse_type("[2, [3, int]]")).is_none());
+        // scalar (not an array at all)
+        assert!(ctx.atomic_array_elem(&parse_type("int")).is_none());
+    }
+
+    #[test]
+    fn atomic_array_elem_pierces_plain_alias_but_not_opaque() {
+        let ctx = FluentParser::new()
+            .push("type Meters <- int;")
+            .run()
+            .push("opaque Ident <- int;")
+            .run()
+            .get_context();
+        // non-opaque element alias resolves to int → atomic (mirrors what
+        // reduce_type pierces)
+        assert!(ctx.atomic_array_elem(&parse_type("[3, Meters]")).is_some());
+        // opaque element alias keeps its own runtime classing → typed_vec
+        assert!(ctx.atomic_array_elem(&parse_type("[3, Ident]")).is_none());
+    }
+
+    #[test]
+    fn atomic_array_elem_resolves_outer_alias_chain() {
+        let ctx = FluentParser::new().push("type IntArr <- [3, int];").run().get_context();
+        assert!(ctx.atomic_array_elem(&parse_type("IntArr")).is_some());
     }
 }

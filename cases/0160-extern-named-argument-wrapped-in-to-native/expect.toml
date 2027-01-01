@@ -1,0 +1,6 @@
+[[rule]]
+file = "R/main.R"
+must_not_contain = "to_native(envir"
+[[rule]]
+file = "R/main.R"
+must_contain = "envir = "

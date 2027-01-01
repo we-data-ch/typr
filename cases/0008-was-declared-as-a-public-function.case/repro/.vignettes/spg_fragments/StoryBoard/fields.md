@@ -1,0 +1,2 @@
+- objects: [any, Object]
+- snapshots: [any, any]

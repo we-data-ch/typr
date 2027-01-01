@@ -1,0 +1,3 @@
+#@witness 0037
+#@expect compiles
+let x: integer <- 3;          # `integer` is an official synonym of `int`

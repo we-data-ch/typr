@@ -1,0 +1,3 @@
+let f1 <- fn(x: int): int { x + 1 };
+let f2 <- fn(x: int): int { x * 2 };
+@pub let fs <- [f1, f2];

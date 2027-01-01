@@ -1,0 +1,4 @@
+type Coords <- [2, int];
+let a: Coords <- [1, 1];
+a.expect_equal([1, 1]);
+print("expect_equal passed");

@@ -1,0 +1,6 @@
+type Lovable <- interface { love: (Self) -> int };
+type Cat <- list { name: char };
+let love <- fn(c: Cat): int { 1 };
+let cat <- Cat:{ name = "tom" };
+let first <- fn(a: [Lovable]): Lovable { a[1] };
+let r: Cat <- first([cat, cat]);

@@ -1,0 +1,4 @@
+- fill: Color
+- position: Vec[2, int]
+- radius: int
+- stroke: Color

@@ -1,0 +1,24 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (10 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: The output type of the function don't match it's type
+  │ annotation
+  │ Expected: Lovable
+  │ Found: interface{ love: fn(a: SELF) -> int }
+   ╭─[TypR/main.ty:6:27]
+ 5 │ let f <- fn(a: Lovable): Lovable { a };
+ 6 │ let g <- fn(a: Lovable): Lovable { f(a) };
+   ·                           ▲        ┬
+   ·                           │        ╰── Received interface{ love: fn(a: SELF) -> int }
+   ·                           ╰── Expected Lovable
+ 7 │ let r: Cat <- g(cat);
+   ╰────
+
+
+
+## R généré
+

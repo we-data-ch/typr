@@ -1,0 +1,37 @@
+# Bounds, lengths, unions, nesting, `na` and data frames.
+type Qte <- int & (> 0);
+type Cat <- "cat_02" | "cat_01";
+
+type Adresse <- list { ville: char, cp: [char] & length(5) };
+
+#! gen qte: poisson(lambda = 3)
+# An ordinary comment does not detach the annotations.
+#! gen remise: na = 0.05
+
+@pub type Vente <- list {
+    produit: "cat_02" | "cat_01",
+    cat: Cat | na,
+    qte: int & (> 0) & (< 100),
+    stock: Qte,
+    prix: num & (>= 0.5),
+    remise: num | na,
+    note: char | null,
+    tags: [char] & length(> 0),
+    adresse: Adresse,
+    autres: [Adresse],
+    inline: list { zz: bool, aa: int },
+    action: (int) -> int,
+    mixte: int | char
+};
+
+type Table <- dataframe[#N]{ nom: char, age: int & (>= 0) };
+
+type Pair<T> <- list { left: T, right: T };
+type Paire <- list { valeurs: Pair<int> };
+
+module geo {
+    #! gen xx: uniforme()
+    @pub type Point <- list { xx: num };
+};
+use geo::Point;
+type Route <- list { depart: Point };

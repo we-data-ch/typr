@@ -1,0 +1,8 @@
+title = "`x$field` sur `Any` est refusé alors que `x[[\"field\"]]` passe"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

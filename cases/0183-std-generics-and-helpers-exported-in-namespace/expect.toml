@@ -1,0 +1,6 @@
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('expect_false', x)"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "UseMethod('print', x)"

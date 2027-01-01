@@ -1,14 +1,9 @@
-#![allow(
-    dead_code,
-    unused_variables,
-    unused_imports,
-    unreachable_code,
-    unused_assignments
-)]
+#![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
 use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
+use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
 use crate::components::r#type::VecType;
 use crate::processes::type_checking::unification_map::UnificationMap;
@@ -31,20 +26,12 @@ pub struct FunctionType {
 }
 
 fn lift(max_index: &(VecType, i32), types: &[Type]) -> Vec<Type> {
-    types
-        .iter()
-        .map(|typ| typ.clone().lift(max_index))
-        .collect()
+    types.iter().map(|typ| typ.clone().lift(max_index)).collect()
 }
 
 //main
 impl FunctionType {
-    pub fn new(
-        vec_type: VecType,
-        arguments: Vec<ArgumentType>,
-        return_type: Type,
-        help_data: HelpData,
-    ) -> Self {
+    pub fn new(vec_type: VecType, arguments: Vec<ArgumentType>, return_type: Type, help_data: HelpData) -> Self {
         let is_variadic = arguments.last().map(|a| a.is_variadic()).unwrap_or(false);
         let min_arity = arguments.iter().take_while(|a| !a.has_default()).count();
         let arguments: Vec<Type> = arguments.iter().map(|arg| arg.get_type()).collect();
@@ -63,11 +50,7 @@ impl FunctionType {
         let arguments = if self.is_variadic {
             let fixed_count = self.arguments.len().saturating_sub(1);
             if nb >= fixed_count {
-                let variadic_type = self
-                    .arguments
-                    .last()
-                    .cloned()
-                    .unwrap_or(builder::any_type());
+                let variadic_type = self.arguments.last().cloned().unwrap_or(builder::any_type());
                 let mut expanded = self.arguments[..fixed_count].to_vec();
                 for _ in fixed_count..nb {
                     expanded.push(variadic_type.clone());
@@ -109,23 +92,34 @@ impl FunctionType {
         self.vec_type.clone()
     }
 
-    fn lift_and_unification(
-        context: &Context,
-        types: &[Type],
-        param_types: &[Type],
-    ) -> Option<UnificationMap> {
-        let unique_types = types
+    fn lift_and_unification(context: &Context, types: &[Type], param_types: &[Type]) -> Option<UnificationMap> {
+        // A non-opaque alias hiding an array (`type Numbers <- [int]`) must
+        // vectorize like the array itself, so alias arguments whose reduction
+        // is a Vec are replaced by that Vec before size detection and lifting
+        // (an opaque alias reduces to itself and stays scalar, matching the
+        // representation rule in `Context::atomic_array_elem`).
+        let types: Vec<Type> = types
             .iter()
-            .map(|x| x.get_size_type())
-            .collect::<HashSet<_>>();
+            .map(|typ| match typ {
+                Type::Alias(_, _, _, _) => match typ.reduce(context) {
+                    reduced @ Type::Vec(_, _, _, _) => reduced,
+                    _ => typ.clone(),
+                },
+                _ => typ.clone(),
+            })
+            .collect();
+        let unique_types = types.iter().map(|x| x.get_size_type()).collect::<HashSet<_>>();
         validate_vectorization(unique_types)
+            // The lift target must be an actual array entry, never a scalar:
+            // an unknown-size array carries index 0, which would otherwise
+            // lose the max_by_key against a scalar's rank of 1.
             .and_then(|hash: HashSet<(i32, VecType, Type)>| {
-                hash.iter().cloned().max_by_key(|x| x.0)
+                hash.iter().cloned().max_by_key(|x| (x.1 != VecType::Empty, x.0))
             })
             .map(|(index, vectyp, _)| (vectyp, index))
             .and_then(|max_index| {
                 context
-                    .get_unification_map(&lift(&max_index, types), &lift(&max_index, param_types))
+                    .get_unification_map(&lift(&max_index, &types), &lift(&max_index, param_types))
                     .map(|um| um.set_vectorized(max_index.0.clone(), max_index.1))
             })
     }
@@ -200,40 +194,24 @@ impl FunctionType {
         let truncated_self = self.clone().set_params(truncated_params.clone());
         context
             .get_unification_map(types, &truncated_params)
-            .or(Self::lift_and_unification(
-                context,
-                types,
-                &truncated_params,
-            ))
+            .or(Self::lift_and_unification(context, types, &truncated_params))
             .map(|um| truncated_self.apply_unification_to_return_type(context, um))
     }
 
     fn lift(self, index: (VecType, i32)) -> Self {
         Self {
-            arguments: self
-                .arguments
-                .iter()
-                .map(|typ| typ.clone().lift(&index))
-                .collect(),
+            arguments: self.arguments.iter().map(|typ| typ.clone().lift(&index)).collect(),
             return_type: self.return_type.lift(&index),
             vec_type: index.0,
             ..self
         }
     }
 
-    fn apply_unification_to_return_type(
-        self,
-        context: &Context,
-        um: UnificationMap,
-    ) -> FunctionType {
+    fn apply_unification_to_return_type(self, context: &Context, um: UnificationMap) -> FunctionType {
         let fun_typ = um
             .get_vectorization()
-            .map_or(self.clone(), |(vec_type, index)| {
-                self.lift((vec_type, index))
-            });
-        let new_return_type = um
-            .apply_unification_type(context, &fun_typ.get_return_type())
-            .0;
+            .map_or(self.clone(), |(vec_type, index)| self.lift((vec_type, index)));
+        let new_return_type = um.apply_unification_type(context, &fun_typ.get_return_type()).0;
         let new_args: Vec<Type> = fun_typ
             .get_param_types()
             .iter()
@@ -268,8 +246,15 @@ impl FunctionType {
         self.help_data.clone()
     }
 
+    /// RFC 0028: an untyped R function's signature is exactly n `Any`
+    /// parameters (n possibly 0), non-variadic, returning `Any` — the shape
+    /// `Lang::RFunction`'s typing rule now produces. Used to pick the
+    /// arity-specific error message over the generic no-matching-signature
+    /// one when a call's argument count doesn't match.
     pub fn is_r_function(&self) -> bool {
-        (self.arguments == vec![]) && (self.return_type == builder::unknown_function_type())
+        !self.is_variadic
+            && self.return_type == builder::any_type()
+            && self.arguments.iter().all(|t| *t == builder::any_type())
     }
 
     pub fn get_first_param(&self) -> Option<Type> {
@@ -282,10 +267,7 @@ impl FunctionType {
     }
 
     pub fn set_help_data(self, h: HelpData) -> Self {
-        Self {
-            help_data: h,
-            ..self
-        }
+        Self { help_data: h, ..self }
     }
 
     pub fn set_params(self, params: Vec<Type>) -> Self {
@@ -309,11 +291,14 @@ impl TryFrom<Type> for FunctionType {
     fn try_from(value: Type) -> Result<Self, Self::Error> {
         match value {
             Type::Function(args, ret, h) => Ok(FunctionType::new(VecType::Empty, args, *ret, h)),
-            Type::UnknownFunction(h) => Ok(FunctionType::default().set_help_data(h.clone())),
-            _ => Err(format!(
-                "{} is a type not convertible to FunctionType",
-                value
+            // RFC 0028: same variadic-Any shape as `Type::to_function_type()`.
+            Type::UnknownFunction(h) => Ok(FunctionType::new(
+                VecType::Empty,
+                vec![ArgumentType::new("...", &builder::any_type()).set_variadic(true)],
+                builder::any_type(),
+                h.clone(),
             )),
+            _ => Err(format!("{} is a type not convertible to FunctionType", value)),
         }
     }
 }

@@ -1,0 +1,19 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (3 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: This expression doesn't type-check
+   ╭─[TypR/main.ty:2:30]
+ 1 │ @c: (...Any) -> Any;
+ 2 │ let g <- fn(x: Any): Any { c(x, "b") };
+   ·                              ───┬───
+   ·                                 ╰── Unexpected expression here
+   ╰────
+
+
+
+## R généré
+

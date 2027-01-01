@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_not_contain = "pas de méthode pour 'floor'"
+[[rule]]
+file = "@run"
+must_contain = "[1] 3"

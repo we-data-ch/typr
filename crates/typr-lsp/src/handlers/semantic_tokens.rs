@@ -33,8 +33,7 @@ pub const SEMANTIC_TOKEN_TYPES: &[SemanticTokenType] = &[
 /// name, `type` name, `module` name, `@signature` name) rather than a use.
 pub const TOKEN_MODIFIER_DECLARATION: u32 = 1;
 
-pub const SEMANTIC_TOKEN_MODIFIERS: &[SemanticTokenModifier] =
-    &[SemanticTokenModifier::DECLARATION];
+pub const SEMANTIC_TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[SemanticTokenModifier::DECLARATION];
 
 /// One token before delta-encoding: an absolute byte span plus its
 /// classification.
@@ -110,10 +109,7 @@ fn encode_semantic_tokens(raw: &[RawToken], content: &str) -> Vec<SemanticToken>
 /// Locate a `Lang::Variable`/`Var` identifier's byte span from its
 /// `HelpData`. The parser uses two different conventions depending on which
 /// grammar branch matched: a lowercase-first name goes through
-/// `variable_exp`, whose per-character combinator loop returns the
-/// *remaining* span after consuming just the first character — so the
-/// offset lands one byte past the real start (the same quirk
-/// `collect_inlay_hints` already corrects for `let` type hints). A
+/// `variable_exp`, whose offset is the identifier's real start. A
 /// Pascal-case name goes through `pascal_case_helper`, which consumes the
 /// whole identifier in one shot and returns the remaining span *after* it —
 /// so the offset lands at the identifier's end. Returns `None` for
@@ -128,8 +124,7 @@ fn lang_variable_span(name: &str, help_data: &HelpData) -> Option<(usize, usize)
         let start = end.checked_sub(name.len())?;
         Some((start, end))
     } else {
-        let start = offset.checked_sub(1)?;
-        Some((start, start + name.len()))
+        Some((offset, offset + name.len()))
     }
 }
 
@@ -222,9 +217,11 @@ fn collect_type_tokens(typ: &Type, tokens: &mut Vec<RawToken>) {
             }
             collect_type_tokens(ret, tokens);
         }
-        Type::Vec(_, a, b, _) => {
-            collect_type_tokens(a, tokens);
-            collect_type_tokens(b, tokens);
+        Type::Vec(_, _, elem, _) => {
+            if let Some(length) = typ.vec_length() {
+                collect_type_tokens(&length, tokens);
+            }
+            collect_type_tokens(elem, tokens);
         }
         Type::Record(fields, _) | Type::Interface(fields, _) => {
             for f in fields {
@@ -262,12 +259,7 @@ fn collect_type_tokens(typ: &Type, tokens: &mut Vec<RawToken>) {
 /// need visiting), but the emission logic differs enough — declaration vs.
 /// use classification, `Type` sub-trees to walk — that it's its own
 /// function rather than piggy-backing on the hints walk.
-fn collect_semantic_tokens(
-    lang: &Lang,
-    context: &Context,
-    content: &str,
-    tokens: &mut Vec<RawToken>,
-) {
+fn collect_semantic_tokens(lang: &Lang, context: &Context, content: &str, tokens: &mut Vec<RawToken>) {
     match lang {
         Lang::Lines { value, .. }
         | Lang::Scope { body: value, .. }
@@ -282,10 +274,7 @@ fn collect_semantic_tokens(
         }
 
         Lang::Module {
-            name,
-            body,
-            help_data,
-            ..
+            name, body, help_data, ..
         } => {
             if let Some((start, end)) = module_name_span(help_data, name, content) {
                 tokens.push(RawToken {
@@ -316,9 +305,7 @@ fn collect_semantic_tokens(
             collect_semantic_tokens(body, context, content, tokens);
         }
 
-        Lang::Lambda {
-            parameters, body, ..
-        } => {
+        Lang::Lambda { parameters, body, .. } => {
             for param in parameters {
                 if let Lang::Variable {
                     name,
@@ -343,9 +330,7 @@ fn collect_semantic_tokens(
             collect_semantic_tokens(body, context, content, tokens);
         }
 
-        Lang::Variable {
-            name, help_data, ..
-        } => {
+        Lang::Variable { name, help_data, .. } => {
             if let Some((start, end)) = lang_variable_span(name, help_data) {
                 tokens.push(RawToken {
                     start,
@@ -460,11 +445,7 @@ fn collect_semantic_tokens(
             collect_type_tokens(matched_type, tokens);
         }
 
-        Lang::Tag {
-            name,
-            value,
-            help_data,
-        } => {
+        Lang::Tag { name, value, help_data } => {
             if let Some((start, end)) = tag_span(name, help_data) {
                 tokens.push(RawToken {
                     start,
@@ -487,9 +468,7 @@ fn collect_semantic_tokens(
             collect_semantic_tokens(else_block, context, content, tokens);
         }
 
-        Lang::Match {
-            target, branches, ..
-        } => {
+        Lang::Match { target, branches, .. } => {
             collect_semantic_tokens(target, context, content, tokens);
             for (pattern, body) in branches {
                 collect_semantic_tokens(pattern, context, content, tokens);
@@ -497,16 +476,12 @@ fn collect_semantic_tokens(
             }
         }
 
-        Lang::ForLoop {
-            expression, body, ..
-        } => {
+        Lang::ForLoop { expression, body, .. } => {
             collect_semantic_tokens(expression, context, content, tokens);
             collect_semantic_tokens(body, context, content, tokens);
         }
 
-        Lang::WhileLoop {
-            condition, body, ..
-        } => {
+        Lang::WhileLoop { condition, body, .. } => {
             collect_semantic_tokens(condition, context, content, tokens);
             collect_semantic_tokens(body, context, content, tokens);
         }
@@ -515,24 +490,21 @@ fn collect_semantic_tokens(
 
         Lang::Return { value, .. }
         | Lang::Not { value, .. }
+        | Lang::Neg { value, .. }
         | Lang::TestBlock { value, .. }
         | Lang::KeyValue { value, .. } => {
             collect_semantic_tokens(value, context, content, tokens);
         }
 
         Lang::Assign {
-            identifier,
-            expression,
-            ..
+            identifier, expression, ..
         } => {
             collect_semantic_tokens(identifier, context, content, tokens);
             collect_semantic_tokens(expression, context, content, tokens);
         }
 
         Lang::ArrayIndexing {
-            identifier,
-            indexing,
-            ..
+            identifier, indexing, ..
         } => {
             collect_semantic_tokens(identifier, context, content, tokens);
             collect_semantic_tokens(indexing, context, content, tokens);
@@ -570,9 +542,7 @@ fn collect_semantic_tokens(
             }
         }
 
-        Lang::ConstructorCall {
-            fields, spreads, ..
-        } => {
+        Lang::ConstructorCall { fields, spreads, .. } => {
             for arg in fields {
                 collect_semantic_tokens(&arg.get_value(), context, content, tokens);
             }
@@ -594,9 +564,7 @@ fn collect_semantic_tokens(
         }
 
         Lang::PartialApp {
-            function,
-            arguments,
-            ..
+            function, arguments, ..
         } => {
             collect_semantic_tokens(function, context, content, tokens);
             for arg in arguments {
@@ -605,14 +573,10 @@ fn collect_semantic_tokens(
         }
 
         Lang::FunctionApp {
-            identifier,
-            arguments,
-            ..
+            identifier, arguments, ..
         }
         | Lang::VecFunctionApp {
-            identifier,
-            arguments,
-            ..
+            identifier, arguments, ..
         } => {
             collect_semantic_tokens(identifier, context, content, tokens);
             for arg in arguments {
@@ -672,10 +636,8 @@ mod semantic_tokens_tests {
             .collect()
     }
 
-    fn find<'a>(tokens: &'a [Decoded], line: u32, character: u32) -> Option<&'a Decoded> {
-        tokens
-            .iter()
-            .find(|t| t.line == line && t.character == character)
+    fn find(tokens: &[Decoded], line: u32, character: u32) -> Option<&Decoded> {
+        tokens.iter().find(|t| t.line == line && t.character == character)
     }
 
     /// A `let`-bound function name gets a `FUNCTION` token at its
@@ -717,8 +679,7 @@ mod semantic_tokens_tests {
     /// the annotation site.
     #[test]
     fn type_alias_declaration_and_annotation_usage() {
-        let content =
-            "type Point <- list { x: int, y: int };\nlet p: Point <- Point:{ x = 1, y = 2 };\n";
+        let content = "type Point <- list { x: int, y: int };\nlet p: Point <- Point:{ x = 1, y = 2 };\n";
         let tokens = resolve_tokens(content);
 
         let decl = find(&tokens, 0, 5).expect("expected a token at `Point`'s declaration");
@@ -726,8 +687,7 @@ mod semantic_tokens_tests {
         assert_eq!(decl.length, 5);
         assert!(decl.has_declaration);
 
-        let annotation =
-            find(&tokens, 1, 7).expect("expected a TYPE token at the `: Point` annotation");
+        let annotation = find(&tokens, 1, 7).expect("expected a TYPE token at the `: Point` annotation");
         assert_eq!(annotation.token_type, SemanticTokenType::TYPE);
         assert_eq!(annotation.length, 5);
     }
@@ -736,8 +696,7 @@ mod semantic_tokens_tests {
     /// spanning the leading dot and the tag name.
     #[test]
     fn tag_usage_is_enum_member() {
-        let content =
-            "type Shape <- .Circle(num) | .Square(num);\nlet s: Shape <- .Circle(3.14);\n";
+        let content = "type Shape <- .Circle(num) | .Square(num);\nlet s: Shape <- .Circle(3.14);\n";
         let tokens = resolve_tokens(content);
 
         let tag = find(&tokens, 1, 16).expect("expected a token at `.Circle`");

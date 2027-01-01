@@ -1,0 +1,1 @@
+let a <- fn(e: Any, v: Any): Any { e[["k"]] <- v; e };

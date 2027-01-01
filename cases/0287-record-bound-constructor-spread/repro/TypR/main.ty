@@ -1,0 +1,5 @@
+type Point <- list { x: int };
+type Tagged <- list { x: int, tag: char };
+let a <- Tagged:{ x = 1, tag = "t" };
+let up <- fn(p: Point@A): Point@A { Point:{ x = 3, ...p } };
+let t: char <- up(a)$tag;

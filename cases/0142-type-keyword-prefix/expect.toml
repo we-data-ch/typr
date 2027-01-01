@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_contain = "type Anyway doesn't match"
+[[rule]]
+file = "@run"
+must_contain = "Type interval not defined"
+[[rule]]
+file = "@run"
+must_contain = "Alias Anything not defined"
+[[rule]]
+file = "@run"
+must_not_contain = "Type integer not defined"
+[[rule]]
+file = "@run"
+must_not_contain = "Type numeric not defined"
+[[rule]]
+file = "@run"
+must_not_contain = "Type logical not defined"
+[[rule]]
+file = "@run"
+must_not_contain = "Type boolean not defined"
+[[rule]]
+file = "@run"
+must_not_contain = "Type character not defined"

@@ -1,0 +1,8 @@
+title = "Un bloc à plusieurs instructions dans une branche `if` ne parse pas"
+cmd = "check"
+layer = "parse"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

@@ -50,10 +50,7 @@ fn stdout(output: &Output) -> String {
 
 fn devtools_available() -> bool {
     Command::new("R")
-        .args([
-            "-e",
-            "quit(status = !requireNamespace('devtools', quietly = TRUE))",
-        ])
+        .args(["-e", "quit(status = !requireNamespace('devtools', quietly = TRUE))"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -100,6 +97,121 @@ fn second_build_is_incremental() {
 }
 
 #[test]
+fn test_build_includes_unimported_modules_with_test_blocks() {
+    let project = scaffold_project("test_discovery");
+    fs::write(
+        project.join("TypR/orphan.ty"),
+        "mod helper;\nTest { let result <- 42; }\n",
+    )
+    .unwrap();
+
+    let normal = typr(&project, &["build"]);
+    assert!(normal.status.success(), "normal build failed: {:?}", normal);
+    assert!(
+        !project.join("tests/testthat/test-orphan.R").exists(),
+        "normal builds must not discover tests in unimported modules"
+    );
+    assert!(
+        !project.join("R/orphan.R").exists(),
+        "normal builds must not compile unimported test modules"
+    );
+
+    let built = typr(&project, &["build", "--test"]);
+    assert!(built.status.success(), "test build failed: {:?}", built);
+    assert!(
+        project.join("tests/testthat/test-orphan.R").exists(),
+        "test build should emit testthat files for unimported modules"
+    );
+    assert!(
+        project.join("R/orphan.R").exists(),
+        "test build should compile the module into the package R/ directory"
+    );
+
+    fs::write(project.join("TypR/late_test.ty"), "Test { let result <- 43; }\n").unwrap();
+    let rebuilt = typr(&project, &["build", "--test"]);
+    assert!(rebuilt.status.success(), "subsequent test build failed: {:?}", rebuilt);
+    assert!(
+        project.join("tests/testthat/test-late_test.R").exists(),
+        "test builds must discover newly added test modules despite an existing manifest"
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+const COORDS_TY: &str = "@pub\ntype Coords <- [2, int];\n\n\
+@pub\nlet default <- fn(): Coords { [0, 0] };\n\n\
+@pub\nlet right <- [1, 0];\n\n\
+@pub\nlet move <- fn(self: Coords, other: Coords): Coords { self + other };\n\n\
+Test {\n\ttest_that(\"Move works\", {\n\t\tlet center <- default();\n\t\tcenter.move(right);\n\t});\n}\n";
+
+#[test]
+fn test_build_binds_non_method_members_in_test_files() {
+    // `default` (zero-parameter fn) and `right` (plain value) are not S3
+    // methods: they only live in the module env, so the generated test file
+    // must bind them from `coords$.test_<name>` or testthat cannot find them.
+    let project = scaffold_project("test_preamble");
+    fs::write(project.join("TypR/coords.ty"), COORDS_TY).unwrap();
+
+    // A stale test file without preamble (as an older single-file build left
+    // behind) must be regenerated, even with an up-to-date manifest.
+    let first = typr(&project, &["build", "--test"]);
+    assert!(first.status.success(), "test build failed: {:?}", first);
+    let test_file = project.join("tests/testthat/test-coords.R");
+    fs::write(&test_file, "test_that(\"stale\", { default() })\n").unwrap();
+
+    let rebuilt = typr(&project, &["build", "--test"]);
+    assert!(rebuilt.status.success(), "test rebuild failed: {:?}", rebuilt);
+    let content = fs::read_to_string(&test_file).unwrap();
+    assert!(
+        content.contains("default <- coords$`.test_default`"),
+        "zero-parameter fn must be bound in the test file: {content}"
+    );
+    assert!(
+        content.contains("right <- coords$`.test_right`"),
+        "plain @pub value must be bound in the test file: {content}"
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
+fn single_file_test_build_is_refused_in_a_project() {
+    let project = scaffold_project("file_test_build");
+    fs::write(project.join("TypR/coords.ty"), COORDS_TY).unwrap();
+
+    let out = typr(&project, &["build", "--test", "TypR/coords.ty"]);
+    assert!(
+        !out.status.success(),
+        "single-file test build must fail in a project: {:?}",
+        out
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("typr test"),
+        "error should point to `typr test`: {stderr}"
+    );
+    assert!(
+        !project.join("tests/testthat/test-coords.R").exists(),
+        "a refused build must not write test files"
+    );
+    assert!(
+        !project.join("coords.R").exists(),
+        "a refused build must not write R files"
+    );
+
+    // Outside a project, single-file test builds keep working.
+    let _ = fs::remove_file(project.join("DESCRIPTION"));
+    let standalone = typr(&project, &["build", "--test", "TypR/coords.ty"]);
+    assert!(
+        standalone.status.success(),
+        "standalone test build failed: {:?}",
+        standalone
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
 fn no_incremental_forces_full_rebuild() {
     let project = scaffold_project("no_incremental");
 
@@ -117,6 +229,54 @@ fn no_incremental_forces_full_rebuild() {
         stdout(&forced).contains("R code successfully generated"),
         "expected full pipeline output, got: {}",
         stdout(&forced)
+    );
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
+fn checked_mode_invalidates_cache() {
+    let project = scaffold_project("checked_mode");
+
+    let first = typr(&project, &["build"]);
+    assert!(first.status.success(), "first build failed: {:?}", first);
+    // add_one's own `a: int` param/`: int` return are checked at its
+    // *definition* site (R/helper.R), not at main.ty's unannotated call site.
+    let helper_r = fs::read_to_string(project.join("R/helper.R")).unwrap();
+    assert!(
+        !helper_r.contains("typr_assert_type"),
+        "a plain build must not emit checked-mode assertions, got: {}",
+        helper_r
+    );
+
+    // Switching to --checked must not reuse a manifest written without it,
+    // and must emit runtime assertions in the regenerated R.
+    let checked = typr(&project, &["build", "--checked"]);
+    assert!(checked.status.success(), "checked build failed: {:?}", checked);
+    assert!(
+        !stdout(&checked).contains("Project up to date"),
+        "switching --checked must never short-circuit off a non-checked manifest"
+    );
+    let checked_helper_r = fs::read_to_string(project.join("R/helper.R")).unwrap();
+    assert!(
+        checked_helper_r.contains("typr_assert_type"),
+        "checked build should emit typr_assert_type, got: {}",
+        checked_helper_r
+    );
+
+    // And switching back off must invalidate again rather than reusing the
+    // checked manifest.
+    let back_off = typr(&project, &["build"]);
+    assert!(back_off.status.success(), "back-off build failed: {:?}", back_off);
+    assert!(
+        !stdout(&back_off).contains("Project up to date"),
+        "switching off --checked must never short-circuit off a checked manifest"
+    );
+    let back_off_helper_r = fs::read_to_string(project.join("R/helper.R")).unwrap();
+    assert!(
+        !back_off_helper_r.contains("typr_assert_type"),
+        "build without --checked should not emit assertions, got: {}",
+        back_off_helper_r
     );
 
     let _ = fs::remove_dir_all(&project);
@@ -241,16 +401,8 @@ fn module_cache_output_is_byte_identical_to_clean_build() {
     // Clean build of the exact same (modified) sources in a fresh project.
     let reference = scaffold_project("module_cache_reference");
     fs::copy(project.join("TypR/main.ty"), reference.join("TypR/main.ty")).unwrap();
-    fs::copy(
-        project.join("TypR/helper.ty"),
-        reference.join("TypR/helper.ty"),
-    )
-    .unwrap();
-    fs::copy(
-        project.join("TypR/second.ty"),
-        reference.join("TypR/second.ty"),
-    )
-    .unwrap();
+    fs::copy(project.join("TypR/helper.ty"), reference.join("TypR/helper.ty")).unwrap();
+    fs::copy(project.join("TypR/second.ty"), reference.join("TypR/second.ty")).unwrap();
     let clean = typr(&reference, &["build", "--no-incremental"]);
     assert!(clean.status.success(), "clean build failed: {:?}", clean);
 

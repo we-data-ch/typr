@@ -1,0 +1,7 @@
+# Written by `typr ledger lock`. Never edited by hand, never written by an agent.
+version = 1
+digest = "sha256:0bb0198f946b99a91d2224bffec588f42c838709cd54ff5f4d6e0fd7b7ea5be0"
+files = 4
+authorized_by = ["37"]
+locked_by = "human:Fabrice"
+date = "2026-12-30"

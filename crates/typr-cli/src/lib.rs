@@ -13,6 +13,9 @@
 //! ## Usage
 //!
 //! ```bash
+//! # Install the R packages TypR needs (devtools, roxygen2, testthat)
+//! typr init
+//!
 //! # Create a new project
 //! typr new myproject
 //!
@@ -39,18 +42,37 @@ pub use typr_core;
 pub mod cache;
 pub mod cases;
 pub mod cli;
+pub mod contracts;
+pub mod decisions;
+pub mod download;
 pub mod engine;
+pub mod format_r;
+pub mod fuzz;
+pub mod gen_types;
+pub mod graph;
 pub mod io;
+pub mod ledger;
+pub mod md_renderer;
 pub mod metaprogramming;
 pub mod progress;
 pub mod project;
+pub mod r_deps;
+pub mod r_manifest;
+pub mod r_name_cache;
+pub mod r_name_lint;
 pub mod rd_renderer;
+pub mod registry_revalidate;
+pub mod registry_submit;
+pub mod registry_validate;
 pub mod repl;
 pub mod standard_library;
+pub mod syntax;
+pub mod toolchain;
+pub mod tutor;
+pub mod type_definition;
+pub mod type_registry;
+pub mod upgrade;
 pub mod vignette_renderer;
 
 // Re-export commonly used items
 pub use cli::start;
-
-// Re-export typr-core abstractions
-pub use typr_core::{Compiler, InMemorySourceProvider, SourceProvider, TranspileResult};

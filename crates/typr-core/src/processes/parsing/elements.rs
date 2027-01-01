@@ -8,8 +8,11 @@ use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::Type;
 use crate::processes::parsing::base_parse;
+use crate::processes::parsing::closures::{as_block, value_block};
 use crate::processes::parsing::lang_token::LangToken;
 use crate::processes::parsing::operation_priority::PriorityTokens;
+use crate::processes::parsing::push_parse_error;
+use crate::processes::parsing::push_parse_error_once;
 use crate::processes::parsing::types::if_type;
 use crate::processes::parsing::types::label;
 use crate::processes::parsing::types::ltype;
@@ -27,6 +30,7 @@ use nom::bytes::complete::take_until;
 use nom::bytes::complete::take_while1;
 use nom::character::complete::alpha1;
 use nom::character::complete::alphanumeric1;
+use nom::character::complete::anychar;
 use nom::character::complete::char;
 use nom::character::complete::digit1;
 use nom::character::complete::line_ending;
@@ -38,9 +42,11 @@ use nom::combinator::map;
 use nom::combinator::not;
 use nom::combinator::opt;
 use nom::combinator::recognize;
+use nom::combinator::verify;
 use nom::multi::many0;
 use nom::multi::many1;
 use nom::sequence::delimited;
+use nom::sequence::pair;
 use nom::sequence::preceded;
 use nom::sequence::terminated;
 use nom::IResult;
@@ -59,11 +65,17 @@ pub fn is_pascal_case(name: &str) -> bool {
 }
 
 fn number_helper(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = number_helper_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn number_helper_impl(s: Span) -> IResult<Span, Lang> {
     let res = (opt(tag("-")), digit1, tag("."), digit1).parse(s);
     match res {
         Ok((s, (sign, d1, _dot, d2))) => {
             let sign2 = sign.unwrap_or(LocatedSpan::new_extra("", d1.clone().extra));
-            let n = format!("{}{}.{}", sign2, d1, d2).parse::<f32>().unwrap();
+            let n = format!("{}{}.{}", sign2, d1, d2).parse::<f64>().unwrap();
             Ok((
                 s,
                 Lang::Number {
@@ -77,10 +89,22 @@ fn number_helper(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn number(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = number_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn number_impl(s: Span) -> IResult<Span, Lang> {
     terminated(number_helper, multispace0).parse(s)
 }
 
 fn integer(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = integer_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn integer_impl(s: Span) -> IResult<Span, Lang> {
     let res = terminated((opt(tag("-")), digit1), multispace0).parse(s);
     match res {
         Ok((s, (minus, d))) => {
@@ -90,13 +114,28 @@ fn integer(s: Span) -> IResult<Span, Lang> {
             }
             .to_string()
                 + d.as_ref();
-            Ok((
-                s,
-                Lang::Integer {
-                    value: symbol.parse::<i32>().unwrap(),
-                    help_data: d.into(),
-                },
-            ))
+            match symbol.parse::<i32>() {
+                Ok(value) => Ok((
+                    s,
+                    Lang::Integer {
+                        value,
+                        help_data: d.into(),
+                    },
+                )),
+                // Outside the 32-bit range. `99999999999.5` must be left to
+                // `number`; a bare `99999999999` is a double in R, so it types
+                // as `num` rather than aborting the compiler.
+                Err(_) if s.starts_with('.') && s.chars().nth(1).is_some_and(|c| c.is_ascii_digit()) => {
+                    Err(nom::Err::Error(nom::error::Error::new(s, nom::error::ErrorKind::Digit)))
+                }
+                Err(_) => Ok((
+                    s,
+                    Lang::Number {
+                        value: symbol.parse::<f64>().unwrap_or(f64::INFINITY),
+                        help_data: d.into(),
+                    },
+                )),
+            }
         }
         Err(r) => Err(r),
     }
@@ -117,6 +156,12 @@ fn get_value(l: LocatedSpan<&str, String>) -> Lang {
 }
 
 fn null_value(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = null_value_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn null_value_impl(s: Span) -> IResult<Span, Lang> {
     let res = alt((
         terminated(terminated(tag("NULL"), not(body_char)), multispace0),
         terminated(terminated(tag("null"), not(body_char)), multispace0),
@@ -129,6 +174,12 @@ fn null_value(s: Span) -> IResult<Span, Lang> {
 }
 
 fn na_value(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = na_value_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn na_value_impl(s: Span) -> IResult<Span, Lang> {
     let res = alt((
         terminated(terminated(tag("NA"), not(body_char)), multispace0),
         terminated(terminated(tag("na"), not(body_char)), multispace0),
@@ -141,6 +192,12 @@ fn na_value(s: Span) -> IResult<Span, Lang> {
 }
 
 fn boolean(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = boolean_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn boolean_impl(s: Span) -> IResult<Span, Lang> {
     let res = alt((
         terminated(terminated(tag("true"), not(body_char)), multispace0),
         terminated(terminated(tag("TRUE"), not(body_char)), multispace0),
@@ -155,6 +212,12 @@ fn boolean(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn chars(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = chars_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn chars_impl(s: Span) -> IResult<Span, Lang> {
     terminated(alt((double_quotes, single_quotes)), multispace0).parse(s)
 }
 
@@ -173,6 +236,7 @@ pub fn decode_escapes(s: &str) -> String {
                 Some('\\') => out.push('\\'),
                 Some('n') => out.push('\n'),
                 Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
@@ -187,21 +251,17 @@ pub fn decode_escapes(s: &str) -> String {
 }
 
 pub fn double_quotes(input: Span) -> IResult<Span, Lang> {
-    let res = delimited(
-        char('"'),
-        opt(escaped(is_not("\\\""), '\\', alt((char('"'), char('\''))))),
-        char('"'),
-    )
-    .parse(input);
+    let (rest, mut lang) = double_quotes_impl(input)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn double_quotes_impl(input: Span) -> IResult<Span, Lang> {
+    let res = delimited(char('"'), opt(escaped(is_not("\\\""), '\\', anychar)), char('"')).parse(input);
     match res {
         Ok((s, st)) => {
-            let content = st
-                .clone()
-                .map(|span| decode_escapes(span.as_ref()))
-                .unwrap_or_default();
-            let location = st
-                .map(|span| span.into())
-                .unwrap_or_else(|| s.clone().into());
+            let content = st.clone().map(|span| decode_escapes(span.as_ref())).unwrap_or_default();
+            let location = st.map(|span| span.into()).unwrap_or_else(|| s.clone().into());
             Ok((
                 s,
                 Lang::Char {
@@ -215,21 +275,17 @@ pub fn double_quotes(input: Span) -> IResult<Span, Lang> {
 }
 
 pub fn single_quotes(input: Span) -> IResult<Span, Lang> {
-    let res = delimited(
-        char('\''),
-        opt(escaped(is_not("\\'"), '\\', alt((char('"'), char('\''))))),
-        char('\''),
-    )
-    .parse(input);
+    let (rest, mut lang) = single_quotes_impl(input)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn single_quotes_impl(input: Span) -> IResult<Span, Lang> {
+    let res = delimited(char('\''), opt(escaped(is_not("\\'"), '\\', anychar)), char('\'')).parse(input);
     match res {
         Ok((s, st)) => {
-            let content = st
-                .clone()
-                .map(|span| decode_escapes(span.as_ref()))
-                .unwrap_or_default();
-            let location = st
-                .map(|span| span.into())
-                .unwrap_or_else(|| s.clone().into());
+            let content = st.clone().map(|span| decode_escapes(span.as_ref())).unwrap_or_default();
+            let location = st.map(|span| span.into()).unwrap_or_else(|| s.clone().into());
             Ok((
                 s,
                 Lang::Char {
@@ -259,11 +315,26 @@ fn body_char(s: Span) -> IResult<Span, (char, HelpData)> {
 }
 
 pub fn variable_exp(s: Span) -> IResult<Span, (String, HelpData)> {
-    let res = (starting_char, many0(body_char)).parse(s);
+    // Position of the identifier's first character — `starting_char`'s own
+    // HelpData is taken from its *remaining* span, one byte too far.
+    let h: HelpData = s.clone().into();
+    // An optional leading `.` makes a *hidden* name, as in R (`.cache`,
+    // `.helper`): private by name, never `@pub`/`@export`. It must be followed
+    // by `[a-z_]` like any identifier, so it never overlaps a tag (`.Some`),
+    // the spread/variadic tokens (`..`, `...`) or a number (`.5`).
+    let res = (opt(char('.')), starting_char, many0(body_char)).parse(s);
     match res {
-        Ok((s, ((s1, h), v))) => {
+        Ok((s, (dot, (s1, _), v))) => {
             let res2 = v.iter().map(|(val, _h)| *val).collect::<String>();
-            Ok((s, (format!("{}{}", s1, res2), h.clone())))
+            let name = format!("{}{}{}", if dot.is_some() { "." } else { "" }, s1, res2);
+            // `__name` is the ASCII spelling of `.name` (usable where a
+            // leading dot can't go, e.g. `x.__f()`): both must be the *same*
+            // binding for the type checker, so normalize to the dotted form.
+            let name = match name.strip_prefix("__") {
+                Some(rest) if !rest.is_empty() => format!(".{}", rest),
+                _ => name,
+            };
+            Ok((s, (name, h)))
         }
         Err(r) => Err(r),
     }
@@ -356,9 +427,7 @@ pub fn argument(s: Span) -> IResult<Span, ArgumentType> {
     )
         .parse(s);
     match res {
-        Ok((s, (e1, _, e2, default, _))) => {
-            Ok((s, ArgumentType(e1, e2, false, false, default.map(Box::new))))
-        }
+        Ok((s, (e1, _, e2, default, _))) => Ok((s, ArgumentType(e1, e2, false, false, default.map(Box::new)))),
         Err(r) => Err(r),
     }
 }
@@ -367,16 +436,26 @@ fn equality_params(s: Span) -> IResult<Span, Span> {
     terminated(alt((tag("="), tag(":"))), multispace0).parse(s)
 }
 
+/// A field/argument name in `name = value`: any identifier (`a_b`, hidden
+/// `.b`/`__b`), or the bare alphanumerics accepted historically (`Name`).
+fn argument_name(s: Span) -> IResult<Span, String> {
+    alt((
+        map(variable_exp, |(name, _)| name),
+        map(alphanumeric1, |name: Span| name.to_string()),
+    ))
+    .parse(s)
+}
+
 fn argument_val(s: Span) -> IResult<Span, ArgumentValue> {
     let res = (
-        terminated(alphanumeric1, multispace0),
+        terminated(argument_name, multispace0),
         equality_params,
         parse_elements,
         opt(terminated(tag(","), multispace0)),
     )
         .parse(s);
     match res {
-        Ok((s, (e1, _, e2, _))) => Ok((s, ArgumentValue(e1.to_string(), e2))),
+        Ok((s, (e1, _, e2, _))) => Ok((s, ArgumentValue(e1, e2))),
         Err(r) => Err(r),
     }
 }
@@ -398,6 +477,12 @@ fn parse_nested_braces(input: Span) -> IResult<Span, Span> {
 }
 
 pub fn r_function(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = r_function_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn r_function_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(alt((tag("function"), tag("\\"))), multispace0),
         terminated(tag("("), multispace0),
@@ -425,6 +510,36 @@ pub fn r_function(s: Span) -> IResult<Span, Lang> {
     }
 }
 
+/// `R { ... }` — an untyped raw-R value block. The body is captured
+/// verbatim, brace-balanced, via `parse_block` (the same technique as
+/// `r_function` above) and never re-parsed as TypR, unlike `@{...}@`
+/// (`vectorial_bloc` below), which re-lexes its contents as a sequence of
+/// TypR elements and so can't hold real R-only syntax (pipes, formulas,
+/// NSE). `parse_block`'s output already includes the delimiting `{`/`}`,
+/// and R's own `{ ... }` is itself a value-producing expression (it
+/// evaluates to its last statement), so the captured text is emitted
+/// straight through at transpile time with no wrapper/call — see
+/// `Lang::RBlock` in `transpiling/mod.rs`.
+pub fn r_block(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = r_block_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn r_block_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (terminated(tag("R"), multispace0), terminated(parse_block, multispace0)).parse(s);
+    match res {
+        Ok((s, (kw, body))) => Ok((
+            s,
+            Lang::RBlock {
+                value: body.to_string(),
+                help_data: kw.into(),
+            },
+        )),
+        Err(r) => Err(r),
+    }
+}
+
 // Parses r#"..."# raw R string literals (exactly one hash).
 // The body is returned verbatim — no escape processing.
 fn raw_r_string(s: Span) -> IResult<Span, String> {
@@ -440,6 +555,12 @@ fn raw_r_string(s: Span) -> IResult<Span, String> {
 // Return type must be a single type token (not a union/function type inline) —
 // use a type alias for complex return types.
 pub fn extern_block(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = extern_block_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn extern_block_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("extern"), multispace1),
         terminated(tag("("), multispace0),
@@ -465,6 +586,12 @@ pub fn extern_block(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn simple_function(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = simple_function_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn simple_function_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("fn"), multispace0),
         terminated(tag("("), multispace0),
@@ -505,16 +632,23 @@ pub fn simple_function(s: Span) -> IResult<Span, Lang> {
 }
 
 fn function(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = function_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn function_impl(s: Span) -> IResult<Span, Lang> {
     simple_function.parse(s)
 }
 
 fn key_value(s: Span) -> IResult<Span, Lang> {
-    let res = (
-        recognize(variable),
-        terminated(tag("="), multispace0),
-        single_element,
-    )
-        .parse(s);
+    let (rest, mut lang) = key_value_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn key_value_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (recognize(variable), terminated(tag("="), multispace0), single_element).parse(s);
     match res {
         Ok((s, (v, _eq, el))) => Ok((
             s,
@@ -529,6 +663,13 @@ fn key_value(s: Span) -> IResult<Span, Lang> {
 }
 
 fn values(s: Span) -> IResult<Span, Vec<Lang>> {
+    let (rest, mut v) = values_impl(s)?;
+    let end = rest.location_offset();
+    v.iter_mut().for_each(|lang| lang.set_help_data_end(end));
+    Ok((rest, v))
+}
+
+fn values_impl(s: Span) -> IResult<Span, Vec<Lang>> {
     many0(terminated(
         alt((key_value, parse_elements)),
         terminated(opt(tag(",")), multispace0),
@@ -537,6 +678,12 @@ fn values(s: Span) -> IResult<Span, Vec<Lang>> {
 }
 
 pub fn variable2(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = variable2_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn variable2_impl(s: Span) -> IResult<Span, Lang> {
     let res = variable.parse(s);
     match res {
         Ok((s, (lang, _))) => Ok((s, lang)),
@@ -545,6 +692,12 @@ pub fn variable2(s: Span) -> IResult<Span, Lang> {
 }
 
 fn array_indexing(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = array_indexing_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn array_indexing_impl(s: Span) -> IResult<Span, Lang> {
     let res = (alt((scope, variable2)), array).parse(s);
 
     match res {
@@ -561,8 +714,14 @@ fn array_indexing(s: Span) -> IResult<Span, Lang> {
 }
 
 fn dataframe_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = dataframe_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn dataframe_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
-        alt((tag("data__frame"), tag("data.frame"))),
+        tag("data_frame"),
         terminated(tag("("), multispace0),
         many0(argument_val),
         terminated(tag(")"), multispace0),
@@ -581,6 +740,12 @@ fn dataframe_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 fn function_application(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = function_application_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn function_application_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         alt((scope, variable2)),
         terminated(tag("("), multispace0),
@@ -602,6 +767,12 @@ fn function_application(s: Span) -> IResult<Span, Lang> {
 }
 
 fn array(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = array_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn array_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("["), multispace0),
         values,
@@ -621,6 +792,12 @@ fn array(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn vector(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = vector_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn vector_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("c("), multispace0),
         values,
@@ -640,6 +817,12 @@ pub fn vector(s: Span) -> IResult<Span, Lang> {
 }
 
 fn sequence(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = sequence_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn sequence_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("seq["), multispace0),
         values,
@@ -727,6 +910,12 @@ fn constructor_field(s: Span) -> IResult<Span, ConstructorElement> {
 }
 
 fn constructor_call(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = constructor_call_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn constructor_call_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         many0(terminated(variable_exp, tag("$"))),
         pascal_case,
@@ -753,10 +942,7 @@ fn constructor_call(s: Span) -> IResult<Span, Lang> {
             // (spread_operator3.md §2.2): it maps to the constructor's one
             // `.spread` parameter, unlike record literals which allow several.
             if spreads.len() > 1 || runtime_spreads.len() > 1 {
-                return Err(nom::Err::Error(nom::error::Error::new(
-                    s,
-                    nom::error::ErrorKind::Many1,
-                )));
+                return Err(nom::Err::Error(nom::error::Error::new(s, nom::error::ErrorKind::Many1)));
             }
             Ok((
                 s,
@@ -775,6 +961,12 @@ fn constructor_call(s: Span) -> IResult<Span, Lang> {
 }
 
 fn array_constructor_call(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = array_constructor_call_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn array_constructor_call_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         pascal_case,
         tag(":["),
@@ -830,6 +1022,12 @@ fn record_field(s: Span) -> IResult<Span, RecordElement> {
 }
 
 pub fn record(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = record_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn record_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         opt(terminated(record_identifier, multispace0)),
         terminated(alt((tag("{"), tag("("))), multispace0),
@@ -864,6 +1062,57 @@ pub fn record(s: Span) -> IResult<Span, Lang> {
     }
 }
 
+/// `list{...}` / `record{...}` / `object{...}` with at least one positional (unnamed)
+/// element — e.g. `list{1, 2, 3}`. These three keywords are reserved for named-field
+/// record literals (`list{ x = 1, y = 2 }`, handled by `record()` above, which is always
+/// tried first in every `alt()` this parser shares a spot with and wins whenever every
+/// element is `name = value`). By nom's `alt()` semantics, reaching this parser at all
+/// means `record()` already failed to match here — so at least one element is positional.
+/// Before this fix `list{1, 2, 3}` silently became a `Lang::Tuple` (via `tuple_exp`, which
+/// also accepts the bare `"list"` keyword) while `record{1, 2, 3}`/`object{1, 2, 3}` fell
+/// all the way through to `variable2`, misparsing as a bare identifier with a dangling,
+/// unconsumed `{...}` block. This parser intercepts all three uniformly, still recovers a
+/// full `Lang::Tuple` (nothing lost from the AST — same shape `tuple_exp` would have
+/// produced), but flags it as a fatal `KeywordRecordPositionalElements` syntax error
+/// pointing at the neutral `:{...}` tuple syntax instead.
+///
+/// Deliberately brace-only (`{`/`}`): `list(1, 2, 3)` (parens) is the long-established,
+/// heavily-used way to build positional tuples (see `tuple_exp`, which keeps handling it
+/// unchanged) and must not be affected.
+fn keyword_positional_record_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = keyword_positional_record_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn keyword_positional_record_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (
+        terminated(alt((tag("list"), tag("record"), tag("object"))), multispace0),
+        terminated(tag("{"), multispace0),
+        values,
+        preceded(ws0, terminated(tag("}"), multispace0)),
+    )
+        .parse(s);
+    match res {
+        Ok((s, (kw, _ob, vals, _cb))) => {
+            let keyword = kw.to_string();
+            let h: HelpData = kw.into();
+            push_parse_error(SyntaxError::KeywordRecordPositionalElements {
+                keyword,
+                help_data: h.clone(),
+            });
+            Ok((
+                s,
+                Lang::Tuple {
+                    value: vals,
+                    help_data: h,
+                },
+            ))
+        }
+        Err(r) => Err(r),
+    }
+}
+
 fn pascal_case_helper(s: Span) -> IResult<Span, (String, HelpData)> {
     let res = (one_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), opt(alpha1)).parse(s);
     match res {
@@ -878,6 +1127,12 @@ fn pascal_case(s: Span) -> IResult<Span, (String, HelpData)> {
 }
 
 fn union_constructor(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = union_constructor_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn union_constructor_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         pascal_case,
         terminated(tag("."), multispace0),
@@ -914,6 +1169,12 @@ fn union_constructor(s: Span) -> IResult<Span, Lang> {
 }
 
 fn parenthese_value(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = parenthese_value_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn parenthese_value_impl(s: Span) -> IResult<Span, Lang> {
     delimited(
         terminated(tag("("), multispace0),
         parse_elements,
@@ -923,6 +1184,12 @@ fn parenthese_value(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn tag_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = tag_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn tag_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = terminated((tag("."), pascal_case, opt(parenthese_value)), multispace0).parse(s);
     match res {
         Ok((s, (dot, (n, _h), None))) => Ok((
@@ -946,6 +1213,12 @@ pub fn tag_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 fn dotdotdot(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = dotdotdot_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn dotdotdot_impl(s: Span) -> IResult<Span, Lang> {
     let res = terminated(tag("..."), multispace0).parse(s);
     match res {
         Ok((s, d)) => Ok((s, Lang::Empty(d.into()))),
@@ -954,37 +1227,62 @@ fn dotdotdot(s: Span) -> IResult<Span, Lang> {
 }
 
 fn else_exp(s: Span) -> IResult<Span, Lang> {
-    let res = (
-        terminated(tag("else"), multispace0),
-        terminated(tag("{"), multispace0),
-        parse_elements,
-        terminated(tag("}"), multispace0),
-    )
-        .parse(s);
+    let (rest, mut lang) = else_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn else_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (terminated(tag("else"), multispace0), branch_block).parse(s);
     match res {
-        Ok((s, (_else, _o, exp, _c))) => Ok((s, exp)),
+        Ok((s, (_else, exp))) => Ok((s, exp)),
         Err(r) => Err(r),
     }
 }
 
 fn else_if_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = else_if_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn else_if_exp_impl(s: Span) -> IResult<Span, Lang> {
     preceded(terminated(tag("else"), multispace1), if_exp).parse(s)
 }
 
 fn if_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = if_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+/// The `{ ... }` of an `if`/`else` branch. A single expression keeps its
+/// historical shape (the bare expression); a block of several statements
+/// (`{ let k <- 2; k }`) falls back to a `Lang::Scope`, like a function body.
+fn branch_block(s: Span) -> IResult<Span, Lang> {
+    alt((
+        delimited(
+            terminated(tag("{"), multispace0),
+            parse_elements,
+            terminated(tag("}"), multispace0),
+        ),
+        scope,
+    ))
+    .parse(s)
+}
+
+fn if_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("if"), multispace0),
         terminated(tag("("), multispace0),
         parse_elements,
         terminated(tag(")"), multispace0),
-        terminated(tag("{"), multispace0),
-        parse_elements,
-        terminated(tag("}"), multispace0),
+        branch_block,
         opt(alt((else_if_exp, else_exp))),
     )
         .parse(s);
     match res {
-        Ok((s, (_if, _op, cond, _cp, _o, exp, _c, els))) => Ok((
+        Ok((s, (_if, _op, cond, _cp, exp, els))) => Ok((
             s,
             Lang::If {
                 condition: Box::new(cond),
@@ -999,6 +1297,12 @@ fn if_exp(s: Span) -> IResult<Span, Lang> {
 
 /// Parse a tag pattern with a variable binding in parentheses: `.Some(a)`
 fn tag_pattern_with_var(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = tag_pattern_with_var_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn tag_pattern_with_var_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         tag("."),
         pascal_case,
@@ -1024,6 +1328,12 @@ fn tag_pattern_with_var(s: Span) -> IResult<Span, Lang> {
 
 /// Parse a tag pattern without binding: `.None`
 fn tag_pattern_no_var(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = tag_pattern_no_var_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn tag_pattern_no_var_impl(s: Span) -> IResult<Span, Lang> {
     let res = (tag("."), pascal_case).parse(s);
     match res {
         Ok((s, (dot, (n, _h)))) => Ok((
@@ -1040,6 +1350,12 @@ fn tag_pattern_no_var(s: Span) -> IResult<Span, Lang> {
 
 /// Parse a wildcard pattern: `_`
 fn wildcard_pattern(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = wildcard_pattern_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn wildcard_pattern_impl(s: Span) -> IResult<Span, Lang> {
     let res = terminated(tag("_"), multispace0).parse(s);
     match res {
         Ok((s, underscore)) => Ok((
@@ -1057,6 +1373,12 @@ fn wildcard_pattern(s: Span) -> IResult<Span, Lang> {
 
 /// Parse a type pattern with a variable binding: `x as int`, `y as bool`, etc.
 fn type_pattern(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = type_pattern_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn type_pattern_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(variable_exp, multispace0),
         terminated(tag("as"), multispace1),
@@ -1078,11 +1400,18 @@ fn type_pattern(s: Span) -> IResult<Span, Lang> {
 
 /// Parse a match pattern: `.Some(a)`, `.None`, `x as int`, `:{nom: n}`, `:{a, b}`, `_`, or a variable
 fn match_pattern(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = match_pattern_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn match_pattern_impl(s: Span) -> IResult<Span, Lang> {
     terminated(
         alt((
             tag_pattern_with_var,
             tag_pattern_no_var,
             record,
+            keyword_positional_record_exp,
             tuple_exp,
             type_pattern,
             wildcard_pattern,
@@ -1103,7 +1432,7 @@ fn pattern_branch(s: Span) -> IResult<Span, (Lang, Box<Lang>)> {
     )
         .parse(s);
     match res {
-        Ok((s, (pat, _arr, lang, _vir))) => Ok((s, (pat, Box::new(lang)))),
+        Ok((s, (pat, _arr, lang, _vir))) => Ok((s, (pat, Box::new(as_block(lang))))),
         Err(r) => Err(r),
     }
 }
@@ -1111,6 +1440,12 @@ fn pattern_branch(s: Span) -> IResult<Span, (Lang, Box<Lang>)> {
 /// Parse a match expression with pattern matching:
 /// `match expr { .Some(a) => a, .None => 0, _ => default }`
 fn match_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = match_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn match_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("match"), multispace1),
         terminated(alt((scope, variable2)), multispace0),
@@ -1133,6 +1468,12 @@ fn match_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn tuple_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = tuple_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn tuple_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(alt((tag("list"), tag(":"))), multispace0),
         terminated(alt((tag("{"), tag("("))), multispace0),
@@ -1153,7 +1494,25 @@ pub fn tuple_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 fn int_or_var(s: Span) -> IResult<Span, Lang> {
-    alt((integer, variable2)).parse(s)
+    let (rest, mut lang) = int_or_var_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn int_or_var_impl(s: Span) -> IResult<Span, Lang> {
+    alt((integer, negated_variable, variable2)).parse(s)
+}
+
+/// `-n` as a range bound: R reads `-n:3` as `(-n):3`.
+fn negated_variable(s: Span) -> IResult<Span, Lang> {
+    let (s, (minus, value)) = (tag("-"), variable2).parse(s)?;
+    Ok((
+        s,
+        Lang::Neg {
+            value: Box::new(value),
+            help_data: minus.into(),
+        },
+    ))
 }
 
 fn create_range(params: &[Lang]) -> Lang {
@@ -1180,24 +1539,28 @@ fn create_range(params: &[Lang]) -> Lang {
 }
 
 fn range(s: Span) -> IResult<Span, Lang> {
-    let res = (
-        int_or_var,
-        tag(":"),
-        opt(terminated(int_or_var, tag(":"))),
-        int_or_var,
-    )
-        .parse(s);
+    let (rest, mut lang) = range_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn range_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (int_or_var, tag(":"), opt(terminated(int_or_var, tag(":"))), int_or_var).parse(s);
     //from_name().to_language()
     match res {
         Ok((s, (iv1, _sep, None, iv2))) => Ok((s, create_range(&[iv1.clone(), iv2.clone()]))),
-        Ok((s, (iv1, _sep, Some(iv0), iv2))) => {
-            Ok((s, create_range(&[iv1.clone(), iv2.clone(), iv0.clone()])))
-        }
+        Ok((s, (iv1, _sep, Some(iv0), iv2))) => Ok((s, create_range(&[iv1.clone(), iv2.clone(), iv0.clone()]))),
         Err(r) => Err(r),
     }
 }
 
 fn function_application2(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = function_application2_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn function_application2_impl(s: Span) -> IResult<Span, Lang> {
     let res = recognize(function_application).parse(s);
     match res {
         Ok((s, fun_app)) => Ok((
@@ -1212,6 +1575,12 @@ fn function_application2(s: Span) -> IResult<Span, Lang> {
 }
 
 fn dot_variable(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = dot_variable_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn dot_variable_impl(s: Span) -> IResult<Span, Lang> {
     let res = preceded(tag("."), variable2).parse(s);
     match res {
         Ok((
@@ -1259,6 +1628,12 @@ fn element_operator2(s: Span) -> IResult<Span, (Lang, Op)> {
 }
 
 fn vectorial_bloc(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = vectorial_bloc_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn vectorial_bloc_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(tag("@{"), multispace0),
         recognize(many1(element_operator2)),
@@ -1283,14 +1658,17 @@ fn vectorial_bloc(s: Span) -> IResult<Span, Lang> {
 /// trying this combinator first and falling back to `lambda` on failure
 /// (via the `alt()` in `single_element`) disambiguates the two unambiguously.
 fn partial_application(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = partial_application_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn partial_application_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         tag("\\"),
         variable2,
         terminated(tag("("), multispace0),
-        many0(terminated(
-            key_value,
-            terminated(opt(tag(",")), multispace0),
-        )),
+        many0(terminated(key_value, terminated(opt(tag(",")), multispace0))),
         terminated(tag(")"), multispace0),
     )
         .parse(s);
@@ -1318,6 +1696,12 @@ fn partial_application(s: Span) -> IResult<Span, Lang> {
 /// `argument_val`'s grammar (same as `constructor_call`), so `:` or `=` both
 /// work as the field separator.
 fn partial_constructor_application(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = partial_constructor_application_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn partial_constructor_application_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         tag("\\"),
         pascal_case,
@@ -1356,20 +1740,41 @@ fn partial_constructor_application(s: Span) -> IResult<Span, Lang> {
 }
 
 fn lambda(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = lambda_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn lambda_parameter(s: Span) -> IResult<Span, Lang> {
+    let (s, ((mut parameter, _), annotation)) = (
+        terminated(variable, multispace0),
+        opt(preceded(terminated(tag(":"), multispace0), ltype)),
+    )
+        .parse(s)?;
+    if let (Some(annotation), Lang::Variable { related_type, .. }) = (annotation, &mut parameter) {
+        *related_type = annotation;
+    }
+    Ok((s, parameter))
+}
+
+fn lambda_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         tag("\\"),
         terminated(tag("("), multispace0),
-        many0(terminated(variable, opt((tag(","), multispace0)))),
+        many0(terminated(
+            lambda_parameter,
+            (multispace0, opt((tag(","), multispace0))),
+        )),
         terminated(tag(")"), multispace0),
         parse_elements,
     )
         .parse(s);
     match res {
-        Ok((s, (start, _, v, _, body))) => Ok((
+        Ok((s, (start, _, parameters, _, body))) => Ok((
             s,
             Lang::Lambda {
-                parameters: v.iter().map(|(var, _)| var).cloned().collect(),
-                body: Box::new(body.clone()),
+                parameters,
+                body: Box::new(as_block(body)),
                 help_data: start.into(),
             },
         )),
@@ -1378,6 +1783,12 @@ fn lambda(s: Span) -> IResult<Span, Lang> {
 }
 
 fn not_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = not_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn not_exp_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         tag("!"),
         alt((
@@ -1393,6 +1804,7 @@ fn not_exp(s: Span) -> IResult<Span, Lang> {
             dotdotdot,
             vector,
             record,
+            keyword_positional_record_exp,
             r_function,
             function,
             tuple_exp,
@@ -1416,11 +1828,73 @@ fn not_exp(s: Span) -> IResult<Span, Lang> {
     }
 }
 
+fn neg_exp(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = neg_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+/// Unary minus on a non-literal: `-x`, `-(a + b)`, `-f(x)`, `-r$a`. As in R it
+/// binds tighter than every binary operator but `$`, `::` and `.`, so the
+/// operand takes its field accesses and method calls along. Negative literals
+/// are left to `number`/`integer`, tried first.
+fn neg_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let (s, minus) = terminated(tag("-"), multispace0).parse(s)?;
+    let (s, first) = alt((
+        neg_exp,
+        array_variant,
+        function_application,
+        array_indexing,
+        variable2,
+        scope,
+        array,
+        number,
+        integer,
+    ))
+    .parse(s)?;
+    let (s, accesses) = many0(pair(
+        verify(element_operator_token, |t| {
+            matches!(t, LangToken::Operator(Op::Dollar(_) | Op::Dot(_)))
+        }),
+        single_element_token,
+    ))
+    .parse(s)?;
+    let mut tokens = vec![LangToken::Expression(first)];
+    for (op, member) in accesses {
+        tokens.push(op);
+        tokens.push(member);
+    }
+    let value = if tokens.len() == 1 {
+        tokens.remove(0).into()
+    } else {
+        VectorPriority::from(tokens).run()
+    };
+    Ok((
+        s,
+        Lang::Neg {
+            value: Box::new(value),
+            help_data: minus.into(),
+        },
+    ))
+}
+
 fn array_variant(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = array_variant_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn array_variant_impl(s: Span) -> IResult<Span, Lang> {
     alt((vector, sequence)).parse(s)
 }
 
 fn js_block(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = js_block_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn js_block_impl(s: Span) -> IResult<Span, Lang> {
     let res = (terminated(tag("JS"), multispace0), scope).parse(s);
 
     match res {
@@ -1430,15 +1904,23 @@ fn js_block(s: Span) -> IResult<Span, Lang> {
 }
 
 fn primitive(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = primitive_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn primitive_impl(s: Span) -> IResult<Span, Lang> {
     alt((null_value, na_value, boolean, number, integer, chars)).parse(s)
 }
 
 pub fn return_exp(s: Span) -> IResult<Span, Lang> {
-    let res = terminated(
-        delimited(tag("return "), parse_elements, tag(";")),
-        multispace0,
-    )
-    .parse(s);
+    let (rest, mut lang) = return_exp_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn return_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let res = terminated(delimited(tag("return "), parse_elements, tag(";")), multispace0).parse(s);
     match res {
         Ok((s, el)) => Ok((
             s,
@@ -1452,6 +1934,13 @@ pub fn return_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn break_exp(s: Span) -> IResult<Span, Vec<Lang>> {
+    let (rest, mut v) = break_exp_impl(s)?;
+    let end = rest.location_offset();
+    v.iter_mut().for_each(|lang| lang.set_help_data_end(end));
+    Ok((rest, v))
+}
+
+fn break_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
     let res = tag("break;").parse(s);
     match res {
         Ok((s, el)) => Ok((s, vec![Lang::Break(el.into())])),
@@ -1460,6 +1949,13 @@ pub fn break_exp(s: Span) -> IResult<Span, Vec<Lang>> {
 }
 
 pub fn next_exp(s: Span) -> IResult<Span, Vec<Lang>> {
+    let (rest, mut v) = next_exp_impl(s)?;
+    let end = rest.location_offset();
+    v.iter_mut().for_each(|lang| lang.set_help_data_end(end));
+    Ok((rest, v))
+}
+
+fn next_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
     let res = tag("next;").parse(s);
     match res {
         Ok((s, el)) => Ok((s, vec![Lang::Next(el.into())])),
@@ -1469,6 +1965,12 @@ pub fn next_exp(s: Span) -> IResult<Span, Vec<Lang>> {
 
 // main
 pub fn single_element(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = single_element_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn single_element_impl(s: Span) -> IResult<Span, Lang> {
     alt((
         alt((
             not_exp,
@@ -1479,6 +1981,7 @@ pub fn single_element(s: Span) -> IResult<Span, Lang> {
             partial_constructor_application,
             lambda,
             primitive,
+            neg_exp,
             js_block,
             return_exp,
             match_exp,
@@ -1491,14 +1994,16 @@ pub fn single_element(s: Span) -> IResult<Span, Lang> {
             array_constructor_call,
             constructor_call,
             record,
+            keyword_positional_record_exp,
             r_function,
+            r_block,
             extern_block,
             function,
             tuple_exp,
             function_application,
             array_indexing,
             variable2,
-            scope,
+            value_block,
             array,
         )),
     ))
@@ -1506,13 +2011,16 @@ pub fn single_element(s: Span) -> IResult<Span, Lang> {
 }
 
 pub fn scope(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = scope_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn scope_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         terminated(alt((tag("("), tag("{"))), multispace0),
         opt(base_parse),
-        terminated(
-            preceded(multispace0, alt((tag(")"), tag("}")))),
-            multispace0,
-        ),
+        terminated(preceded(multispace0, alt((tag(")"), tag("}")))), multispace0),
     )
         .parse(s);
     match res {
@@ -1541,9 +2049,22 @@ pub fn scope(s: Span) -> IResult<Span, Lang> {
     }
 }
 
+/// `x..f()` / `r..a`: a hidden name right after the UFCS/field `.` reads as
+/// the `..` spread token. Reported (S019) but recovered as `x.(.f)()` — the
+/// spelling to suggest is `x.__f()` (`__` → `.` in R) or `x |> .f()`.
+fn starts_with_hidden_name(s: &Span) -> bool {
+    let mut chars = s.fragment().chars();
+    chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+}
+
 fn element_operator_token(s: Span) -> IResult<Span, LangToken> {
     match op.parse(s) {
-        Ok((s, op)) => Ok((s, LangToken::Operator(op))),
+        Ok((s, op)) => {
+            if matches!(op, Op::Dot(_)) && starts_with_hidden_name(&s) {
+                push_parse_error_once(SyntaxError::HiddenNameAfterDot(s.clone().into()));
+            }
+            Ok((s, LangToken::Operator(op)))
+        }
         Err(r) => Err(r),
     }
 }
@@ -1563,18 +2084,87 @@ fn as_excl_operator_token(s: Span) -> IResult<Span, LangToken> {
     }
 }
 
-pub fn elements(s: Span) -> IResult<Span, Lang> {
-    let res = many1(alt((
-        as_excl_operator_token,
-        single_element_token,
-        element_operator_token,
-    )))
-    .parse(s);
+/// Recovers a stray `=` used where `==` was meant (`if (a = b)`). Only tried
+/// after `element_operator_token` has already failed at this position —
+/// `op()`'s `bool_op` matches the two-char `==`/`!=`/`<=`/`>=` tags first, so
+/// this never fires on a genuine comparison operator, only on a lone `=`.
+/// `not(char('>'))` keeps it from swallowing the `=` of a match arm's `=>`
+/// separator (`pattern_branch` in this file).
+///
+/// Deliberately NOT added to the shared `op()` primitive in `operators.rs`:
+/// `op()` is also called by the *type* grammar
+/// (`types.rs::index_operator`/`compute_operators`, for `type Combined <- A +
+/// B;`), which sits directly in front of a default parameter's `= value`
+/// separator (`greeting: char = "Hello"`) — recovering `=` there panics
+/// `compute_operators` on the unhandled `Op::Eq` combination (see the long
+/// comment on `op()`). Living here instead means the recovery only applies
+/// inside `elements()`'s expression-continuation loop, which the type
+/// grammar never calls.
+fn single_equals_recovery_token(s: Span) -> IResult<Span, LangToken> {
+    let res = terminated(terminated(recognize(char('=')), not(char('>'))), multispace0).parse(s);
     match res {
-        Ok((s, v)) => {
-            if v.len() == 1 {
-                Ok((s, v[0].clone().into()))
+        Ok((s, eq)) => {
+            push_parse_error(SyntaxError::SingleEqualsComparison(eq.clone().into()));
+            Ok((s, LangToken::Operator(Op::Eq(eq.into()))))
+        }
+        Err(r) => Err(r),
+    }
+}
+
+// `many1(alt((as_excl_operator_token, single_element_token, element_operator_token)))`
+// used to gather tokens with no alternation constraint: two `single_element_token`s in a
+// row (no operator between them) were silently accepted into the token vec. When the source
+// omits a `;` between two statements (`let a <- fn(...){...}` directly followed by
+// `let b <- ...`), the next statement's `let`/identifier tokens got vacuumed up as bogus
+// trailing `Expression` tokens here (nothing in `variable_exp` excludes keywords), advancing
+// the parse position across the whole next statement. `VectorPriority::run_helper`
+// (operation_priority.rs) then silently drops any token vec tail that isn't a well-formed
+// `Op Expression` pair — so the swallowed statement vanished from the AST with no parse
+// error anywhere (see cases/0012). Requiring strict `E (Op E)*` alternation here means a
+// stray non-operator after a complete expression makes `many0` stop *without* consuming
+// input, leaving the next statement for the caller to parse normally instead of eating it.
+fn operator_like_token(s: Span) -> IResult<Span, LangToken> {
+    alt((
+        as_excl_operator_token,
+        element_operator_token,
+        single_equals_recovery_token,
+    ))
+    .parse(s)
+}
+
+/// `<-` in operator position is an assignment the statement parsers did not
+/// take (`x[["k"]] <- v`), never `<` and a unary minus: reading it as `x < -v`
+/// would silently turn the assignment into a comparison. `x <-2`, with a
+/// literal glued to the sign, stays a comparison.
+fn stray_assignment(s: Span) -> IResult<Span, Span> {
+    terminated(tag("<-"), not(digit1)).parse(s)
+}
+
+pub fn elements(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = elements_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn elements_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (
+        single_element_token,
+        many0(preceded(
+            not(stray_assignment),
+            pair(operator_like_token, single_element_token),
+        )),
+    )
+        .parse(s);
+    match res {
+        Ok((s, (first, rest))) => {
+            if rest.is_empty() {
+                Ok((s, first.into()))
             } else {
+                let mut v = vec![first];
+                for (op, ex) in rest {
+                    v.push(op);
+                    v.push(ex);
+                }
                 Ok((s, VectorPriority::from(v).run()))
             }
         }
@@ -1584,6 +2174,12 @@ pub fn elements(s: Span) -> IResult<Span, Lang> {
 
 // main
 pub fn parse_elements(s: Span) -> IResult<Span, Lang> {
+    let (rest, mut lang) = parse_elements_impl(s)?;
+    lang.set_help_data_end(rest.location_offset());
+    Ok((rest, lang))
+}
+
+fn parse_elements_impl(s: Span) -> IResult<Span, Lang> {
     alt((vectorial_bloc, elements)).parse(s)
 }
 
@@ -1595,10 +2191,7 @@ mod tests {
     #[test]
     fn test_extern_block_parse() {
         let res = r##"extern (x: int, y: char) -> char r#"paste0(x, y)"#"##.parse::<Lang>();
-        println!(
-            "extern_block parse: {:?}",
-            res.as_ref().map(|l| l.simple_print())
-        );
+        println!("extern_block parse: {:?}", res.as_ref().map(|l| l.simple_print()));
         assert!(res.is_ok(), "extern_block should parse successfully");
         assert!(
             matches!(res.unwrap(), Lang::ExternBlock { .. }),
@@ -1609,12 +2202,37 @@ mod tests {
     #[test]
     fn test_extern_block_no_params_parse() {
         let res = r##"extern () -> int r#"42L"#"##.parse::<Lang>();
-        println!(
-            "extern_block no-params: {:?}",
-            res.as_ref().map(|l| l.simple_print())
-        );
+        println!("extern_block no-params: {:?}", res.as_ref().map(|l| l.simple_print()));
         assert!(res.is_ok(), "extern_block no-params should parse");
         assert!(matches!(res.unwrap(), Lang::ExternBlock { .. }));
+    }
+
+    #[test]
+    fn test_r_block_parse() {
+        let res = "R { sum(c(1,2,3)) }".parse::<Lang>();
+        assert!(res.is_ok(), "r_block should parse successfully");
+        match res.unwrap() {
+            Lang::RBlock { value, .. } => assert_eq!(value, "{ sum(c(1,2,3)) }"),
+            other => panic!("expected RBlock, got {}", other.simple_print()),
+        }
+    }
+
+    #[test]
+    fn test_r_block_multiline_with_pipe() {
+        // Real R-only syntax (`%>%`) has no TypR equivalent and would break
+        // `@{...}@` (which re-lexes as TypR elements) — `R { ... }` must
+        // accept it verbatim, brace-balanced, across multiple lines.
+        let src = "R {\n  df %>%\n    filter(x > 1) %>%\n    mutate(z = if (y) { 1 } else { 2 })\n}";
+        let res = src.parse::<Lang>();
+        assert!(res.is_ok(), "multiline r_block with nested braces should parse");
+        assert!(matches!(res.unwrap(), Lang::RBlock { .. }));
+    }
+
+    #[test]
+    fn test_r_block_transpiles_to_bare_r_block() {
+        let fp = FluentParser::new().push("R { 1 + 2 }").run();
+        let r_code = fp.get_r_code().iter().cloned().collect::<Vec<_>>().join("\n");
+        assert_eq!(r_code.trim(), "{ 1 + 2 }");
     }
 
     #[test]
@@ -1630,6 +2248,25 @@ mod tests {
         assert_eq!(decode_escapes(r"it\'s"), "it's");
         assert_eq!(decode_escapes(r"a\\b"), r"a\b");
         assert_eq!(decode_escapes(r"line1\nline2"), "line1\nline2");
+    }
+
+    #[test]
+    fn test_backslash_escapes_parse_in_string_literals() {
+        // `"\n"`/`"\t"`/`"\\"` must parse as string literals, not fail the
+        // whole statement (historically only `\"`/`\'` were accepted after a
+        // backslash, so `cat("a", "\n")` broke the surrounding parse).
+        for (src, expected) in [
+            (r#""\n""#, "\n"),
+            (r#""\t""#, "\t"),
+            (r#""a\\b""#, r"a\b"),
+            (r#"'\n'"#, "\n"),
+            (r#""line1\nline2""#, "line1\nline2"),
+        ] {
+            match src.parse::<Lang>() {
+                Ok(Lang::Char { value, .. }) => assert_eq!(value, expected, "wrong decoded value for {src}"),
+                other => panic!("expected Lang::Char for {src}, got {:?}", other),
+            }
+        }
     }
 
     #[test]
@@ -1656,6 +2293,23 @@ mod tests {
     fn test_variable1() {
         let res = variable_exp("hello".into()).unwrap().1 .0;
         assert_eq!(res, "hello", "Should return the variable name 'hello'");
+    }
+
+    #[test]
+    fn test_hidden_variable_never_takes_a_tag_or_spread() {
+        assert_eq!(variable_exp(".helper".into()).unwrap().1 .0, ".helper");
+        assert_eq!(variable_exp("__helper".into()).unwrap().1 .0, ".helper");
+        assert_eq!(variable_exp("as__character".into()).unwrap().1 .0, "as__character");
+        assert!(variable_exp(".Some".into()).is_err());
+        assert!(variable_exp("..x".into()).is_err());
+        assert!(variable_exp(".5".into()).is_err());
+    }
+
+    #[test]
+    fn test_record_field_names_accept_underscore_and_hidden() {
+        for (src, field) in [("a_b = 1", "a_b"), (".c = 2", ".c"), ("Name = 3", "Name")] {
+            assert_eq!(argument_val(src.into()).unwrap().1 .0, field);
+        }
     }
 
     #[test]
@@ -1892,10 +2546,7 @@ mod tests {
         let input = ".Some(a)";
         let res = tag_pattern_with_var(input.into()).unwrap().1;
         assert_eq!(res.simple_print(), "Tag");
-        if let Lang::Tag {
-            name, value: inner, ..
-        } = &res
-        {
+        if let Lang::Tag { name, value: inner, .. } = &res {
             assert_eq!(name, "Some");
             assert_eq!(inner.simple_print(), "Variable(a)");
         } else {
@@ -1908,10 +2559,7 @@ mod tests {
         let input = ".None ";
         let res = tag_pattern_no_var(input.into()).unwrap().1;
         assert_eq!(res.simple_print(), "Tag");
-        if let Lang::Tag {
-            name, value: inner, ..
-        } = &res
-        {
+        if let Lang::Tag { name, value: inner, .. } = &res {
             assert_eq!(name, "None");
             assert_eq!(inner.simple_print(), "Empty");
         } else {
@@ -1946,8 +2594,7 @@ mod tests {
             "Should parse 'x as int' as TypePattern"
         );
         if let Lang::TypePattern {
-            variable_name: name,
-            ..
+            variable_name: name, ..
         } = &res
         {
             assert_eq!(name, "x");
@@ -1961,8 +2608,7 @@ mod tests {
         let input = "y as bool ";
         let res = type_pattern(input.into()).unwrap().1;
         if let Lang::TypePattern {
-            variable_name: name,
-            ..
+            variable_name: name, ..
         } = &res
         {
             assert_eq!(name, "y");
@@ -1976,8 +2622,7 @@ mod tests {
         let input = "val as num ";
         let res = type_pattern(input.into()).unwrap().1;
         if let Lang::TypePattern {
-            variable_name: name,
-            ..
+            variable_name: name, ..
         } = &res
         {
             assert_eq!(name, "val");
@@ -1991,8 +2636,7 @@ mod tests {
         let input = "s as char ";
         let res = type_pattern(input.into()).unwrap().1;
         if let Lang::TypePattern {
-            variable_name: name,
-            ..
+            variable_name: name, ..
         } = &res
         {
             assert_eq!(name, "s");
@@ -2056,11 +2700,7 @@ mod tests {
     fn test_record_pattern_colon_syntax() {
         let input = ":{nom: n, age: a} ";
         let res = match_pattern(input.into()).unwrap().1;
-        assert_eq!(
-            res.simple_print(),
-            "Record",
-            "Should parse record pattern as Record"
-        );
+        assert_eq!(res.simple_print(), "Record", "Should parse record pattern as Record");
         if let Lang::List { value: fields, .. } = &res {
             assert_eq!(fields.len(), 2);
             assert_eq!(fields[0].get_argument(), "nom");
@@ -2156,10 +2796,7 @@ mod tests {
         let input = ":{a, b, c} ";
         let res = match_pattern(input.into()).unwrap().1;
         assert_eq!(res.simple_print(), "Tuple");
-        if let Lang::Tuple {
-            value: elements, ..
-        } = &res
-        {
+        if let Lang::Tuple { value: elements, .. } = &res {
             assert_eq!(elements.len(), 3);
         } else {
             panic!("Expected Tuple variant");
@@ -2171,10 +2808,7 @@ mod tests {
         let input = "list(a, b, c) ";
         let res = match_pattern(input.into()).unwrap().1;
         assert_eq!(res.simple_print(), "Tuple");
-        if let Lang::Tuple {
-            value: elements, ..
-        } = &res
-        {
+        if let Lang::Tuple { value: elements, .. } = &res {
             assert_eq!(elements.len(), 3);
         } else {
             panic!("Expected Tuple variant");
@@ -2186,10 +2820,7 @@ mod tests {
         let input = ":{x, y} ";
         let res = match_pattern(input.into()).unwrap().1;
         assert_eq!(res.simple_print(), "Tuple");
-        if let Lang::Tuple {
-            value: elements, ..
-        } = &res
-        {
+        if let Lang::Tuple { value: elements, .. } = &res {
             assert_eq!(elements.len(), 2);
         } else {
             panic!("Expected Tuple variant");
@@ -2283,8 +2914,7 @@ mod tests {
         let res = base_parse(input.into());
         println!(
             "base_parse result: {:?}",
-            res.as_ref()
-                .map(|(r, v): &(_, Vec<_>)| (*r.fragment(), v.len()))
+            res.as_ref().map(|(r, v): &(_, Vec<_>)| (*r.fragment(), v.len()))
         );
         assert!(res.is_ok());
         let (remaining, elems) = res.unwrap();
@@ -2330,11 +2960,7 @@ mod tests {
         let input = ":{ name: name, attack: attack, health: health }";
         let res = record(input.into());
         match &res {
-            Ok((remaining, lang)) => println!(
-                "record OK: {}, remaining: {:?}",
-                lang.simple_print(),
-                **remaining
-            ),
+            Ok((remaining, lang)) => println!("record OK: {}, remaining: {:?}", lang.simple_print(), **remaining),
             Err(e) => println!("record FAILED: {:?}", e),
         }
         assert!(res.is_ok(), "record should succeed");
@@ -2346,9 +2972,7 @@ mod tests {
             .expect("Should parse module constructor call");
         match lang {
             Lang::ConstructorCall {
-                module_path,
-                type_name,
-                ..
+                module_path, type_name, ..
             } => {
                 assert_eq!(module_path, vec!["person".to_string()]);
                 assert_eq!(type_name, "Person");
@@ -2410,8 +3034,7 @@ mod tests {
 
     #[test]
     fn test_record_literal_spread_parsing() {
-        let (_, lang) =
-            record(":{ ...x, a = 1 }".into()).expect("Should parse record literal with spread");
+        let (_, lang) = record(":{ ...x, a = 1 }".into()).expect("Should parse record literal with spread");
         match lang {
             Lang::List { value, spreads, .. } => {
                 assert_eq!(value.len(), 1);
@@ -2425,8 +3048,8 @@ mod tests {
 
     #[test]
     fn test_record_literal_multiple_spreads_parsing() {
-        let (_, lang) = record(":{ ...x, ...y, a = 1 }".into())
-            .expect("Should parse record literal with multiple spreads");
+        let (_, lang) =
+            record(":{ ...x, ...y, a = 1 }".into()).expect("Should parse record literal with multiple spreads");
         match lang {
             Lang::List { value, spreads, .. } => {
                 assert_eq!(value.len(), 1);
@@ -2438,8 +3061,7 @@ mod tests {
 
     #[test]
     fn test_record_literal_bare_spread_parsing() {
-        let (_, lang) =
-            record(":{ ...x }".into()).expect("Should parse record literal with bare spread");
+        let (_, lang) = record(":{ ...x }".into()).expect("Should parse record literal with bare spread");
         match lang {
             Lang::List { value, spreads, .. } => {
                 assert!(value.is_empty());
@@ -2447,5 +3069,65 @@ mod tests {
             }
             other => panic!("Expected Lang::List, got: {}", other.simple_print()),
         }
+    }
+
+    fn neg_operand(src: &str) -> Lang {
+        let (rest, lang) = parse_elements(src.into()).unwrap_or_else(|_| panic!("{src} should parse"));
+        assert_eq!(*rest.fragment(), "", "{src} should be consumed whole");
+        match lang {
+            Lang::Neg { value, .. } => *value,
+            other => panic!("{src}: expected Lang::Neg, got {}", other.simple_print()),
+        }
+    }
+
+    #[test]
+    fn test_unary_minus_operands() {
+        assert!(matches!(neg_operand("-x"), Lang::Variable { .. }));
+        assert!(matches!(neg_operand("-(x1 + x2)"), Lang::Scope { .. }));
+        assert!(matches!(neg_operand("-f(x)"), Lang::FunctionApp { .. }));
+        assert!(matches!(neg_operand("- -x"), Lang::Neg { .. }));
+        // Field accesses and method calls belong to the operand.
+        assert!(matches!(neg_operand("-r$a"), Lang::Operator { .. }));
+        assert!(matches!(neg_operand("-x.f()"), Lang::Operator { .. }));
+    }
+
+    #[test]
+    fn test_unary_minus_binds_tighter_than_arithmetic() {
+        // `Lang::Operator` stores the left operand in `rhs`.
+        let (_, lang) = parse_elements("-a * b".into()).unwrap();
+        assert!(matches!(lang, Lang::Operator { operator: Op::Mul(_), rhs, .. } if matches!(*rhs, Lang::Neg { .. })));
+        let (_, lang) = parse_elements("a - -b".into()).unwrap();
+        assert!(matches!(lang, Lang::Operator { operator: Op::Minus(_), lhs, .. } if matches!(*lhs, Lang::Neg { .. })));
+    }
+
+    #[test]
+    fn test_minus_literal_and_subtraction_are_unchanged() {
+        let (_, lang) = parse_elements("-2".into()).unwrap();
+        assert!(matches!(lang, Lang::Integer { value: -2, .. }));
+        let (_, lang) = parse_elements("a -b".into()).unwrap();
+        assert!(matches!(
+            lang,
+            Lang::Operator {
+                operator: Op::Minus(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_arrow_is_not_less_than_unary_minus() {
+        for src in ["x[[\"k\"]] <- v", "x <- (a + b)", "x <-v"] {
+            let (rest, lang) = parse_elements(src.into()).unwrap();
+            assert!(rest.fragment().starts_with("<-"), "{src}: `<-` must be left unread");
+            assert!(!matches!(lang, Lang::Operator { .. }), "{src}");
+        }
+        let (_, lang) = parse_elements("x < -v".into()).unwrap();
+        assert!(matches!(
+            lang,
+            Lang::Operator {
+                operator: Op::LesserThan(_),
+                ..
+            }
+        ));
     }
 }

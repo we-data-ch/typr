@@ -1,0 +1,23 @@
+@pub
+type Coords <- [2, int];
+
+@pub
+let default <- fn(): Coords {
+	[0, 0]
+};
+
+@pub
+let right <- [1, 0];
+
+@pub
+let move <- fn(self: Coords, other: Coords): Coords {
+	self + other
+};
+
+Test {
+	test_that("non-method members are visible in tests", {
+		let center <- default();
+
+		center.move(right);
+	});
+}

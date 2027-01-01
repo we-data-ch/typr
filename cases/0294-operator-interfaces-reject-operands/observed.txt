@@ -1,0 +1,65 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (12 ms)
+  Type checking... failed
+  × Type error: No signature of function 'plus' matches this call.
+   ╭─[TypR/main.ty:5:14]
+ 4 │ 
+ 5 │ let mixed <- plus(1, "x");
+   ·              ──┬─
+   ·                ╰── Called with 2 argument(s): (1, "x")
+ 6 │ let words <- muladd("x", "y");
+   ╰────
+  help: 'plus' exists but none of its signature(s) accepts these arguments:
+            (Add@A, Add@A) -> Add@A
+
+  × Type error: No signature of function 'muladd' matches this call.
+   ╭─[TypR/main.ty:6:14]
+ 5 │ let mixed <- plus(1, "x");
+ 6 │ let words <- muladd("x", "y");
+   ·              ───┬──
+   ·                 ╰── Called with 2 argument(s): ("x", "y")
+ 7 │ let half <- double(1.5);
+   ╰────
+  help: 'muladd' exists but none of its signature(s) accepts these arguments:
+            (Add & Mul@A, Add & Mul@A) -> Add & Mul@A
+
+  × Type error: No signature of function 'double' matches this call.
+   ╭─[TypR/main.ty:7:13]
+ 6 │ let words <- muladd("x", "y");
+ 7 │ let half <- double(1.5);
+   ·             ───┬──
+   ·                ╰── Called with 1 argument(s): (1.5)
+ 8 │ let texts <- reduce(["x", "y"], muladd);
+   ╰────
+  help: 'double' exists but none of its signature(s) accepts these arguments:
+            (int) -> int
+
+  × Type error: No signature of function 'reduce' matches this call.
+   ╭─[TypR/main.ty:8:14]
+ 7 │ let half <- double(1.5);
+ 8 │ let texts <- reduce(["x", "y"], muladd);
+   ·              ───┬──
+   ·                 ╰── Called with 2 argument(s): ([2, char], fn(a: Add & Mul@A, b: Add & Mul@A) -> Add & Mul@A)
+ 9 │ let scaled <- map([1.5, 2.5], { a * 2 });
+   ╰────
+  help: 'reduce' exists but none of its signature(s) accepts these arguments:
+            ([#N, T], fn(a: T, b: T) -> T) -> T
+
+  × Type error: No signature of function '`*`' matches this call.
+   ╭─[TypR/main.ty:9:33]
+ 8 │ let texts <- reduce(["x", "y"], muladd);
+ 9 │ let scaled <- map([1.5, 2.5], { a * 2 });
+   ·                                 ─┬─
+   ·                                  ╰── Called with 2 argument(s): (num, 2)
+   ╰────
+  help: '`*`' exists but none of its signature(s) accepts these arguments:
+            (int, int) -> int
+            (num, num) -> num
+
+
+
+## R généré
+

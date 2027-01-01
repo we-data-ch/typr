@@ -1,0 +1,9 @@
+\name{render}
+\alias{render}
+\title{render}
+\description{render}
+\usage{render(self)}
+\arguments{
+  \item{self}{\link{Scene}}
+}
+\value{\link{StoryBoard}}

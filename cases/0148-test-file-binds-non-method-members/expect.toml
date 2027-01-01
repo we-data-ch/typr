@@ -1,0 +1,8 @@
+# `default` (no parameter) and `right` (value) are not S3 methods: they live only in
+# the module env, so the test file must bind them from `coords$.test_<name>`.
+[[rule]]
+file = "tests/testthat/test-coords.R"
+must_contain = "default <- coords$`.test_default`"
+[[rule]]
+file = "tests/testthat/test-coords.R"
+must_contain = "right <- coords$`.test_right`"

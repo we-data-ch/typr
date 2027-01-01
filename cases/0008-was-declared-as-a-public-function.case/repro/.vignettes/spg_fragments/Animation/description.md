@@ -1,0 +1,1 @@
+Data to store what animation to apply

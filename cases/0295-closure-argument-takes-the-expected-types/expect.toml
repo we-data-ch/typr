@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_contain = "implicit 3"
+[[rule]]
+file = "@run"
+must_contain = "field 4"
+[[rule]]
+file = "@run"
+must_contain = "annotated 5"
+[[rule]]
+file = "@run"
+must_contain = "named 6"
+[[rule]]
+file = "@run"
+must_contain = "captured 7"
+[[rule]]
+file = "@run"
+must_contain = "picked 8"
+[[rule]]
+file = "@run"
+must_contain = "second 13"
+[[rule]]
+file = "@run"
+must_contain = "bounded 7"

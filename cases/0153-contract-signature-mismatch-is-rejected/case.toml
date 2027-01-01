@@ -1,0 +1,8 @@
+title = "a definition that differs from its contract signature is rejected"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2026-12-03"
+origin = "perso"
+checked = false
+tags = ["conformance", "contract"]

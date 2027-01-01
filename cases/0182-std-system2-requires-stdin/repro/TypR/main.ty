@@ -1,0 +1,2 @@
+@system2: (Any, Any, stdout: Any) -> Any;
+print(system2("echo", "hi", stdout = true));

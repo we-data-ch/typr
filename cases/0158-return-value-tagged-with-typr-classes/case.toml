@@ -1,0 +1,8 @@
+title = "Toute valeur retournée par une fonction TypR reçoit les classes `State`/`Any`/`None`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

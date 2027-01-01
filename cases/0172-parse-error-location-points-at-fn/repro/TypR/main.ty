@@ -1,0 +1,5 @@
+let a <- fn(x: int): int {
+  let y <- 1;
+  let z <- ;
+  y
+};

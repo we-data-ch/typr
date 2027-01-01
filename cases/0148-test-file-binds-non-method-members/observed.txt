@@ -1,0 +1,3 @@
+ERROR: 'test-coords.R:3:1' ------------------------
+Error in `default()`: impossible de trouver la fonction "default"
+[ FAIL 1 | WARN 0 | SKIP 0 | PASS 0 ]

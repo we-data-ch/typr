@@ -1,0 +1,8 @@
+title = "Appeler un paramètre `f: Any` échoue (« Function f not defined in this scope »)"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

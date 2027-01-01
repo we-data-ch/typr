@@ -1,0 +1,1 @@
+true_move(self, direction, duration)

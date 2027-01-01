@@ -7,10 +7,9 @@
 //! - Package management
 
 use crate::cache;
-use crate::engine::{
-    parse_code, parse_code_from_str, parse_code_with_info, write_std_for_type_checking,
-};
+use crate::engine::{parse_code, parse_code_from_str, parse_code_with_info, write_std_for_type_checking};
 use crate::progress::Step;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -19,10 +18,18 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use typr_core::components::context::config::Environment;
+use typr_core::components::context::config::Target;
 use typr_core::components::context::Context;
+use typr_core::components::error_message::help_data::HelpData;
+use typr_core::components::error_message::help_message::ErrorMsg;
+use typr_core::components::error_message::syntax_error::SyntaxError;
+use typr_core::components::language::r_name_string;
 use typr_core::components::language::var::Var;
 use typr_core::components::language::Lang;
 use typr_core::components::r#type::type_system::TypeSystem;
+use typr_core::processes::rust_backend::Platform;
+use typr_core::processes::schema::export_schema;
+use typr_core::processes::schema::{Literal, Node, Range, Refine};
 use typr_core::processes::spg::build_spg_from_items;
 use typr_core::processes::spg::model::{NodePayload, Spg, Visibility};
 use typr_core::processes::type_checking::type_checker::TypeChecker;
@@ -44,6 +51,148 @@ fn print_step(title: &str) {
     println!("{}", "─".repeat(60));
 }
 
+/// Prints every syntax error collected while parsing (entry file + every
+/// imported module), and reports whether any of them represents code
+/// silently dropped from the AST (`SyntaxError::UnknownElement`) or a
+/// forbidden-outright construct (`SyntaxError::SingleLetterTypeName`,
+/// `SyntaxError::KeywordRecordPositionalElements`) — the only kinds serious
+/// enough to abort the pipeline. Everything else (forgotten semicolons, `//`
+/// comments, `let`/`type` mixups, ...) is fully recovered by the parser
+/// already and is only printed as a heads-up.
+///
+/// Previously these were parsed and thrown away entirely by
+/// `engine::parse_code`/`parse_code_with_info`/`parse_code_from_str` — a
+/// stray `//` comment or any other unparseable trailing statement could
+/// silently vanish from a build with zero indication anything was wrong.
+///
+/// `SingleLetterTypeName` is fatal rather than a warning even though the
+/// parser now recovers a full `Lang::Alias` for it: a single-letter alias
+/// name (`type A <- ...;`) was never usable before this recovery existed (it
+/// silently collapsed to nothing), and it collides with the single-uppercase-
+/// letter convention reserved for generics — so there is no working project
+/// that failing here could break, and letting it through as a mere warning
+/// risks confusing generic-collision bugs downstream.
+///
+/// `KeywordRecordPositionalElements` (P3 of the syntax-safety plan) is fatal
+/// for the same reason, not legalized: `list{1, 2, 3}` used to silently
+/// become a positional tuple (indistinguishable from a typo of `list{ x = 1,
+/// y = 2 }`) while `record{1, 2, 3}`/`object{1, 2, 3}` misparsed even more
+/// confusingly (bare identifier + dangling `{...}`). A repo-wide grep found
+/// no existing project relying on the brace-positional form — `list(...)`
+/// (parens) remains the working, unaffected way to build positional tuples.
+///
+/// `TupleDestructureArityMismatch` (T1 of the type-checking edge-case audit)
+/// is fatal too: under-binding (`let :{a, b} <- :{1, 2, 3};`) used to drop
+/// the extra element with zero diagnostic anywhere, and over-binding fell
+/// through to a generic, badly-localized `Unknown element` error pointing at
+/// `std.ty` instead of the user's file — neither is a state any working
+/// project depends on, and treating it as a mere warning would leave the
+/// silent-data-loss case exactly as silent as before.
+/// `HiddenNameAfterDot` (`x..f()`) and `PublicHiddenName` (`@pub let .x`)
+/// are fatal from day one: both only became reachable when hidden `.names`
+/// were introduced (`x..f` didn't parse at all before), so no existing
+/// project can depend on them, and each is a contradiction rather than a
+/// style slip — the recovered AST would silently pick one reading.
+/// `StructuralBoundSuffix` (`tuple{int}@A`) and `ExactOnNonRecord` (`exact int`) are fatal for the same reason:
+/// the suffix used to be dropped without a word, so the code never meant what
+/// it said, and no project in the corpus spells it.
+fn report_syntax_errors(errors: Vec<SyntaxError>) -> bool {
+    if errors.is_empty() {
+        return false;
+    }
+    let (fatal, warnings): (Vec<_>, Vec<_>) = errors.into_iter().partition(|e| {
+        matches!(
+            e,
+            SyntaxError::UnknownElement { .. }
+                | SyntaxError::SingleLetterTypeName { .. }
+                | SyntaxError::KeywordRecordPositionalElements { .. }
+                | SyntaxError::TupleDestructureArityMismatch { .. }
+                | SyntaxError::HiddenNameAfterDot(..)
+                | SyntaxError::PublicHiddenName { .. }
+                | SyntaxError::UnknownTarget { .. }
+                | SyntaxError::ExternRName { .. }
+                | SyntaxError::StructuralBoundSuffix(..)
+                | SyntaxError::ExactOnNonRecord(..)
+                | SyntaxError::AdjacentTypes(..)
+                | SyntaxError::ClosureBodyNotExpression(..)
+        )
+    });
+    let (advisories, warnings): (Vec<_>, Vec<_>) = warnings.into_iter().partition(SyntaxError::is_advisory);
+    if !advisories.is_empty() {
+        eprintln!("Warnings:");
+        for err in advisories {
+            eprintln!("  - {}", err.display());
+        }
+    }
+    if !warnings.is_empty() {
+        eprintln!("Syntax warnings:");
+        for err in warnings {
+            eprintln!("  - {}", err.display());
+        }
+    }
+    if !fatal.is_empty() {
+        eprintln!("Syntax errors found (some source code could not be parsed and was dropped):");
+        for err in &fatal {
+            eprintln!("  - {}", err.clone().display());
+        }
+    }
+    !fatal.is_empty()
+}
+
+/// Prints on stderr the warnings about the `#! gen` annotations. They never
+/// fail a command (decision 0041).
+fn warn_annotations(context: &Context, program: &Lang) {
+    for warning in typr_core::processes::schema::gen_annotations::check_annotations(context, program) {
+        eprintln!("{}", warning.display());
+    }
+}
+
+/// Name of the file of `edge_<Type>` functions (`typr build --edge`).
+const EDGE_FILE: &str = "typr_edge.R";
+
+fn is_generated_edge_file(path: &Path) -> bool {
+    use typr_core::processes::schema::edge_cases::HEADER;
+    fs::read_to_string(path).is_ok_and(|content| content.starts_with(HEADER))
+}
+
+/// Writes the `edge_<Type>` functions in `r_dir` when asked to, and keeps an
+/// earlier file up to date otherwise: `typr test` rebuilds without `--edge`,
+/// and stale cases would contradict the new validators. A file TypR did not
+/// generate is left alone.
+fn write_edge_cases(context: &Context, program: &Lang, r_dir: &Path, requested: bool) {
+    let path = r_dir.join(EDGE_FILE);
+    let ours = is_generated_edge_file(&path);
+    if requested && path.exists() && !ours {
+        eprintln!(
+            "error: `{}` was not generated by TypR: not overwriting it",
+            path.display()
+        );
+        std::process::exit(1);
+    }
+    if !requested && !ours {
+        return;
+    }
+    let edge = typr_core::processes::schema::edge_cases::edge_cases(context, program);
+    for warning in &edge.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let written = match &edge.code {
+        Some(code) => fs::write(&path, code),
+        None => {
+            eprintln!("warning: no record or data frame type: no edge cases");
+            if ours {
+                fs::remove_file(&path)
+            } else {
+                Ok(())
+            }
+        }
+    };
+    if let Err(e) = written {
+        eprintln!("error: cannot write `{}`: {e}", path.display());
+        std::process::exit(1);
+    }
+}
+
 /// Pretty-print a Lang AST tree, omitting noise like HelpData
 fn print_ast(lang: &Lang, indent: usize) -> String {
     use Lang::*;
@@ -53,9 +202,7 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
         Integer { value, .. } => format!("{}Integer({})", pad, value),
         Bool { value, .. } => format!("{}Bool({})", pad, value),
         Char { value, .. } => format!("{}Char({:?})", pad, value),
-        Variable {
-            name, is_opaque, ..
-        } => {
+        Variable { name, is_opaque, .. } => {
             let op = if *is_opaque { " (opaque)" } else { "" };
             format!("{}Variable({}{})", pad, name, op)
         }
@@ -104,9 +251,7 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
                 print_ast(body, indent + 1)
             )
         }
-        Lambda {
-            parameters, body, ..
-        } => {
+        Lambda { parameters, body, .. } => {
             let params: Vec<String> = parameters.iter().map(|p| p.simple_print()).collect();
             format!(
                 "{}fn({}) {{ ... }}\n{}",
@@ -116,9 +261,7 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
             )
         }
         FunctionApp {
-            identifier,
-            arguments,
-            ..
+            identifier, arguments, ..
         } => {
             let name = match identifier.as_ref() {
                 Variable { name, .. } => name.clone(),
@@ -144,14 +287,7 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
             } else {
                 format!("<{}>", params.join(", "))
             };
-            format!(
-                "{}{}type {}{} <- {}",
-                pad,
-                pub_,
-                name,
-                params_str,
-                target_type.pretty()
-            )
+            format!("{}{}type {}{} <- {}", pad, pub_, name, params_str, target_type.pretty())
         }
         Lines { value, .. } => {
             let items: Vec<String> = value.iter().map(|l| print_ast(l, indent + 1)).collect();
@@ -161,9 +297,7 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
             let items: Vec<String> = body.iter().map(|l| print_ast(l, indent + 1)).collect();
             format!("{}Scope\n{}", pad, items.join("\n"))
         }
-        Operator {
-            operator, rhs, lhs, ..
-        } => {
+        Operator { operator, rhs, lhs, .. } => {
             let op_str = format!("{}", operator);
             let rhs_str = print_ast(rhs, indent + 1);
             let lhs_str = print_ast(lhs, indent + 1);
@@ -185,19 +319,10 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
                 print_ast(else_block, indent + 1)
             )
         }
-        Match {
-            target, branches, ..
-        } => {
+        Match { target, branches, .. } => {
             let branches_str: Vec<String> = branches
                 .iter()
-                .map(|(pat, body)| {
-                    format!(
-                        "{}  {} =>\n{}",
-                        pad,
-                        print_ast(pat, 0),
-                        print_ast(body, indent + 2)
-                    )
-                })
+                .map(|(pat, body)| format!("{}  {} =>\n{}", pad, print_ast(pat, 0), print_ast(body, indent + 2)))
                 .collect();
             format!(
                 "{}match\n{}\n{}cases:\n{}",
@@ -211,9 +336,7 @@ fn print_ast(lang: &Lang, indent: usize) -> String {
             let items: Vec<String> = body.iter().map(|l| print_ast(l, indent + 1)).collect();
             format!("{}module {}\n{}", pad, name, items.join("\n"))
         }
-        ConstructorCall {
-            type_name, fields, ..
-        } => {
+        ConstructorCall { type_name, fields, .. } => {
             let args: Vec<String> = fields
                 .iter()
                 .map(|a| format!("{} = {}", a.0, print_ast(&a.1, 0)))
@@ -257,10 +380,7 @@ pub fn debug_file(path: &Path, opts: DebugOptions) {
     // Step 1: Parse
     if show_all || opts.show_ast {
         print_step("Parsing");
-        let result = typr_core::processes::parsing::parse_from_string_with_errors(
-            &source,
-            &path.to_string_lossy(),
-        );
+        let result = typr_core::processes::parsing::parse_from_string_with_errors(&source, &path.to_string_lossy());
         println!("  AST ({:?} nodes):", path);
         println!("{}", print_ast(&result.ast, 1));
 
@@ -276,8 +396,7 @@ pub fn debug_file(path: &Path, opts: DebugOptions) {
     if show_all || opts.show_types || opts.show_r || opts.show_files {
         print_step("Type Checking + Transpilation");
         let context = Context::default();
-        let ast =
-            typr_core::processes::parsing::parse_from_string(&source, &path.to_string_lossy());
+        let ast = typr_core::processes::parsing::parse_from_string(&source, &path.to_string_lossy());
         let type_checker = TypeChecker::new(context).typing_no_panic(&ast);
 
         if type_checker.has_errors() {
@@ -297,8 +416,7 @@ pub fn debug_file(path: &Path, opts: DebugOptions) {
         if show_all || opts.show_r {
             print_step("Full R File (as executed)");
             let transpiled = type_checker.clone().transpile();
-            let preamble =
-                "source('std.R', echo = FALSE)\nsource('generic_functions.R')\nsource('types.R')";
+            let preamble = "source('std.R', echo = FALSE)\nsource('generic_functions.R')\nsource('types.R')";
             println!("{}\n{}", preamble, transpiled);
         }
 
@@ -334,7 +452,128 @@ pub fn debug_file(path: &Path, opts: DebugOptions) {
     }
 }
 
-pub fn write_header(context: Context, output_dir: &Path, environment: Environment) {
+/// Every R package the project names, in the order they become relevant:
+/// `@extern pkg::fn` and `@importFrom pkg fn` declarations, then the
+/// `Imports`/`Depends` fields of DESCRIPTION. These are the packages the
+/// R-name cache is asked to cover.
+fn project_r_packages(context: &Context, root: &Path) -> Vec<String> {
+    let mut pkgs: Vec<String> = Vec::new();
+    let mut push = |candidate: &str| {
+        let name = candidate.trim();
+        // Drop a version constraint (`dplyr (>= 1.0)`) and the `R` pseudo-dep.
+        let name = name.split('(').next().unwrap_or(name).trim();
+        if name.is_empty() || name == "R" || pkgs.iter().any(|p| p == name) {
+            return;
+        }
+        pkgs.push(name.to_string());
+    };
+
+    let qualified = context
+        .extern_fns
+        .iter()
+        .filter_map(|(_, r_name)| r_name.clone())
+        .chain(context.import_from_fns.iter().map(|(_, target)| target.clone()));
+    for target in qualified {
+        if let Some((pkg, _)) = target.split_once("::") {
+            push(pkg);
+        }
+    }
+
+    if let Ok(description) = fs::read_to_string(root.join("DESCRIPTION")) {
+        // DESCRIPTION fields continue onto following lines while indented, so
+        // a field is read until the next line that starts in column zero.
+        let mut in_dep_field = false;
+        for line in description.lines() {
+            let starts_field = line.chars().next().map(|c| !c.is_whitespace()).unwrap_or(false);
+            if starts_field {
+                in_dep_field = matches!(
+                    line.split_once(':').map(|(f, _)| f.trim()),
+                    Some("Imports") | Some("Depends")
+                );
+            }
+            if !in_dep_field {
+                continue;
+            }
+            let payload = line.split_once(':').map(|(_, v)| v).unwrap_or(line);
+            for candidate in payload.split(',') {
+                push(candidate);
+            }
+        }
+    }
+    pkgs
+}
+
+/// Phase C of soundness_transpilation.md: the base-R/S4 name-collision pass,
+/// run right before `R/*.R` is written. `generated_r` is the transpiled
+/// program body (used to detect a user-supplied `<name>.default` fallback
+/// alongside typr's own `std.R`), `root` the directory holding `.typr_cache`.
+///
+/// Returns `(had_error, auto_defaults_r)`: whether an error-level finding was
+/// reported (callers abort the build in that case), and the `<name>.default`
+/// definitions `write_header` must emit next to the `UseMethod` stubs so a
+/// shadowed plain R function stays reachable.
+fn plan_r_names(context: &Context, generated_r: &str, root: &Path, strict_mode: bool) -> (bool, String) {
+    // Overloads make `get_all_generic_functions` yield the same name several
+    // times (one stub line per overload). Planning is per name, so collapse
+    // them or a collision would be reported — and its `.default` generated —
+    // once per overload.
+    let stub_names = context
+        .get_all_generic_functions()
+        .iter()
+        .map(|(var, _)| var.get_name().replace('`', ""))
+        .filter(|x| !x.contains("<-"))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let ctor_names = context
+        .record_aliases
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    let signature_only = context
+        .signature_fns
+        .iter()
+        .map(|n| n.replace('`', ""))
+        .collect::<BTreeSet<_>>();
+    // Names TypR's own bundled stdlib declares. A package the user imports may
+    // export a homonym (Shiny's `div` vs TypR's arithmetic `div`); those must
+    // never be forwarded to it — see `plan_generic_stubs`.
+    let stdlib_owned = crate::standard_library::stdlib_declared_names();
+
+    // The cache only has to cover packages this project actually names; the
+    // embedded seed already covers base/stats/utils/methods, so a project with
+    // no external dependency spawns no R subprocess here.
+    let mut cache = crate::r_name_cache::RNameCache::load(root);
+    let notes = cache.ensure_packages(&project_r_packages(context, root));
+    let _ = cache.save(root);
+
+    let plan = crate::r_name_lint::plan_generic_stubs(
+        &stub_names,
+        &signature_only,
+        &stdlib_owned,
+        generated_r,
+        &cache,
+        strict_mode,
+    );
+    let mut findings = plan.findings.clone();
+    findings.extend(crate::r_name_lint::lint_record_constructor_names(&ctor_names, &cache));
+    for note in notes {
+        findings.push(crate::r_name_lint::LintFinding {
+            severity: crate::r_name_lint::LintSeverity::Warning,
+            name: String::new(),
+            message: note,
+        });
+    }
+    (
+        crate::r_name_lint::report_findings(&findings),
+        plan.render_auto_defaults(),
+    )
+}
+
+/// `auto_defaults` is the R source planned by [`plan_r_names`]: the
+/// `<name>.default` fallbacks that keep a plain R function reachable after the
+/// `UseMethod` stub below shadows it. Empty when nothing needs one.
+pub fn write_header(context: Context, output_dir: &Path, environment: Environment, auto_defaults: &str) {
     let type_anotations = context.get_type_anotations();
     let c_types_include = if environment.is_project() {
         "#' @include generic_functions.R\n"
@@ -369,8 +608,10 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
         .iter()
         .map(|(var, _)| var.get_name())
         .filter(|x| !x.contains("<-"))
+        .filter(|x| !crate::r_name_lint::is_internal_generic_primitive(x))
         .map(|fn_name| {
-            let export = if environment.is_project() {
+            // A hidden `.name` stays out of the package's NAMESPACE.
+            let export = if environment.is_project() && !fn_name.starts_with('.') {
                 "#' @export\n"
             } else {
                 ""
@@ -386,7 +627,7 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
         .collect::<Vec<_>>()
         .join("\n");
 
-    let generic_content = format!("{}{}\n", include_tag, generic_functions);
+    let generic_content = format!("{}{}\n{}", include_tag, generic_functions, auto_defaults);
     match environment {
         Environment::Repl => {
             let mut app = OpenOptions::new()
@@ -413,12 +654,7 @@ pub fn write_loader(project_root: &Path) {
     cache::write_if_changed(&dest, loader).expect("Cannot write load_module.R");
 }
 
-pub fn write_to_r_lang(
-    content: String,
-    output_dir: &Path,
-    file_name: &str,
-    environment: Environment,
-) {
+pub fn write_to_r_lang(content: String, output_dir: &Path, file_name: &str, environment: Environment) {
     let rstd = include_str!("../configs/src/std.R");
     let std_path = output_dir.join("std.R");
     cache::write_if_changed(&std_path, rstd).unwrap();
@@ -443,27 +679,34 @@ pub fn write_to_r_lang(
         }
         Environment::Repl | Environment::Wasm => String::new(),
         Environment::StandAlone => {
-            "source('std.R', echo = FALSE)\nsource('generic_functions.R')\nsource('types.R')\n"
-                .to_string()
+            "source('std.R', echo = FALSE)\nsource('generic_functions.R')\nsource('types.R')\n".to_string()
         }
     };
     let full_content = format!("{}{}", preamble, content);
     match environment {
         Environment::Repl => {
-            let mut app = OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(app_path)
-                .unwrap();
+            let mut app = OpenOptions::new().append(true).create(true).open(app_path).unwrap();
             app.write_all(full_content.as_bytes()).unwrap();
         }
         _ => {
+            // Project builds are a repeated dev-loop command (`typr build`),
+            // so cache the formatted output by content hash — most files are
+            // unchanged between builds and shouldn't pay for another `air`
+            // spawn. One-off StandAlone runs skip the cache: no project root
+            // to anchor `.typr_cache/` to, and no build loop to amortize it
+            // over.
+            let full_content = if environment.is_project() {
+                let cache_dir = Path::new(cache::CACHE_DIR);
+                crate::format_r::format_r_code_cached(&full_content, cache_dir)
+            } else {
+                crate::format_r::format_r_code(&full_content)
+            };
             cache::write_if_changed(&app_path, &full_content).unwrap();
         }
     }
 }
 
-pub fn new(name: &str, renv: bool) {
+pub fn new(name: &str, uvr: bool) {
     println!("Creating the R package '{}'...", name);
 
     let current_dir = match std::env::current_dir() {
@@ -496,11 +739,7 @@ pub fn new(name: &str, renv: bool) {
     for folder in package_folders {
         let folder_path = project_path.join(folder);
         if let Err(e) = fs::create_dir(&folder_path) {
-            eprintln!(
-                "Warning: Unable to create the folder {}: {}",
-                folder_path.display(),
-                e
-            );
+            eprintln!("Warning: Unable to create the folder {}: {}", folder_path.display(), e);
         }
     }
 
@@ -546,21 +785,14 @@ pub fn new(name: &str, renv: bool) {
             "README.md",
             include_str!("../configs/README.md").replace("{{PACKAGE_NAME}}", name),
         ),
-        (
-            "rproj.Rproj",
-            include_str!("../configs/rproj.Rproj").to_string(),
-        ),
+        ("rproj.Rproj", include_str!("../configs/rproj.Rproj").to_string()),
     ];
 
     for (file_path, content) in package_files {
         let full_path = project_path.join(file_path);
         if let Some(parent) = full_path.parent() {
             if let Err(e) = fs::create_dir_all(parent) {
-                eprintln!(
-                    "Warning: Unable to create parent directory {}: {}",
-                    parent.display(),
-                    e
-                );
+                eprintln!("Warning: Unable to create parent directory {}: {}", parent.display(), e);
                 continue;
             }
         }
@@ -576,44 +808,144 @@ pub fn new(name: &str, renv: bool) {
 
     println!("Package R '{}' successfully created!", name);
 
-    if renv {
-        renv_init(&project_path);
+    if uvr {
+        uvr_init(name, &project_path);
     }
 
-    let package_structure =
-        include_str!("../configs/package_structure.md").replace("{{PACKAGE_NAME}}", name);
+    let package_structure = include_str!("../configs/package_structure.md").replace("{{PACKAGE_NAME}}", name);
     println!("{}", package_structure);
 
     let instructions = include_str!("../configs/instructions.md").replace("{{PACKAGE_NAME}}", name);
     println!("{}", instructions);
 }
 
-pub fn check_project() {
-    let context = Context::default().set_environment(Environment::Project);
+/// The targets a project builds for: `[project] targets` in `typr.toml`
+/// (rfcs/0032-compilation-targets.md §7), `["r"]` when absent so an existing
+/// project is unchanged. An unknown name stops the command.
+pub fn project_targets(root: &Path) -> Vec<Target> {
+    let declared = fs::read_to_string(root.join(crate::type_registry::PROJECT_CONFIG_NAME))
+        .ok()
+        .and_then(|src| src.parse::<toml::Value>().ok())
+        .and_then(|v| v.get("project")?.get("targets")?.as_array().cloned());
+    let Some(names) = declared else { return vec![Target::R] };
+    let mut targets = Vec::new();
+    for name in names.iter().filter_map(|n| n.as_str()) {
+        match name.parse::<Target>() {
+            Ok(t) if !targets.contains(&t) => targets.push(t),
+            Ok(_) => {}
+            Err(bad) => {
+                eprintln!(
+                    "error: unknown target `{bad}` in typr.toml [project] targets (valid: {})",
+                    Target::NAMES.join(", ")
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+    if targets.is_empty() {
+        vec![Target::R]
+    } else {
+        targets
+    }
+}
+
+/// `--target t` narrows the check to one target; it must be one the project declares.
+fn targets_to_check(root: &Path, requested: Option<&str>) -> Vec<Target> {
+    let declared = project_targets(root);
+    let Some(name) = requested else { return declared };
+    match name.parse::<Target>() {
+        // A one-off `--target rust` on an `r`-only project is how you ask
+        // "how far is this project from portable?" (RFC §Step 1), so it needn't be declared.
+        Ok(t) => vec![t],
+        Err(bad) => {
+            eprintln!("error: unknown target `{bad}` (valid: {})", Target::NAMES.join(", "));
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The availability pass (RFC §4): every root must be available on every
+/// checked target. Returns whether it found an error.
+fn check_availability(lang: &Lang, context: &Context, targets: &[Target]) -> bool {
+    let stdlib = typr_core::processes::availability::StdlibAvailability::from_context(context)
+        .with_targets(crate::standard_library::declared_targets());
+    let errors = typr_core::processes::availability::check(lang, &stdlib, targets);
+    if errors.is_empty() {
+        return false;
+    }
+    let step = Step::new("Checking targets");
+    step.fail();
+    eprintln!("Target availability errors found:");
+    for error in errors {
+        eprintln!("{}", error.display());
+    }
+    true
+}
+
+/// Stop before doing any work when the project pins `r_version` in `uvr.toml`
+/// and the R on this machine is missing or does not satisfy it.
+fn enforce_r_constraint() {
+    if let Err(msg) = crate::toolchain::require_project_r(Path::new(".")) {
+        eprintln!("error: {msg}");
+        std::process::exit(1);
+    }
+}
+
+pub fn check_project(target: Option<&str>) {
+    enforce_r_constraint();
+    let targets = targets_to_check(Path::new("."), target);
+    let context = crate::standard_library::load_project_type_definitions(
+        Path::new("."),
+        Context::default().set_environment(Environment::Project),
+    );
 
     let step = Step::new("Parsing");
-    let lang = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
-    step.done();
-
-    let step = Step::new("Type checking");
-    let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    if type_checker.has_errors() {
+    let (program, mut syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let contracts = crate::contracts::load(Path::new("."), context.get_environment());
+    syntax_errors.extend(contracts.syntax_errors.clone());
+    if report_syntax_errors(syntax_errors) {
         step.fail();
-        eprintln!("Type errors found:");
-        type_checker.show_errors();
         std::process::exit(1);
     }
     step.done();
+    let lang = crate::contracts::weave(&contracts, program.clone());
+
+    let step = Step::new("Type checking");
+    let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
+    let contract_errors = crate::contracts::errors(&contracts, &program, &type_checker.get_context());
+    if type_checker.has_errors() || !contract_errors.is_empty() {
+        step.fail();
+        eprintln!("Type errors found:");
+        type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
+        std::process::exit(1);
+    }
+    step.done();
+    warn_annotations(&type_checker.get_context(), &lang);
+    if check_availability(&lang, &context, &targets) {
+        std::process::exit(1);
+    }
+    crate::r_manifest::warn(Path::new("."));
     println!("Code verification successful!");
 }
 
-pub fn check_file(path: &PathBuf) {
-    let context = Context::default().set_environment(Environment::Project);
-    let dir = PathBuf::from(".");
+pub fn check_file(path: &PathBuf, target: Option<&str>) {
+    // The file may be given from anywhere inside the project (e.g. from
+    // `TypR/`), so anchor everything on the project root, not the cwd.
+    let dir = crate::metaprogramming::find_project_root(&path.to_string_lossy()).unwrap_or_else(|| PathBuf::from("."));
+    let targets = targets_to_check(&dir, target);
+    let context = crate::standard_library::load_project_type_definitions(
+        &dir,
+        Context::default().set_environment(Environment::Project),
+    );
     write_std_for_type_checking(&dir);
 
     let step = Step::new("Parsing");
-    let lang = parse_code(path, context.get_environment());
+    let (lang, syntax_errors) = parse_code(path, context.get_environment());
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
+        std::process::exit(1);
+    }
     step.done();
 
     let step = Step::new("Type checking");
@@ -626,32 +958,291 @@ pub fn check_file(path: &PathBuf) {
         std::process::exit(1);
     }
     step.done();
+    warn_annotations(&type_checker.get_context(), &lang);
+    if check_availability(&lang, &context, &targets) {
+        std::process::exit(1);
+    }
+    crate::r_manifest::warn(&dir);
     println!("File verification {:?} successful!", path);
 }
 
-/// Build a ROxygen2 comment block for a function node from the SPG.
-/// Returns an empty string if there is nothing worth emitting.
-fn roxygen_function_block(doc: Option<&str>, params: &[(String, String)], returns: &str) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(d) = doc {
-        let mut it = d.lines();
-        if let Some(title) = it.next() {
-            let t = title.trim();
-            if !t.is_empty() {
-                lines.push(format!("#' {}", t));
-            }
+/// The target `typr build|run` works for: `--target`, else the first target the project
+/// declares (`r` for a bare file or an old project).
+pub fn build_target(file: Option<&Path>, requested: Option<&str>) -> Target {
+    if let Some(name) = requested {
+        return name.parse::<Target>().unwrap_or_else(|bad| {
+            eprintln!("error: unknown target `{bad}` (valid: {})", Target::NAMES.join(", "));
+            std::process::exit(1);
+        });
+    }
+    let root = match file {
+        Some(f) => crate::metaprogramming::find_project_root(&f.to_string_lossy()),
+        None => Some(PathBuf::from(".")),
+    };
+    root.map(|r| project_targets(&r))
+        .and_then(|t| t.first().copied())
+        .unwrap_or(Target::R)
+}
+
+/// `typr build|run --target rust` (rfcs/0032-compilation-targets.md §7, Step 3): type-check,
+/// check availability on `rust`, lower to the typed IR, write a Cargo project under
+/// `target/rust/` and build it. `file` is a single source file; without it the project's
+/// `TypR/main.ty` is used. Returns the path of the generated manifest.
+pub fn rust_build(file: Option<&Path>, run: bool, platform: Option<&str>) {
+    let entry = file
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("TypR/main.ty"));
+    let root =
+        crate::metaprogramming::find_project_root(&entry.to_string_lossy()).unwrap_or_else(|| PathBuf::from("."));
+    let context = crate::standard_library::load_project_type_definitions(
+        &root,
+        Context::default().set_environment(Environment::Project),
+    );
+    write_std_for_type_checking(&root);
+
+    let step = Step::new("Parsing");
+    let (lang, syntax_errors) = parse_code(&entry, context.get_environment());
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
+        std::process::exit(1);
+    }
+    step.done();
+
+    let step = Step::new("Type checking");
+    let (program, errors) = typr_core::processes::ir::check_and_lower(&context, &lang);
+    if !errors.is_empty() {
+        step.fail();
+        eprintln!("Type errors found:");
+        for error in errors {
+            eprintln!("{}", error.display());
         }
-        let rest: Vec<&str> = it.map(str::trim).filter(|l| !l.is_empty()).collect();
-        if !rest.is_empty() {
-            lines.push("#'".to_string());
-            for l in rest {
-                lines.push(format!("#' {}", l));
+        std::process::exit(1);
+    }
+    step.done();
+    if check_availability(&lang, &context, &[Target::Rust]) {
+        std::process::exit(1);
+    }
+
+    let platform = rust_platform(&root, platform);
+    if run && platform != Platform::Bin {
+        eprintln!("error: `typr run` needs the `bin` platform; `{platform}` produces a library (use `typr build`)");
+        std::process::exit(1);
+    }
+    if platform == Platform::Extendr {
+        let errors = typr_core::processes::rust_backend::boundary_errors(&program);
+        if !errors.is_empty() {
+            let step = Step::new("Checking the R boundary");
+            step.fail();
+            eprintln!("Export errors found:");
+            for error in errors {
+                eprintln!("{}", error.display());
             }
-        }
-        if !lines.is_empty() {
-            lines.push("#'".to_string());
+            std::process::exit(1);
         }
     }
+
+    let step = Step::new("Generating Rust");
+    let crate_name = rust_crate_name(&root);
+    let options = typr_core::processes::rust_backend::Options {
+        platform,
+        module_name: crate_name.clone(),
+    };
+    let generated = match typr_core::processes::rust_backend::emit_with(&program, &options) {
+        Ok(out) => out,
+        Err(errors) => {
+            step.fail();
+            eprintln!("Cannot compile to `rust`:");
+            for e in errors {
+                eprintln!("  - {e}");
+            }
+            std::process::exit(1);
+        }
+    };
+    let out = root.join("target").join("rust");
+    if let Err(e) = fs::create_dir_all(out.join("src")) {
+        step.fail();
+        eprintln!("error: cannot create {}: {e}", out.display());
+        std::process::exit(1);
+    }
+    let (lib_section, dependencies) = match platform {
+        Platform::Bin => ("", ""),
+        Platform::Lib => ("\n[lib]\npath = \"src/lib.rs\"\n", ""),
+        Platform::Wasm => ("\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"cdylib\"]\n", ""),
+        Platform::Extendr => (
+            "\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"staticlib\"]\n",
+            "extendr-api = \"*\"\n",
+        ),
+    };
+    let manifest = format!(
+        "# Generated by `typr build --target rust`. A build artifact: do not edit.\n[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{lib_section}\n[workspace]\n\n[dependencies]\n{dependencies}"
+    );
+    let mut written = fs::write(out.join("Cargo.toml"), manifest).is_ok()
+        && fs::write(out.join("src").join(platform.entry_file()), &generated.source).is_ok();
+    if let Some(wrappers) = &generated.r_wrappers {
+        written = written
+            && fs::create_dir_all(out.join("R")).is_ok()
+            && fs::write(out.join("R").join("extendr-wrappers.R"), wrappers).is_ok();
+    }
+    if !written {
+        step.fail();
+        eprintln!("error: cannot write the Cargo project under {}", out.display());
+        std::process::exit(1);
+    }
+    step.done();
+
+    let mut cargo = Command::new("cargo");
+    cargo
+        .arg(if run { "run" } else { "build" })
+        .arg("--quiet")
+        .arg("--manifest-path")
+        .arg(out.join("Cargo.toml"));
+    if platform == Platform::Wasm {
+        cargo.args(["--target", "wasm32-unknown-unknown"]);
+    }
+    match cargo.status() {
+        Ok(status) if status.success() => {
+            if !run {
+                println!("Rust project built in {}", out.display());
+            }
+        }
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("error: cannot run `cargo`: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `--platform`, else `[rust] platform` in `typr.toml`, else `bin`.
+fn rust_platform(root: &Path, requested: Option<&str>) -> Platform {
+    let configured = fs::read_to_string(root.join(crate::type_registry::PROJECT_CONFIG_NAME))
+        .ok()
+        .and_then(|src| src.parse::<toml::Value>().ok())
+        .and_then(|v| v.get("rust")?.get("platform")?.as_str().map(String::from));
+    match requested.map(String::from).or(configured) {
+        None => Platform::Bin,
+        Some(name) => name.parse::<Platform>().unwrap_or_else(|bad| {
+            eprintln!(
+                "error: unknown platform `{bad}` (valid: {})",
+                Platform::NAMES.join(", ")
+            );
+            std::process::exit(1);
+        }),
+    }
+}
+
+/// `[rust] crate_name` in `typr.toml`, else the project directory's name in snake case.
+fn rust_crate_name(root: &Path) -> String {
+    let configured = fs::read_to_string(root.join(crate::type_registry::PROJECT_CONFIG_NAME))
+        .ok()
+        .and_then(|src| src.parse::<toml::Value>().ok())
+        .and_then(|v| v.get("rust")?.get("crate_name")?.as_str().map(String::from));
+    let raw = configured.unwrap_or_else(|| {
+        root.canonicalize()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "typr_out".to_string())
+    });
+    let mut name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        name.insert_str(0, "typr_");
+    }
+    name
+}
+
+/// `typr ir FILE`: type-check a file and print its typed IR. Type errors are reported and stop
+/// the command: an IR with `?` types is not worth reading.
+pub fn ir_file(path: &Path) {
+    let dir = crate::metaprogramming::find_project_root(&path.to_string_lossy()).unwrap_or_else(|| PathBuf::from("."));
+    let context = crate::standard_library::load_project_type_definitions(
+        &dir,
+        Context::default().set_environment(Environment::Project),
+    );
+    write_std_for_type_checking(&dir);
+
+    let (lang, syntax_errors) = parse_code(path, context.get_environment());
+    if report_syntax_errors(syntax_errors) {
+        std::process::exit(1);
+    }
+    let (program, errors) = typr_core::processes::ir::check_and_lower(&context, &lang);
+    if !errors.is_empty() {
+        eprintln!("Type errors found:");
+        for error in errors {
+            eprintln!("{}", error.display());
+        }
+        std::process::exit(1);
+    }
+    print!("{program}");
+}
+
+/// `typr schema [FILE]`: type-check a file (the project's `TypR/main.ty` without
+/// one) and print its type declarations as JSON on stdout. Writes nothing else
+/// there, and stops on type errors: a schema with unresolved types would lie.
+pub fn schema_file(file: Option<&Path>) {
+    let path = file
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("TypR/main.ty"));
+    if !path.is_file() {
+        eprintln!("error: file `{}` not found", path.display());
+        std::process::exit(1);
+    }
+    let dir = crate::metaprogramming::find_project_root(&path.to_string_lossy()).unwrap_or_else(|| PathBuf::from("."));
+    let context = crate::standard_library::load_project_type_definitions(
+        &dir,
+        Context::default().set_environment(Environment::Project),
+    );
+
+    let (lang, syntax_errors) = parse_code(&path, context.get_environment());
+    if report_syntax_errors(syntax_errors) {
+        std::process::exit(1);
+    }
+    let type_checker = TypeChecker::new(context).typing_no_panic(&lang);
+    if type_checker.has_errors() {
+        // Diagnostics may point into the standard library.
+        write_std_for_type_checking(&dir);
+        eprintln!("Type errors found:");
+        type_checker.show_errors();
+        std::process::exit(1);
+    }
+    warn_annotations(&type_checker.get_context(), &lang);
+    let mut schema = typr_core::processes::schema::export_schema(&type_checker.get_context(), &lang);
+    schema.generator.sources = single_file_source_hash(&dir, &path).unwrap_or_else(|error| {
+        eprintln!("error: cannot hash schema source: {error}");
+        std::process::exit(1);
+    });
+    let package = get_package_name().unwrap_or_else(|_| "unknown".to_string());
+    for (_, declaration) in &mut schema.types.0 {
+        declaration.package = declaration.exported.then(|| package.clone());
+    }
+    match serde_json::to_string_pretty(&schema) {
+        Ok(json) => println!("{json}"),
+        Err(e) => {
+            eprintln!("error: cannot serialise the schema: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Build a ROxygen2 comment block for a function node from the SPG.
+///
+/// Deliberately does *not* repeat the node's title/description here: a TypR
+/// doc-comment is itself a real `Lang::Comment` AST node sitting right above
+/// the declaration, so the transpiler already emits it verbatim as a plain
+/// `# ...` R comment immediately before this block gets injected. Re-stating
+/// the same text as `#' ...` roxygen prose would just duplicate it — this
+/// block only adds information the plain comment doesn't carry (the
+/// per-parameter/return types).
+fn roxygen_function_block(params: &[(String, String)], returns: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
     for (name, ty) in params {
         lines.push(format!("#' @param {} \\code{{{}}}", name, ty));
     }
@@ -661,12 +1252,52 @@ fn roxygen_function_block(doc: Option<&str>, params: &[(String, String)], return
     lines.join("\n")
 }
 
+/// Build a ROxygen2 comment block for a plain exported/public variable's
+/// type — the `@format` analogue of a function's `@param`/`@return` block,
+/// since a `name <- <value>` binding isn't function-shaped in the generated R.
+/// Same rationale as `roxygen_function_block` for not repeating the doc-comment.
+fn roxygen_variable_block(type_str: &str) -> String {
+    format!("#' @format \\code{{{}}}", type_str)
+}
+
+/// P1 (`name <- function`) / P3 (`name <- Mod$name`) injection pair shared by
+/// every node whose generated R is a `name <- function(...)` constructor
+/// (typed functions, and record/scalar alias constructor/annotator/validator
+/// pipelines — see the `Lang::Alias` transpilation arm). Unlike a typed
+/// function, an alias constructor never gets an S3 `@method` stub, so there
+/// is no P2 pattern here.
+fn ctor_roxygen_entries(node: &typr_core::processes::spg::model::Node, block: &str) -> Option<Vec<(String, String)>> {
+    if block.is_empty() {
+        return None;
+    }
+    let name = &node.name;
+    let mut entries = vec![(
+        format!("#' @export\n{} <- function", name),
+        format!("{}\n#' @export\n{} <- function", block, name),
+    )];
+    if !node.module_path.is_empty() {
+        let mod_path = node.module_path.join("$");
+        entries.push((
+            format!("#' @export\n{} <- {}${}", name, mod_path, name),
+            format!("{}\n#' @export\n{} <- {}${}", block, name, mod_path, name),
+        ));
+    }
+    Some(entries)
+}
+
 /// Build (pattern, replacement) pairs for ROxygen2 injection from the SPG.
 ///
-/// Three patterns per function node:
-/// - P2: S3 method     `#' @export\n#' @method name Class`  (typed functions)
-/// - P1: plain fn      `#' @export\nname <- function`        (untyped / Empty)
-/// - P3: re-export     `#' @export\nname <- Module$name`     (inline module @export)
+/// Per-payload injection patterns, all keyed off the literal `#' @export`
+/// tag the transpiler already emits at that binding's declaration site:
+/// - `Function`: P2 S3 method (`#' @export\n#' @method name Class`), P1 plain
+///   fn (`#' @export\nname <- function`), P3 re-export
+///   (`#' @export\nname <- Module$name`).
+/// - `Record`/`Alias` (record and scalar type aliases): P1/P3 only, via
+///   `ctor_roxygen_entries` — their generated constructor is also
+///   `name <- function(...)`, so they reuse the same patterns with a
+///   `@param`/`@return` block built from their fields/underlying type.
+/// - `Variable` (a plain annotated `let`): its own P1'/P3' pair, since the
+///   generated R is a bare assignment (`name <- value`), not a function.
 ///
 /// P1/P2 match in main.R (top-level) and in external module R files.
 /// P3 matches inline-module re-exports in main.R; is a no-op in module files.
@@ -675,33 +1306,65 @@ fn build_roxygen_entries(spg: &Spg) -> Vec<(String, String)> {
         .iter()
         .filter(|n| n.visibility != Visibility::Private)
         .filter_map(|node| {
-            let block = match &node.payload {
-                NodePayload::Function { params, returns } => {
-                    roxygen_function_block(node.doc.as_deref(), params, returns)
-                }
-                _ => return None,
-            };
-            if block.is_empty() {
-                return None;
-            }
             let name = &node.name;
-            let mut entries: Vec<(String, String)> = Vec::new();
-            entries.push((
-                format!("#' @export\n#' @method {} ", name),
-                format!("{}\n#' @export\n#' @method {} ", block, name),
-            ));
-            entries.push((
-                format!("#' @export\n{} <- function", name),
-                format!("{}\n#' @export\n{} <- function", block, name),
-            ));
-            if !node.module_path.is_empty() {
-                let mod_path = node.module_path.join("$");
-                entries.push((
-                    format!("#' @export\n{} <- {}${}", name, mod_path, name),
-                    format!("{}\n#' @export\n{} <- {}${}", block, name, mod_path, name),
-                ));
+            match &node.payload {
+                NodePayload::Function { params, returns } => {
+                    let block = roxygen_function_block(params, returns);
+                    if block.is_empty() {
+                        return None;
+                    }
+                    let mut entries: Vec<(String, String)> = Vec::new();
+                    entries.push((
+                        format!("#' @export\n#' @method {} ", name),
+                        format!("{}\n#' @export\n#' @method {} ", block, name),
+                    ));
+                    entries.push((
+                        format!("#' @export\n{} <- function", name),
+                        format!("{}\n#' @export\n{} <- function", block, name),
+                    ));
+                    if !node.module_path.is_empty() {
+                        let mod_path = node.module_path.join("$");
+                        entries.push((
+                            format!("#' @export\n{} <- {}${}", name, mod_path, name),
+                            format!("{}\n#' @export\n{} <- {}${}", block, name, mod_path, name),
+                        ));
+                    }
+                    Some(entries)
+                }
+                NodePayload::Record { fields } => {
+                    let block = roxygen_function_block(fields, name);
+                    ctor_roxygen_entries(node, &block)
+                }
+                NodePayload::Alias { underlying, .. } => {
+                    let params = [("x".to_string(), underlying.clone())];
+                    let block = roxygen_function_block(&params, name);
+                    ctor_roxygen_entries(node, &block)
+                }
+                NodePayload::Variable { type_str } => {
+                    let block = roxygen_variable_block(type_str);
+                    // A plain `let`'s own declaration is always backtick-quoted
+                    // by the transpiler (`format_backtick`, unconditional for
+                    // every `Lang::Let` binding) — `` `name` <- value `` — while
+                    // the inline-module re-export line below is emitted as a
+                    // literal, unquoted `name <- Module$name`. Quoting P1' here
+                    // isn't just cosmetic: it also keeps the two patterns from
+                    // overlapping (an unquoted P1' would be a substring of P3'
+                    // and double-inject into the re-export line).
+                    let mut entries = vec![(
+                        format!("#' @export\n`{}` <-", name),
+                        format!("{}\n#' @export\n`{}` <-", block, name),
+                    )];
+                    if !node.module_path.is_empty() {
+                        let mod_path = node.module_path.join("$");
+                        entries.push((
+                            format!("#' @export\n{} <- {}${}", name, mod_path, name),
+                            format!("{}\n#' @export\n{} <- {}${}", block, name, mod_path, name),
+                        ));
+                    }
+                    Some(entries)
+                }
+                _ => None,
             }
-            Some(entries)
         })
         .flatten()
         .collect()
@@ -747,22 +1410,450 @@ fn inject_roxygen_into_module_files(r_dir: &Path, entries: &[(String, String)]) 
     }
 }
 
-pub fn build_project(test_mode: bool, no_incremental: bool) {
-    build_project_impl(test_mode, false, false, !no_incremental);
+fn r_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
 }
 
-fn build_project_impl(test_mode: bool, quiet: bool, skip_document: bool, incremental: bool) {
+fn r_literal(value: &Literal) -> String {
+    match value {
+        Literal::Int(value) => format!("{value}L"),
+        Literal::Num(value) => value.to_string(),
+        Literal::Char(value) => format!("\"{}\"", r_escape(value)),
+        Literal::Bool(value) => {
+            if *value {
+                "TRUE".to_string()
+            } else {
+                "FALSE".to_string()
+            }
+        }
+    }
+}
+
+fn r_range(range: &Range) -> String {
+    let lo = range.lo.as_ref().map(r_literal).unwrap_or_else(|| "NULL".to_string());
+    let lo_open = range.lo_open.unwrap_or(false);
+    let hi = range.hi.as_ref().map(r_literal).unwrap_or_else(|| "NULL".to_string());
+    let hi_open = range.hi_open.unwrap_or(false);
+    format!(
+        "list(lo = {}, lo_open = {}, hi = {}, hi_open = {})",
+        lo,
+        if lo_open { "TRUE" } else { "FALSE" },
+        hi,
+        if hi_open { "TRUE" } else { "FALSE" }
+    )
+}
+
+fn r_enum(values: &[Literal]) -> Option<String> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "c({})",
+            values.iter().map(r_literal).collect::<Vec<_>>().join(", ")
+        ))
+    }
+}
+
+fn resolved_alias_node<'a>(schema: &'a typr_core::processes::schema::Schema, name: &str) -> Option<&'a Node> {
+    let mut candidates = Vec::new();
+    for (key, declaration) in &schema.types.0 {
+        if key.rsplit("::").next() == Some(name) {
+            candidates.push(&declaration.node);
+        }
+    }
+    candidates.into_iter().find(|node| node.type_ != "ref")
+}
+
+fn r_refine(refine: &Refine) -> Option<String> {
+    if let Some(value) = &refine.value {
+        return Some(r_range(value));
+    }
+    refine.length.as_ref().map(r_range)
+}
+
+fn r_field(name: &str, node: &Node, schema: &typr_core::processes::schema::Schema) -> String {
+    let type_name = if node.type_ == "ref" {
+        node.name
+            .as_deref()
+            .unwrap_or(name)
+            .rsplit("::")
+            .next()
+            .unwrap_or(name)
+            .to_string()
+    } else if !node.type_.is_empty() {
+        node.type_.to_string()
+    } else {
+        name.to_string()
+    };
+    let mut parts = vec![format!("type = \"{}\"", r_escape(&type_name))];
+    parts.push(format!("optional = {}", if node.optional { "TRUE" } else { "FALSE" }));
+    if let Some(values) = &node.values {
+        if let Some(enum_value) = r_enum(values) {
+            parts.push(format!("enum = {enum_value}"));
+        }
+    }
+    if node.type_ == "ref" {
+        if let Some(alias_name) = node.name.as_deref().map(|n| n.rsplit("::").next().unwrap_or(n)) {
+            if let Some(alias) = resolved_alias_node(schema, alias_name) {
+                if !alias.type_.is_empty() {
+                    parts.push(format!("base = \"{}\"", r_escape(alias.type_)));
+                }
+                if let Some(values) = &alias.values {
+                    if let Some(enum_value) = r_enum(values) {
+                        parts.push(format!("enum = {enum_value}"));
+                    }
+                }
+                if let Some(refine) = &alias.refine {
+                    if let Some(refine) = r_refine(refine) {
+                        parts.push(format!("refine = {refine}"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(refine) = &node.refine {
+        if let Some(refine) = r_refine(refine) {
+            parts.push(format!("refine = {refine}"));
+        }
+    }
+    if node.type_ == "array" {
+        if let Some(of) = &node.of {
+            parts.push(format!("of = {}", r_field("", of, schema)));
+        }
+    }
+    format!("list({})", parts.join(", "))
+}
+
+fn single_file_source_hash(project_root: &Path, path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|error| format!("cannot read source file {}: {error}", path.display()))?;
+    let relative = path
+        .strip_prefix(project_root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let relative = if relative.is_empty() {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        relative
+    };
+    let normalized = String::from_utf8_lossy(&bytes)
+        .replace("\r\n", "\n")
+        .as_bytes()
+        .to_vec();
+    let mut byte_stream = Vec::new();
+    byte_stream.extend_from_slice(relative.as_bytes());
+    byte_stream.push(b'\n');
+    byte_stream.extend_from_slice(normalized.len().to_string().as_bytes());
+    byte_stream.push(b'\n');
+    byte_stream.extend_from_slice(&normalized);
+    byte_stream.push(b'\n');
+    Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
+}
+
+/// Hash of the project's sources, the same on every machine: paths enter it
+/// relative to `project_root`, although imported modules are recorded with an
+/// absolute path.
+fn source_hash(project_root: &Path, files: &BTreeMap<String, u64>) -> Result<String, String> {
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = canonical(project_root);
+    let mut paths: Vec<(String, &String)> = files
+        .keys()
+        .map(|file| {
+            let path = canonical(Path::new(file));
+            let relative = path.strip_prefix(&root).unwrap_or(&path);
+            (relative.to_string_lossy().replace('\\', "/"), file)
+        })
+        .collect();
+    paths.sort_by(|(a, _), (b, _)| {
+        let is_main = |path: &str| path == "TypR/main.ty";
+        is_main(b).cmp(&is_main(a)).then_with(|| a.cmp(b))
+    });
+
+    let mut byte_stream = Vec::new();
+    for (relative, path) in paths {
+        let bytes = fs::read(path).map_err(|error| format!("cannot read source file {path}: {error}"))?;
+        let normalized = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+        byte_stream.extend_from_slice(relative.as_bytes());
+        byte_stream.push(b'\n');
+        byte_stream.extend_from_slice(normalized.len().to_string().as_bytes());
+        byte_stream.push(b'\n');
+        byte_stream.extend_from_slice(normalized.as_bytes());
+        byte_stream.push(b'\n');
+    }
+    Ok(format!("sha256:{}", crate::download::sha256_bytes(&byte_stream)))
+}
+
+fn write_typr_registry(
+    context: &Context,
+    lang: &Lang,
+    dir: &Path,
+    package: &str,
+    source_files: &BTreeMap<String, u64>,
+) {
+    let schema = export_schema(context, lang);
+    let mut entries = Vec::new();
+    for (name, mut declaration) in schema.types.0.clone() {
+        if !declaration.exported {
+            continue;
+        }
+        declaration.package = Some(package.to_string());
+        let name = name.rsplit("::").next().unwrap_or(&name).to_string();
+        let constructor = declaration
+            .generated
+            .constructor
+            .clone()
+            .unwrap_or_else(|| name.to_string());
+        let validator = declaration.generated.validator.clone();
+        let coercer = declaration.generated.coercer.clone();
+        let kind = declaration.kind;
+        let mut fields = Vec::new();
+        if let Some(record_fields) = &declaration.node.fields {
+            for (field_name, field_node) in &record_fields.0 {
+                fields.push(format!(
+                    "{} = {}",
+                    r_name_string(field_name),
+                    r_field(field_name, field_node, &schema)
+                ));
+            }
+        }
+        let mut alias_parts = Vec::new();
+        if declaration.kind == "alias" {
+            if let Some(alias) = resolved_alias_node(&schema, &name) {
+                if !alias.type_.is_empty() {
+                    alias_parts.push(format!("base = \"{}\"", r_escape(alias.type_)));
+                }
+                if let Some(values) = &alias.values {
+                    if let Some(enum_value) = r_enum(values) {
+                        alias_parts.push(format!("enum = {enum_value}"));
+                    }
+                }
+                if let Some(refine) = &alias.refine {
+                    if let Some(refine) = r_refine(refine) {
+                        alias_parts.push(format!("refine = {refine}"));
+                    }
+                }
+            }
+        }
+        entries.push(format!(
+            "{name} = list(name = \"{name}\", kind = \"{kind}\", package = \"{package}\", exported = TRUE, constructor = \"{constructor}\", validator = {validator}, coercer = {coercer}, fields = list({fields}){alias_suffix})",
+            validator = validator.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
+            coercer = coercer.as_ref().map(|v| format!("\"{v}\"")).unwrap_or_else(|| "NULL".to_string()),
+            fields = fields.join(", "),
+            alias_suffix = if alias_parts.is_empty() { String::new() } else { format!(", {}", alias_parts.join(", ")) },
+        ));
+    }
+    let sources = source_hash(dir, source_files).unwrap_or_else(|error| panic!("{error}"));
+    let content = format!(
+        ".typr_registry <- list(\n  {}\n)\nattr(.typr_registry, \"generator\") <- list(compiler = \"{}\", schema_version = {}L, sources = \"sha256:{}\")\n",
+        entries.join(",\n  "),
+        env!("CARGO_PKG_VERSION"),
+        typr_core::processes::schema::SCHEMA_VERSION,
+        sources.strip_prefix("sha256:").unwrap_or(&sources)
+    );
+    let _ = fs::write(dir.join("R").join("typr_registry.R"), content);
+}
+
+pub fn build_project_check(no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
+    let r_dir = PathBuf::from("R");
+    let mut before = Vec::<(PathBuf, Vec<u8>)>::new();
+    if r_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&r_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        before.push((path, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    build_project_impl(false, checked_mode, strict_mode, true, true, !no_incremental, edge);
+
+    let mut after = Vec::<(PathBuf, Vec<u8>)>::new();
+    if r_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&r_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        after.push((path, bytes));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut differing = Vec::new();
+    for (path, old) in &before {
+        if after.iter().find(|(p, _)| p == path).map(|(_, new)| new) != Some(old) {
+            differing.push(path.display().to_string());
+        }
+    }
+    for (path, _) in &after {
+        if !before.iter().any(|(p, _)| p == path) {
+            differing.push(path.display().to_string());
+        }
+    }
+
+    let old_sources = before
+        .iter()
+        .find(|(path, _)| path == &PathBuf::from("R/typr_registry.R"));
+    let new_sources = after
+        .iter()
+        .find(|(path, _)| path == &PathBuf::from("R/typr_registry.R"));
+    if let (Some((_, old)), Some((_, new))) = (old_sources, new_sources) {
+        let source_marker = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .find(|line| line.contains("sources = \"sha256:"))
+                .map(str::to_owned)
+        };
+        if source_marker(old) != source_marker(new) {
+            differing.push("sources changed".to_string());
+        }
+    }
+
+    for (path, _) in &after {
+        if !before.iter().any(|(p, _)| p == path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    for (path, old) in before {
+        let _ = fs::write(path, old);
+    }
+
+    if !differing.is_empty() {
+        for path in differing {
+            eprintln!("typr build --check: {path} is out of date");
+        }
+        std::process::exit(1);
+    }
+}
+
+pub fn build_project(test_mode: bool, no_incremental: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
+    build_project_impl(
+        test_mode,
+        checked_mode,
+        strict_mode,
+        false,
+        false,
+        !no_incremental,
+        edge,
+    );
+}
+
+fn contains_test_block(lang: &Lang) -> bool {
+    match lang {
+        Lang::TestBlock { .. } => true,
+        Lang::Lines { value, .. } | Lang::Scope { body: value, .. } | Lang::Module { body: value, .. } => {
+            value.iter().any(contains_test_block)
+        }
+        _ => false,
+    }
+}
+
+fn discover_test_modules(typ_r_dir: &Path) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(typ_r_dir).map_err(|error| format!("Cannot read {}: {error}", typ_r_dir.display()))?;
+    let mut modules = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Cannot read an entry in {}: {error}", typ_r_dir.display()))?;
+        if !entry
+            .file_type()
+            .map_err(|error| format!("Cannot inspect {}: {error}", entry.path().display()))?
+            .is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("ty") {
+            continue;
+        }
+        let module = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| format!("Invalid TypR source filename: {}", path.display()))?;
+        if module == "main" {
+            continue;
+        }
+
+        let source = fs::read_to_string(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        let parsed = typr_core::processes::parsing::parse_from_string_with_errors(&source, &path.to_string_lossy());
+        if contains_test_block(&parsed.ast) {
+            modules.push(module.to_string());
+        }
+    }
+
+    modules.sort();
+    Ok(modules)
+}
+
+fn append_test_module_imports(lang: Lang, modules: &[String]) -> Lang {
+    if modules.is_empty() {
+        return lang;
+    }
+
+    let imports = modules.iter().map(|module| Lang::ModuleImport {
+        value: module.clone(),
+        help_data: HelpData::at("TypR/main.ty", 0, 0),
+    });
+    match lang {
+        Lang::Lines { mut value, help_data } => {
+            value.extend(imports);
+            Lang::Lines { value, help_data }
+        }
+        other => Lang::Lines {
+            value: std::iter::once(other).chain(imports).collect(),
+            help_data: HelpData::at("TypR/main.ty", 0, 0),
+        },
+    }
+}
+
+fn build_project_impl(
+    test_mode: bool,
+    checked_mode: bool,
+    strict_mode: bool,
+    quiet: bool,
+    skip_document: bool,
+    incremental: bool,
+    edge: bool,
+) {
+    enforce_r_constraint();
     let dir = PathBuf::from(".");
+    let test_modules = if test_mode {
+        match discover_test_modules(&dir.join("TypR")) {
+            Ok(modules) => modules,
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        Vec::new()
+    };
 
     // Whole-project short-circuit: when every source and generated file
     // still matches the manifest of the last successful build, there is
     // nothing to do. For a full build (with document step) we additionally
     // require that devtools::document succeeded at least once, so a project
     // only ever built via `typr run` still gets its NAMESPACE updated.
-    if incremental {
+    // The manifest says nothing of an edge file still to be created.
+    let edge_missing = edge && !is_generated_edge_file(&dir.join("R").join(EDGE_FILE));
+    // Test builds must rediscover unimported modules containing `Test`
+    // blocks, including files added since the previous build.
+    if incremental && !test_mode && !edge_missing {
         if let Some(manifest) = cache::load_manifest(&dir) {
             let document_done = skip_document || manifest.devtools_input_hash.is_some();
-            if manifest.is_compatible(test_mode) && document_done && manifest.is_up_to_date(&dir) {
+            if manifest.is_compatible(test_mode, checked_mode) && document_done && manifest.is_up_to_date(&dir) {
                 if !quiet {
                     println!("Project up to date — nothing to rebuild.");
                 }
@@ -771,23 +1862,56 @@ fn build_project_impl(test_mode: bool, quiet: bool, skip_document: bool, increme
         }
     }
 
-    let context = Context::default()
-        .set_environment(Environment::Project)
-        .set_test_mode(test_mode);
+    let context = crate::standard_library::load_project_type_definitions(
+        Path::new("."),
+        Context::default()
+            .set_environment(Environment::Project)
+            .set_test_mode(test_mode)
+            .set_checked_mode(checked_mode),
+    );
 
     let step = Step::new("Parsing");
-    let (lang, expansion_info) =
+    let (mut lang, mut expansion_info) =
         parse_code_with_info(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let contracts = crate::contracts::load(Path::new("."), context.get_environment());
+    expansion_info.syntax_errors.extend(contracts.syntax_errors.clone());
+    expansion_info.files.extend(contracts.files.iter().cloned());
+    if test_mode {
+        let extra_modules = test_modules
+            .into_iter()
+            .filter(|module| !expansion_info.module_hashes.contains_key(module))
+            .collect::<Vec<_>>();
+        if !extra_modules.is_empty() {
+            lang = append_test_module_imports(lang, &extra_modules);
+            let (expanded, extra_info) =
+                crate::metaprogramming::metaprogrammation_with_info(lang, context.get_environment());
+            lang = expanded;
+            expansion_info.files.extend(extra_info.files);
+            expansion_info.module_hashes.extend(extra_info.module_hashes);
+            for (module, dependencies) in extra_info.deps {
+                expansion_info.deps.entry(module).or_default().extend(dependencies);
+            }
+            expansion_info.syntax_errors.extend(extra_info.syntax_errors);
+        }
+    }
+    if report_syntax_errors(std::mem::take(&mut expansion_info.syntax_errors)) {
+        step.fail();
+        std::process::exit(1);
+    }
     step.done();
 
     // Per-module type-check cache: unchanged modules (same source + deps +
     // upstream context) are replayed from .typr_cache/modules/ instead of
     // being re-typed. See typr-core's module_cache for the replay semantics.
-    let module_store = if incremental {
+    // The program the contract is checked against: `TypR/` alone.
+    let program = lang.clone();
+    let lang = crate::contracts::weave(&contracts, lang);
+    // A contract's types sit upstream of every module: their cache would not see it change.
+    let module_store = if incremental && contracts.is_empty() {
         let store = cache::FsModuleStore::new(dir.join(cache::CACHE_DIR).join("modules"));
         typr_core::processes::type_checking::module_cache::install(
             Box::new(store.clone()),
-            cache::module_cache_salt(test_mode),
+            cache::module_cache_salt(test_mode, checked_mode),
             cache::combined_module_hashes(&expansion_info),
         );
         Some(store)
@@ -797,9 +1921,12 @@ fn build_project_impl(test_mode: bool, quiet: bool, skip_document: bool, increme
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    if type_checker.has_errors() {
+    let contract_errors = crate::contracts::errors(&contracts, &program, &type_checker.get_context());
+    let type_errors = type_checker.has_errors() || !contract_errors.is_empty();
+    if type_errors {
         step.fail();
         type_checker.show_errors();
+        crate::contracts::show(&contract_errors);
     } else {
         step.done();
     }
@@ -812,13 +1939,19 @@ fn build_project_impl(test_mode: bool, quiet: bool, skip_document: bool, increme
         store.gc();
     }
 
+    // Nothing is written for a program that does not type-check.
+    if type_errors {
+        std::process::exit(1);
+    }
+    warn_annotations(&type_checker.get_context(), &lang);
+
     // Build the SPG once, with the real package name/version, and reuse it
     // for both roxygen injection and the document step (which used to
     // re-parse and re-type-check the whole project a second time).
     let package = get_package_name().unwrap_or_else(|_| "unknown".to_string());
     let version = get_package_version().unwrap_or_else(|_| "0.0.0".to_string());
     let items: Vec<Lang> = type_checker.get_code().iter().cloned().collect();
-    let spg = build_spg_from_items(&items, &package, &version);
+    let spg = build_spg_from_items(&items, &package, &version, None);
     let roxygen_entries = build_roxygen_entries(&spg);
 
     let step = Step::new("Transpiling");
@@ -829,37 +1962,41 @@ fn build_project_impl(test_mode: bool, quiet: bool, skip_document: bool, increme
     inject_roxygen_into_module_files(&PathBuf::from("R"), &roxygen_entries);
     step.done();
 
+    let (had_error, auto_defaults) = plan_r_names(&type_checker.get_context(), &content, &dir, strict_mode);
+    if had_error {
+        std::process::exit(1);
+    }
+
     let step = Step::new("Writing R files");
-    write_header(type_checker.get_context(), &dir, Environment::Project);
-    write_to_r_lang(
-        content,
-        &PathBuf::from("R"),
-        "main.R",
-        context.get_environment(),
+    write_header(type_checker.get_context(), &dir, Environment::Project, &auto_defaults);
+    write_to_r_lang(content, &PathBuf::from("R"), "main.R", context.get_environment());
+    write_typr_registry(
+        &type_checker.get_context(),
+        &lang,
+        &dir,
+        &package,
+        &expansion_info.files,
     );
     write_loader(&dir);
     step.done();
+    write_edge_cases(&type_checker.get_context(), &lang, &dir.join("R"), edge);
 
     // Carry the last successful devtools run forward so the document step
     // can skip the R subprocess when its inputs did not change.
-    let mut manifest = cache::BuildManifest::new(test_mode);
+    let mut manifest = cache::BuildManifest::new(test_mode, checked_mode);
     manifest.source_hashes = expansion_info.files.clone();
     if let Some(previous) = cache::load_manifest(&dir) {
-        if previous.is_compatible(test_mode) {
+        if previous.is_compatible(test_mode, checked_mode) {
             manifest.devtools_input_hash = previous.devtools_input_hash;
         }
     }
 
     if !skip_document {
-        let manifest_ref = if incremental {
-            Some(&mut manifest)
-        } else {
-            None
-        };
+        let manifest_ref = if incremental { Some(&mut manifest) } else { None };
         document_from_spg(&spg, quiet, manifest_ref);
     }
 
-    if incremental && !type_checker.has_errors() {
+    if incremental {
         manifest.output_hashes = cache::collect_output_hashes(&dir);
         cache::save_manifest(&dir, &manifest);
     }
@@ -869,35 +2006,79 @@ fn build_project_impl(test_mode: bool, quiet: bool, skip_document: bool, increme
     }
 }
 
-pub fn build_file(path: &Path, test_mode: bool) {
+/// A single-file test build compiles the file outside any module, so its
+/// `Test` blocks get no `M$.test_<name>` preamble. Inside a project, the
+/// resulting `tests/testthat/test-<file>.R` would overwrite the project build's
+/// and `devtools::test()` (which loads the package from `R/`) would then not
+/// find the module's non-method members (`default()`, `right`, …).
+fn refuse_file_test_build_in_project(dir: &Path, path: &Path) -> Result<(), String> {
+    if dir.join("TypR").join("main.ty").is_file() && dir.join("DESCRIPTION").is_file() {
+        return Err(format!(
+            "`typr build --test {}` compiles a single file outside the project's modules and would \
+             overwrite tests/testthat/ with test files that cannot see the module's members.\n\
+             In a project, run `typr test` (or `typr build --test` with no file) instead.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+pub fn build_file(path: &Path, test_mode: bool, checked_mode: bool, strict_mode: bool, edge: bool) {
     let dir = PathBuf::from(".");
+    if test_mode {
+        if let Err(message) = refuse_file_test_build_in_project(&dir, path) {
+            eprintln!("error: {message}");
+            std::process::exit(1);
+        }
+    }
     write_std_for_type_checking(&dir);
 
     let step = Step::new("Parsing");
-    let lang = parse_code(path, Environment::StandAlone);
+    let (lang, syntax_errors) = parse_code(path, Environment::StandAlone);
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
+        std::process::exit(1);
+    }
     step.done();
 
-    let context = Context::default().set_test_mode(test_mode);
+    let context = crate::standard_library::load_project_type_definitions(
+        Path::new("."),
+        Context::default()
+            .set_test_mode(test_mode)
+            .set_checked_mode(checked_mode),
+    );
 
     let step = Step::new("Type checking");
     let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
+    if type_checker.has_errors() {
+        step.fail();
+        type_checker.show_errors();
+        std::process::exit(1);
+    }
     step.done();
+    warn_annotations(&type_checker.get_context(), &lang);
 
-    let r_file_name = path
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .replace(".ty", ".R");
+    let r_file_name = path.file_name().unwrap().to_str().unwrap().replace(".ty", ".R");
 
     let step = Step::new("Transpiling");
     let content = type_checker.clone().transpile();
     step.done();
 
+    let (had_error, auto_defaults) = plan_r_names(&type_checker.get_context(), &content, &dir, strict_mode);
+    if had_error {
+        std::process::exit(1);
+    }
+
     let step = Step::new("Writing R files");
-    write_header(type_checker.get_context(), &dir, Environment::StandAlone);
+    write_header(
+        type_checker.get_context(),
+        &dir,
+        Environment::StandAlone,
+        &auto_defaults,
+    );
     write_to_r_lang(content, &dir, &r_file_name, context.get_environment());
     step.done();
+    write_edge_cases(&type_checker.get_context(), &lang, &dir, edge);
 
     println!("Generated R code: {:?}", dir.join(&r_file_name));
 }
@@ -925,8 +2106,8 @@ fn rprof_wrap(r_body: &str) -> String {
     )
 }
 
-pub fn run_project(profile: bool) {
-    build_project_impl(false, true, true, true);
+pub fn run_in_project(profile: bool, checked_mode: bool, strict_mode: bool) {
+    build_project_impl(false, checked_mode, strict_mode, true, true, true, false);
     // Use the TypR loader instead of devtools to respect module encapsulation.
     // Top-level code in main.ty already runs as a side effect of sourcing it
     // (sys.source() inside load_module()). The `module Main { @pub let main
@@ -951,7 +2132,11 @@ pub fn run_project(profile: bool) {
         base_command.to_string()
     };
     let step = Step::new("Running");
-    match Command::new("Rscript").arg("-e").arg(&r_command).output() {
+    match crate::toolchain::current_env()
+        .rscript_eval(&r_command)
+        .command()
+        .output()
+    {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -984,53 +2169,74 @@ fn strip_shebang(content: &str) -> &str {
     }
 }
 
+// run the file normally
 pub fn run_file(path: &Path) {
-    run_file_impl(path, false, false);
+    run_file_impl(path, false, false, false, false);
 }
 
-pub fn run_file_keep(path: &Path, profile: bool) {
-    run_file_impl(path, true, profile);
+/// run the file while keeping the generated
+/// R files (app.R, std.R, types.R, generic_functions.R)
+#[allow(non_snake_case)]
+pub fn run_file_keep_R_files(path: &Path, profile: bool, checked_mode: bool, strict_mode: bool) {
+    run_file_impl(path, true, profile, checked_mode, strict_mode);
 }
 
-fn run_file_impl(path: &Path, keep_files: bool, profile: bool) {
-    let raw = fs::read_to_string(path).unwrap_or_else(|e| {
-        eprintln!("Cannot read {:?}: {}", path, e);
+/// RAII guard that removes a temporary directory when dropped.
+struct TempDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempDirGuard {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self { path }
+    }
+
+    /// Drop the guard (clean up temp dir) and terminate.
+    fn fail(self) -> ! {
+        let _ = self;
         std::process::exit(1);
-    });
-    let content = strip_shebang(&raw);
-    let file_name = path.to_str().unwrap().to_string();
+    }
+}
 
-    let step = Step::new("Parsing");
-    let lang = parse_code_from_str(content, &file_name, Environment::StandAlone);
-    step.done();
-
-    let work_dir = if keep_files {
-        PathBuf::from(".")
-    } else {
-        let tmp = std::env::temp_dir().join(format!("typr_{}", std::process::id()));
-        fs::create_dir_all(&tmp).unwrap();
-        tmp
-    };
-
-    write_std_for_type_checking(&work_dir);
-    let context = Context::default();
-
-    let step = Step::new("Type checking");
-    let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
-    if type_checker.has_errors() {
-        step.fail();
-        type_checker.show_errors();
-        if !keep_files {
-            let _ = fs::remove_dir_all(&work_dir);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_dir_all(&path);
         }
+    }
+}
+
+// @explore
+fn run_file_impl(path: &Path, keep_files: bool, profile: bool, checked_mode: bool, strict_mode: bool) {
+    let step = Step::new("Parsing");
+    let content = get_content(path);
+    let file_name = path.to_str().unwrap().to_string();
+    let (lang, syntax_errors) = parse_code_from_str(&content, &file_name, Environment::StandAlone);
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
         std::process::exit(1);
     }
     step.done();
 
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("script");
+    let step = Step::new("Type checking");
+    let work_dir = get_working_directory(keep_files);
+    let guard = TempDirGuard::new(if keep_files { None } else { Some(work_dir.clone()) });
+    write_std_for_type_checking(&work_dir);
+    let context = crate::standard_library::load_project_type_definitions(
+        Path::new("."),
+        Context::default().set_checked_mode(checked_mode),
+    );
+    let type_checker = TypeChecker::new(context.clone()).typing_no_panic(&lang);
+    if type_checker.has_errors() {
+        step.fail();
+        type_checker.show_errors();
+        guard.fail();
+    }
+    step.done();
+    warn_annotations(&type_checker.get_context(), &lang);
+
+    let step = Step::new("Transpiling");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("script");
     let r_file_name = format!("{}.R", stem);
 
     // Change CWD to work_dir before transpiling so that write_output_file
@@ -1039,32 +2245,86 @@ fn run_file_impl(path: &Path, keep_files: bool, profile: bool) {
     if !keep_files {
         if let Err(e) = std::env::set_current_dir(&work_dir) {
             eprintln!("Cannot set working directory: {}", e);
-            let _ = fs::remove_dir_all(&work_dir);
-            std::process::exit(1);
+            guard.fail();
         }
     }
-
-    let step = Step::new("Transpiling");
     let r_content = type_checker.clone().transpile();
     step.done();
 
     let step = Step::new("Writing R files");
+    let (had_error, auto_defaults) = plan_r_names(&type_checker.get_context(), &r_content, &work_dir, strict_mode);
+    if had_error {
+        guard.fail();
+    }
     write_header(
         type_checker.get_context(),
         &work_dir,
         Environment::StandAlone,
+        &auto_defaults,
     );
-    write_to_r_lang(
-        r_content,
-        &work_dir,
-        &r_file_name,
-        context.get_environment(),
-    );
+    write_to_r_lang(r_content, &work_dir, &r_file_name, context.get_environment());
     step.done();
 
-    let r_path = work_dir.join(&r_file_name);
     let step = Step::new("Running");
-    let result = if profile {
+    let r_path = work_dir.join(&r_file_name);
+    let result = run_script(profile, &work_dir, r_path);
+
+    match result {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.success() {
+                step.clear();
+                if !stdout.is_empty() {
+                    print!("{}", stdout);
+                }
+            } else {
+                step.fail();
+                eprintln!("Error (code {}):\n{}", output.status, stderr);
+                if !stdout.is_empty() {
+                    print!("{}", stdout);
+                }
+                guard.fail();
+            }
+        }
+        Err(e) => {
+            step.fail();
+            eprintln!("{}", run_script_error(&e));
+        }
+    }
+}
+
+fn run_script_error(error: &std::io::Error) -> String {
+    let message = format!("Failed to execute Rscript: {error}");
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("{message}\nPlease install R with `typr setup-r`.")
+    } else {
+        message
+    }
+}
+
+fn get_working_directory(keep_files: bool) -> PathBuf {
+    let work_dir = if keep_files {
+        PathBuf::from(".")
+    } else {
+        let tmp = std::env::temp_dir().join(format!("typr_{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        tmp
+    };
+    work_dir
+}
+
+fn get_content(path: &Path) -> String {
+    let raw = fs::read_to_string(path).unwrap_or_else(|e| {
+        eprintln!("Cannot read {:?}: {}", path, e);
+        std::process::exit(1);
+    });
+    let content = strip_shebang(&raw);
+    content.to_string()
+}
+
+fn run_script(profile: bool, work_dir: &PathBuf, r_path: PathBuf) -> Result<std::process::Output, std::io::Error> {
+    if profile {
         let r_path_str = r_path.to_str().unwrap_or("script.R");
         let profile_script = format!(
             r#"
@@ -1086,44 +2346,17 @@ if (is.null(p) || nrow(p$by.self) == 0L) {{
 "#,
             r_path_str = r_path_str
         );
-        Command::new("Rscript")
-            .current_dir(&work_dir)
-            .arg("-e")
-            .arg(&profile_script)
+        crate::toolchain::project_env(work_dir)
+            .rscript_eval(&profile_script)
+            .command()
+            .current_dir(work_dir)
             .output()
     } else {
-        Command::new("Rscript")
-            .current_dir(&work_dir)
-            .arg(&r_path)
+        crate::toolchain::project_env(work_dir)
+            .rscript_file(&r_path)
+            .command()
+            .current_dir(work_dir)
             .output()
-    };
-
-    if !keep_files {
-        let _ = fs::remove_dir_all(&work_dir);
-    }
-
-    match result {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if output.status.success() {
-                step.clear();
-                if !stdout.is_empty() {
-                    print!("{}", stdout);
-                }
-            } else {
-                step.fail();
-                eprintln!("Error (code {}):\n{}", output.status, stderr);
-                if !stdout.is_empty() {
-                    print!("{}", stdout);
-                }
-                std::process::exit(1);
-            }
-        }
-        Err(e) => {
-            step.fail();
-            eprintln!("Failed to execute Rscript: {}", e);
-        }
     }
 }
 
@@ -1131,12 +2364,11 @@ fn write_context_json(context: &Context, output_dir: &Path) {
     let json = serde_json::to_string_pretty(context).expect("Failed to serialize context to JSON");
     let path = output_dir.join("context.json");
     let mut file = File::create(&path).expect("Failed to create context.json");
-    file.write_all(json.as_bytes())
-        .expect("Failed to write context.json");
+    file.write_all(json.as_bytes()).expect("Failed to write context.json");
 }
 
 pub fn test(profile: bool) {
-    build_project(true, false);
+    build_project(true, false, false, false, false);
     // Load modules in test mode so @testable members are accessible in test files.
     // Then delegate test discovery to devtools::test().
     let base_command = concat!(
@@ -1152,7 +2384,7 @@ pub fn test(profile: bool) {
 
     println!("Execution of: R -e \"{}\"", r_command);
 
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+    let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
 
     match output {
         Ok(output) => {
@@ -1183,8 +2415,8 @@ pub fn get_package_name() -> Result<String, String> {
         return Err("DESCRIPTION file not found. Are you at the project root?".to_string());
     }
 
-    let content = fs::read_to_string(&description_path)
-        .map_err(|e| format!("Error reading file DESCRIPTION: {}", e))?;
+    let content =
+        fs::read_to_string(&description_path).map_err(|e| format!("Error reading file DESCRIPTION: {}", e))?;
 
     for line in content.lines() {
         if line.starts_with("Package:") {
@@ -1203,8 +2435,8 @@ pub fn get_package_version() -> Result<String, String> {
         return Err("DESCRIPTION file not found. Are you at the project root?".to_string());
     }
 
-    let content = fs::read_to_string(&description_path)
-        .map_err(|e| format!("Error reading file DESCRIPTION: {}", e))?;
+    let content =
+        fs::read_to_string(&description_path).map_err(|e| format!("Error reading file DESCRIPTION: {}", e))?;
 
     for line in content.lines() {
         if line.starts_with("Version:") {
@@ -1220,7 +2452,11 @@ pub fn generate_spg(output: Option<PathBuf>) {
     let context = Context::default().set_environment(Environment::Project);
 
     let step = Step::new("Parsing");
-    let lang = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let (lang, syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
+        std::process::exit(1);
+    }
     step.done();
 
     let step = Step::new("Type checking");
@@ -1237,138 +2473,94 @@ pub fn generate_spg(output: Option<PathBuf>) {
 
     let step = Step::new("Building semantic graph");
     let typed_items: Vec<Lang> = type_checker.get_code().iter().cloned().collect();
-    let spg = build_spg_from_items(&typed_items, &package, &version);
+    let spg = build_spg_from_items(&typed_items, &package, &version, None);
     step.done();
 
     let out_path = output.unwrap_or_else(|| PathBuf::from("spg.json"));
     let json = serde_json::to_string_pretty(&spg).expect("Failed to serialize SPG");
     let mut file = File::create(&out_path).expect("Failed to create SPG output file");
-    file.write_all(json.as_bytes())
-        .expect("Failed to write SPG file");
+    file.write_all(json.as_bytes()).expect("Failed to write SPG file");
     println!("Semantic graph written to {:?}", out_path);
 }
 
-pub fn renv_init(project_path: &std::path::Path) {
-    println!("Initializing renv...");
-
-    let r_command = "renv::init()";
-    println!("Executing: R -e \"{}\"", r_command);
-
-    let output = Command::new("R")
-        .arg("-e")
-        .arg(r_command)
-        .current_dir(project_path)
-        .output();
-
-    match output {
-        Ok(output) => {
-            if output.status.success() {
-                println!("renv initialized successfully!");
-
-                if !output.stdout.is_empty() {
-                    println!("\n{}", String::from_utf8_lossy(&output.stdout));
-                }
-            } else {
-                eprintln!("Warning: renv initialization may have failed");
-                if !output.stderr.is_empty() {
-                    eprintln!("\n{}", String::from_utf8_lossy(&output.stderr));
-                }
+/// Run `cmd` (a uvr/R subprocess), streaming nothing but reporting failures.
+/// Returns `true` on success.
+fn run_cmd(cmd: &crate::toolchain::Cmd, dir: Option<&Path>) -> bool {
+    let mut command = cmd.command();
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    match command.output() {
+        Ok(output) if output.status.success() => {
+            if !output.stdout.is_empty() {
+                println!("\n{}", String::from_utf8_lossy(&output.stdout));
             }
+            true
+        }
+        Ok(output) => {
+            if !output.stderr.is_empty() {
+                eprintln!("\n{}", String::from_utf8_lossy(&output.stderr));
+            }
+            false
         }
         Err(e) => {
-            eprintln!("Warning: Could not execute renv::init(): {}", e);
-            eprintln!("Make sure that renv is installed (install.packages('renv')).");
+            eprintln!("Error executing `{}`: {}", cmd.program, e);
+            false
         }
     }
 }
 
-pub fn renv_snapshot() {
-    println!("Taking renv snapshot...");
+/// R packages every uvr project of ours needs as dev-dependencies.
+pub const UVR_DEV_PACKAGES: [&str; 3] = ["devtools", "testthat", "usethis"];
 
-    let r_command = "renv::snapshot()";
-    println!("Executing: R -e \"{}\"", r_command);
-
-    let output = Command::new("R").arg("-e").arg(r_command).output();
-
-    match output {
-        Ok(output) => {
-            if output.status.success() {
-                println!("renv snapshot saved successfully!");
-
-                if !output.stdout.is_empty() {
-                    println!("\n{}", String::from_utf8_lossy(&output.stdout));
-                }
-            } else {
-                eprintln!("Warning: renv snapshot may have failed");
-                if !output.stderr.is_empty() {
-                    eprintln!("\n{}", String::from_utf8_lossy(&output.stderr));
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!("Warning: Could not execute renv::snapshot(): {}", e);
-        }
+/// `typr new`: set up the uvr environment. A missing uvr is not fatal — the
+/// project exists either way — but is reported with what to run later.
+pub fn uvr_init(name: &str, project_path: &Path) {
+    use crate::toolchain;
+    if let Err(msg) = toolchain::require_r(None).and_then(|_| toolchain::require_uvr()) {
+        eprintln!(
+            "Warning: {}\nThe project was created without a uvr environment; \
+                   run `uvr init --here {}` once uvr is installed.",
+            msg, name
+        );
+        return;
+    }
+    println!("Initializing uvr...");
+    if !run_cmd(&toolchain::init(name, false), Some(project_path)) {
+        eprintln!(
+            "Warning: `uvr init` failed; run it yourself in '{}'.",
+            project_path.display()
+        );
+        return;
+    }
+    let dev: Vec<String> = UVR_DEV_PACKAGES.iter().map(|p| p.to_string()).collect();
+    println!("Installing dev dependencies: {}", dev.join(", "));
+    if run_cmd(&toolchain::add_packages(&dev, true), Some(project_path)) {
+        println!("uvr initialized successfully!");
+    } else {
+        eprintln!(
+            "Warning: could not install the dev dependencies; run `uvr add --dev {}`.",
+            dev.join(" ")
+        );
     }
 }
 
-fn is_renv_active() -> bool {
-    std::env::current_dir()
-        .map(|d| d.join("renv.lock").exists())
-        .unwrap_or(false)
+/// The current project's uvr environment, or exit with a hint: every package
+/// installation goes through uvr.
+fn require_uvr_project() {
+    if let Err(msg) = crate::toolchain::require_r(None).and_then(|_| crate::toolchain::require_uvr()) {
+        eprintln!("Error: {}", msg);
+        std::process::exit(1);
+    }
+    if crate::toolchain::current_env().root().is_none() {
+        eprintln!("Error: no `uvr.toml` found. Run `uvr init --here <name>` in the project first.");
+        std::process::exit(1);
+    }
 }
 
 pub fn pkg_install(packages: Option<&[String]>) {
     match packages {
-        Some(pkgs) if !pkgs.is_empty() => {
-            let renv = is_renv_active();
-
-            let r_command = if renv {
-                println!("Installing packages via renv: {:?}", pkgs);
-                let pkgs_str = pkgs
-                    .iter()
-                    .map(|p| format!("'{}'", p))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("renv::install(c({}))", pkgs_str)
-            } else {
-                println!("Installing packages from CRAN: {:?}", pkgs);
-                let pkgs_str = pkgs
-                    .iter()
-                    .map(|p| format!("'{}'", p))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("install.packages(c({}))", pkgs_str)
-            };
-            println!("Executing: R -e \"{}\"", r_command);
-
-            let output = Command::new("R").arg("-e").arg(&r_command).output();
-
-            match output {
-                Ok(output) => {
-                    if output.status.success() {
-                        println!("Package(s) installed successfully!");
-
-                        if !output.stdout.is_empty() {
-                            println!("\n{}", String::from_utf8_lossy(&output.stdout));
-                        }
-
-                        if !renv {
-                            renv_snapshot();
-                        }
-                    } else {
-                        eprintln!("Error during package installation");
-                        if !output.stderr.is_empty() {
-                            eprintln!("\n{}", String::from_utf8_lossy(&output.stderr));
-                        }
-                        std::process::exit(1);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error executing R command: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        }
+        Some(pkgs) if !pkgs.is_empty() => use_packages(pkgs),
         _ => {
             println!("Installing the local package...");
 
@@ -1380,11 +2572,11 @@ pub fn pkg_install(packages: Option<&[String]>) {
                 }
             };
 
-            let project_path = current_dir.to_str().unwrap();
+            let project_path = r_path(&current_dir);
             let r_command = format!("devtools::install_local('{}')", project_path);
             println!("Executing: R -e \"{}\"", r_command);
 
-            let output = Command::new("R").arg("-e").arg(&r_command).output();
+            let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
 
             match output {
                 Ok(output) => {
@@ -1428,7 +2620,7 @@ pub fn pkg_uninstall() {
     let r_command = format!("remove.packages('{}')", package_name);
     println!("Executing: R -e \"{}\"", r_command);
 
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+    let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
 
     match output {
         Ok(output) => {
@@ -1472,9 +2664,9 @@ pub fn pkgdown() {
             std::process::exit(1);
         }
     };
-    let project_path = current_dir.to_str().unwrap_or(".");
+    let project_path = r_path(&current_dir);
     let r_command = format!("pkgdown::build_site('{}')", project_path);
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+    let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
     match output {
         Ok(out) if out.status.success() => {
             step.done();
@@ -1497,11 +2689,20 @@ pub fn pkgdown() {
 }
 
 fn document_impl(quiet: bool) {
-    // Step 1: Parse + type-check the project to build the SPG.
-    let context = Context::default().set_environment(Environment::Project);
+    // Step 1: Parse + type-check the project to build the SPG. Load the
+    // pinned package definitions (`typr.lock`) like `check`/`build` do, so
+    // the documented types match what those commands see.
+    let context = crate::standard_library::load_project_type_definitions(
+        Path::new("."),
+        Context::default().set_environment(Environment::Project),
+    );
 
     let step = Step::new("Parsing");
-    let lang = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    let (lang, syntax_errors) = parse_code(&PathBuf::from("TypR/main.ty"), context.get_environment());
+    if report_syntax_errors(syntax_errors) {
+        step.fail();
+        std::process::exit(1);
+    }
     step.done();
 
     let step = Step::new("Type checking");
@@ -1518,7 +2719,7 @@ fn document_impl(quiet: bool) {
     let items: Vec<Lang> = type_checker.get_code().iter().cloned().collect();
 
     let step = Step::new("Building semantic graph");
-    let spg = build_spg_from_items(&items, &package, &version);
+    let spg = build_spg_from_items(&items, &package, &version, None);
     step.done();
 
     // No manifest: an explicit `typr document` always runs devtools.
@@ -1571,11 +2772,7 @@ fn document_from_spg(spg: &Spg, quiet: bool, manifest: Option<&mut cache::BuildM
     }
 
     let step = Step::new("Compiling vignette templates");
-    match crate::vignette_renderer::process_vignette_templates(
-        &fragments_dir,
-        &vignettes_dir,
-        &compiled_dir,
-    ) {
+    match crate::vignette_renderer::process_vignette_templates(&fragments_dir, &vignettes_dir, &compiled_dir) {
         Ok(count) => {
             step.done();
             if !quiet && count > 0 {
@@ -1595,6 +2792,18 @@ fn document_from_spg(spg: &Spg, quiet: bool, manifest: Option<&mut cache::BuildM
     update_namespace(quiet, manifest);
 }
 
+/// Format a path for embedding in a single-quoted R string literal.
+///
+/// R accepts forward slashes as path separators on every platform,
+/// Windows included — while backslashes in a Windows absolute path are
+/// read by R's parser as escape sequences (`\U` starts a unicode
+/// escape, which aborts commands like `devtools::install_local()`).
+/// Converting to forward slashes is the standard fix and is a no-op on
+/// Unix paths, which contain no backslashes.
+fn r_path(p: &std::path::Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
 /// Run `devtools::document(roclets = c('collate', 'namespace'))`. When a
 /// build manifest is provided and the inputs of that run (`R/*.R` +
 /// `DESCRIPTION`) hash to the same value as the last successful run, the R
@@ -1603,10 +2812,7 @@ fn update_namespace(quiet: bool, manifest: Option<&mut cache::BuildManifest>) {
     let step = Step::new("Updating NAMESPACE");
     let input_hash = cache::devtools_input_hash(Path::new("."));
     if let Some(m) = &manifest {
-        if input_hash.is_some()
-            && m.devtools_input_hash == input_hash
-            && Path::new("NAMESPACE").exists()
-        {
+        if input_hash.is_some() && m.devtools_input_hash == input_hash && Path::new("NAMESPACE").exists() {
             step.done();
             if !quiet {
                 println!("  NAMESPACE up to date — devtools::document skipped");
@@ -1621,12 +2827,12 @@ fn update_namespace(quiet: bool, manifest: Option<&mut cache::BuildManifest>) {
             std::process::exit(1);
         }
     };
-    let project_path = current_dir.to_str().unwrap_or(".");
+    let project_path = r_path(&current_dir);
     let r_command = format!(
         "devtools::document('{}', roclets = c('collate', 'namespace'))",
         project_path
     );
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+    let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
     match output {
         Ok(out) if out.status.success() => {
             step.done();
@@ -1638,9 +2844,7 @@ fn update_namespace(quiet: bool, manifest: Option<&mut cache::BuildManifest>) {
             // devtools is optional; NAMESPACE may be stale but Rd files are ready.
             step.fail();
             if !quiet {
-                eprintln!(
-                    "Warning: NAMESPACE update failed (devtools/roxygen2 may not be installed)."
-                );
+                eprintln!("Warning: NAMESPACE update failed (devtools/roxygen2 may not be installed).");
                 // R routes progress messages to stderr and errors to stdout — show both.
                 if !out.stdout.is_empty() {
                     eprintln!("{}", String::from_utf8_lossy(&out.stdout));
@@ -1660,38 +2864,34 @@ fn update_namespace(quiet: bool, manifest: Option<&mut cache::BuildManifest>) {
 }
 
 pub fn use_package(package_name: &str) {
-    println!("Adding the package '{}' as a dependency...", package_name);
-    let r_command = format!("usethis::use_package('{}')", package_name);
-    println!("Execution of: R -e \"{}\"", r_command);
+    use_packages(&[package_name.to_string()]);
+}
 
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+/// Declare R packages in both places: installed through uvr (`uvr.toml`,
+/// `uvr.lock`, `.uvr/library`) and listed in `DESCRIPTION` `Imports`.
+pub fn use_packages(packages: &[String]) {
+    require_uvr_project();
 
-    match output {
-        Ok(output) => {
-            if output.status.success() {
-                println!(
-                    "Package '{}' successfully added to dependencies!",
-                    package_name
-                );
+    println!(
+        "Adding {} as dependenc{}...",
+        packages.join(", "),
+        if packages.len() == 1 { "y" } else { "ies" }
+    );
+    if !run_cmd(&crate::toolchain::add_packages(packages, false), None) {
+        eprintln!("Error: `uvr add` failed");
+        std::process::exit(1);
+    }
 
-                if !output.stdout.is_empty() {
-                    println!("\n{}", String::from_utf8_lossy(&output.stdout));
-                }
-            } else {
-                eprintln!("Error adding package '{}'", package_name);
-
-                if !output.stderr.is_empty() {
-                    eprintln!("\n{}", String::from_utf8_lossy(&output.stderr));
-                }
-
-                std::process::exit(1);
-            }
-        }
-        Err(e) => {
-            eprintln!("Error executing command R: {}", e);
-            eprintln!("Make sure that R and usethis are installed.");
+    let env = crate::toolchain::current_env();
+    for package_name in packages {
+        let r_command = format!("usethis::use_package('{}')", package_name);
+        println!("Execution of: R -e \"{}\"", r_command);
+        if !run_cmd(&env.r_eval(&r_command), None) {
+            eprintln!("Error adding package '{}' to DESCRIPTION", package_name);
+            eprintln!("Make sure that usethis is installed (`uvr add --dev usethis`).");
             std::process::exit(1);
         }
+        println!("Package '{}' successfully added to dependencies!", package_name);
     }
 }
 
@@ -1700,7 +2900,7 @@ pub fn load() {
 
     println!("Execution of: R -e \"{}\"", r_command);
 
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+    let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
 
     match output {
         Ok(output) => {
@@ -1730,7 +2930,7 @@ pub fn cran() {
     let r_command = "devtools::check()".to_string();
     println!("Execution of: R -e \"{}\"", r_command);
 
-    let output = Command::new("R").arg("-e").arg(&r_command).output();
+    let output = crate::toolchain::current_env().r_eval(&r_command).command().output();
 
     match output {
         Ok(output) => {
@@ -1772,4 +2972,155 @@ pub fn clean() {
         }
     };
     let _ = fs::remove_dir_all(cache::CACHE_DIR);
+}
+
+#[cfg(test)]
+mod roxygen_injection_tests {
+    use super::*;
+    use typr_core::processes::spg::model::Node;
+    use typr_core::processes::spg::model::NodeKind;
+
+    fn variable_node(name: &str, module_path: &[&str], type_str: &str) -> Node {
+        Node {
+            id: Node::make_id(
+                &NodeKind::Variable,
+                &module_path.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                name,
+            ),
+            kind: NodeKind::Variable,
+            name: name.to_string(),
+            module_path: module_path.iter().map(|s| s.to_string()).collect(),
+            visibility: Visibility::Export,
+            doc: None,
+            source: None,
+            payload: NodePayload::Variable {
+                type_str: type_str.to_string(),
+            },
+            meta: None,
+        }
+    }
+
+    /// A top-level plain `let` is always backtick-quoted by the transpiler
+    /// (`format_backtick`) — the injected `@format` block must target that
+    /// exact shape, not the unquoted `name <- value` a naive pattern would.
+    #[test]
+    fn top_level_variable_gets_format_block_on_backtick_quoted_declaration() {
+        let spg = Spg {
+            context: String::new(),
+            package: "pkg".into(),
+            version: "0.1.0".into(),
+            nodes: vec![variable_node("pi", &[], "num")],
+            edges: vec![],
+        };
+        let entries = build_roxygen_entries(&spg);
+        let content = "#' @export\n`pi` <- 3.14159 |> as.Number()\n".to_string();
+        let injected = inject_roxygen_headers(content, &entries);
+        assert!(injected.contains("#' @format \\code{num}"), "{}", injected);
+        assert!(injected.contains("`pi` <- 3.14159"), "{}", injected);
+    }
+
+    /// A module-nested exported variable is emitted twice in R: once as the
+    /// real (backtick-quoted) declaration inside `local({...})`, once as an
+    /// unquoted top-level re-export (`name <- Module$name`). Both must get
+    /// exactly one `@format` block each — this is a regression test for a bug
+    /// where an unquoted P1 pattern was a substring of the P3 re-export
+    /// pattern, causing `.replace()` to double-inject into the re-export line.
+    #[test]
+    fn module_nested_variable_gets_exactly_one_block_per_occurrence() {
+        let spg = Spg {
+            context: String::new(),
+            package: "pkg".into(),
+            version: "0.1.0".into(),
+            nodes: vec![variable_node("degrees", &["Geo"], "num")],
+            edges: vec![],
+        };
+        let entries = build_roxygen_entries(&spg);
+        let content = "local({\n#' @export\n`degrees` <- 90 |> as.Number()\nGeo$degrees <- degrees\n})\n#' @export\ndegrees <- Geo$degrees\n".to_string();
+        let injected = inject_roxygen_headers(content, &entries);
+        let occurrences = injected.matches("#' @format \\code{num}").count();
+        assert_eq!(
+            occurrences, 2,
+            "expected exactly one block for the local() declaration and one for the re-export, got:\n{}",
+            injected
+        );
+    }
+
+    /// An un-annotated `let` never reaches the SPG at all (see the
+    /// `Lang::Let` arm in `builder.rs`), so there is nothing to inject —
+    /// `build_roxygen_entries` must simply produce no entry for it.
+    #[test]
+    fn no_entry_without_a_variable_node() {
+        let spg = Spg {
+            context: String::new(),
+            package: "pkg".into(),
+            version: "0.1.0".into(),
+            nodes: vec![],
+            edges: vec![],
+        };
+        let entries = build_roxygen_entries(&spg);
+        assert!(entries.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod r_path_tests {
+    use super::r_path;
+    use std::path::Path;
+
+    /// The bug this fixes: a Windows absolute path interpolated into an
+    /// R string literal makes R's parser read `\U` as a unicode escape
+    /// and abort (`devtools::install_local('C:\Users\...')`). Forward
+    /// slashes are valid path separators in R on Windows too.
+    #[test]
+    fn windows_backslashes_become_forward_slashes() {
+        let p = Path::new(r"C:\Users\Desktop\TypR\mytestpkg");
+        assert_eq!(r_path(p), "C:/Users/Desktop/TypR/mytestpkg");
+    }
+
+    /// Unix paths contain no backslashes — the conversion must be a
+    /// no-op so Linux/macOS behavior is unchanged.
+    #[test]
+    fn unix_paths_are_unchanged() {
+        let p = Path::new("/home/user/mytestpkg");
+        assert_eq!(r_path(p), "/home/user/mytestpkg");
+    }
+
+    /// A bare "." (the fallback when the current directory can't be
+    /// read) must survive untouched.
+    #[test]
+    fn dot_fallback_is_unchanged() {
+        assert_eq!(r_path(Path::new(".")), ".");
+    }
+
+    /// The generated R command must not contain any backslash that R
+    /// could misread as an escape sequence.
+    #[test]
+    fn generated_r_command_contains_no_backslash() {
+        let p = Path::new(r"C:\Users\Desktop\TypR\mytestpkg");
+        let cmd = format!("devtools::install_local('{}')", r_path(p));
+        assert!(!cmd.contains('\\'), "{}", cmd);
+        assert_eq!(cmd, "devtools::install_local('C:/Users/Desktop/TypR/mytestpkg')");
+    }
+}
+
+#[cfg(test)]
+mod run_script_error_tests {
+    use super::run_script_error;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn missing_rscript_suggests_setup_r() {
+        let error = Error::new(ErrorKind::NotFound, "program not found");
+        let message = run_script_error(&error);
+
+        assert!(message.contains("Failed to execute Rscript: program not found"));
+        assert!(message.contains("Please install R with `typr setup-r`."));
+    }
+
+    #[test]
+    fn other_execution_errors_keep_the_existing_message() {
+        let error = Error::new(ErrorKind::PermissionDenied, "permission denied");
+
+        assert_eq!(run_script_error(&error), "Failed to execute Rscript: permission denied");
+    }
 }

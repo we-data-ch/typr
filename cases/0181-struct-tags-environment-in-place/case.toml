@@ -1,0 +1,8 @@
+title = "`struct()` pose des classes S3 sur un `environment` en place (effet de bord sur l'objet de l'appelant)"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

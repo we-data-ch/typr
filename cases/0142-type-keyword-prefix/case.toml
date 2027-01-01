@@ -1,0 +1,8 @@
+title = "a type keyword does not match a longer word"
+cmd = "check"
+layer = "parse"
+status = "fixed"
+created = "2026-11-26"
+origin = "perso"
+checked = false
+tags = ["parser"]

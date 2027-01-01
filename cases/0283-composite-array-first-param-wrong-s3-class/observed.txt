@@ -1,0 +1,16 @@
+# exit=1
+
+## stdout/stderr
+warning: missing R package(s): devtools
+         Run typr init to install them.
+  Parsing... done (21 ms)
+  Type checking... done (40 ms)
+  Transpiling... done (288 ms)
+  Writing R files... done (63 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans UseMethod("shifted", x) : 
+  pas de méthode pour 'shifted' applicable pour un objet de classe "c('typed_vec', 'Array0', 'Array1', 'Any')"
+Appels : load_module -> sys.source -> eval -> eval -> print -> shifted
+Exécution arrêtée
+

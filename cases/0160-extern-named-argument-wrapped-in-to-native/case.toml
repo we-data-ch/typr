@@ -1,0 +1,8 @@
+title = "`@extern` : un argument nommé est généré `erase(to_native(name = x))`"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

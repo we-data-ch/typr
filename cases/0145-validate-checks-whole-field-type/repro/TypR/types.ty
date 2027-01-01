@@ -1,0 +1,8 @@
+@pub
+type Color <- "red" | "blue";
+
+@pub
+type Quantity <- int & (> 0);
+
+@pub
+type Address <- list { city: char };

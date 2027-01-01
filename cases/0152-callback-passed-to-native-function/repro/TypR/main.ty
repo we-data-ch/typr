@@ -1,0 +1,6 @@
+type Coords <- [2, int];
+@extern base::lapply: (x: Any, f: (Coords) -> Coords) -> Any;
+let move <- fn(c: Coords): Coords { c + [1, 0] };
+let cs <- list([0, 0], [1, 1]);
+let r <- lapply(cs, move);
+print(length(r));

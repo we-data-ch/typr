@@ -1,0 +1,2 @@
+@length: (Any) -> int;
+let g <- fn(x: Any): bool { true && length(x) == 1 };

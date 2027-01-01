@@ -1,0 +1,10 @@
+type Anyway <- int;
+let a: Anyway <- "wrong";
+let b: interval <- 5;
+let c: Anything <- 5;
+
+let i: integer <- 1;
+let n: numeric <- 1.5;
+let l: logical <- true;
+let o: boolean <- false;
+let s: character <- "ok";

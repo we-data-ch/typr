@@ -1,0 +1,98 @@
+#' @include std.R
+#' @include generic_functions.R
+#' @include types.R
+#' @include animation.R
+#' @include object.R
+new_storyboard <- function(x, ...) UseMethod("new_storyboard")
+snapshots <- function(x, ...) UseMethod("snapshots")
+storyboard <- new.env(parent = emptyenv())
+local({
+Animation <- animation$Animation
+Object <- object$Object
+animate <- object$animate
+Snapshot <- function(objects, time, .spread = NULL) {
+  explicit <- list()
+  if (!missing(objects)) explicit[["objects"]] <- objects
+  if (!missing(time)) explicit[["time"]] <- time
+  x <- typr_spread_record(explicit, .spread)
+  as.Snapshot(x)
+}
+as.Snapshot <- function(x) {
+  if (!inherits(x, "Snapshot")) class(x) <- c("Snapshot", "list")
+  x <- validate_Snapshot(x)
+  x <- validate(x)
+  x
+}
+validate_Snapshot <- function(x) {
+  required_fields <- c("objects", "time")
+  missing_fields <- setdiff(required_fields, names(x))
+  if (length(missing_fields) > 0) {
+    stop(paste0("Validation failed for type Snapshot: missing fields: ", paste(missing_fields, collapse = ", ")))
+  }
+  for (v1 in typr_elements(x[["objects"]])) {
+    typr_check_fields(v1, c("id"), "Validation failed for type Snapshot: field 'objects'")
+    if (!inherits(v1[["id"]], "character")) stop("Validation failed for type Snapshot: field 'objects$id' must be of class character")
+    if (anyNA(v1[["id"]])) stop("Validation failed for type Snapshot: field 'objects$id' must not contain NA")
+  }
+  if (!inherits(x[["time"]], "integer")) stop("Validation failed for type Snapshot: field 'time' must be of class integer")
+  if (anyNA(x[["time"]])) stop("Validation failed for type Snapshot: field 'time' must not contain NA")
+  x
+}
+StoryBoard <- function(objects, snapshots, .spread = NULL) {
+  explicit <- list()
+  if (!missing(objects)) explicit[["objects"]] <- objects
+  if (!missing(snapshots)) explicit[["snapshots"]] <- snapshots
+  x <- typr_spread_record(explicit, .spread)
+  as.StoryBoard(x)
+}
+as.StoryBoard <- function(x) {
+  if (!inherits(x, "StoryBoard")) class(x) <- c("StoryBoard", "list")
+  x <- validate_StoryBoard(x)
+  x <- validate(x)
+  x
+}
+validate_StoryBoard <- function(x) {
+  required_fields <- c("objects", "snapshots")
+  missing_fields <- setdiff(required_fields, names(x))
+  if (length(missing_fields) > 0) {
+    stop(paste0("Validation failed for type StoryBoard: missing fields: ", paste(missing_fields, collapse = ", ")))
+  }
+  for (v1 in typr_elements(x[["objects"]])) {
+    typr_check_fields(v1, c("id"), "Validation failed for type StoryBoard: field 'objects'")
+    if (!inherits(v1[["id"]], "character")) stop("Validation failed for type StoryBoard: field 'objects$id' must be of class character")
+    if (anyNA(v1[["id"]])) stop("Validation failed for type StoryBoard: field 'objects$id' must not contain NA")
+  }
+  x
+}
+#' @method new_storyboard Array0
+`new_storyboard.Array0` <- (function(objects) {
+StoryBoard(objects = objects, snapshots = typed_vec(dim = c(0)) |> as.Array1())
+}) |> as.Generic()
+
+#' @method snapshot StoryBoard
+`snapshot.StoryBoard` <- (function(self, animation) {
+`objs` <- map(self$objects, function(x) { animate(x, animation) })
+
+`snap` <- Snapshot(time = animation$time, objects = objs)
+
+StoryBoard(objects = objs, snapshots = vec_extend(self$snapshots, snap))
+}) |> as.Generic()
+
+#' @method snapshots StoryBoard
+`snapshots.StoryBoard` <- (function(self, actions) {
+fold(actions, self, function(acc, x) { snapshot(acc, acc) })
+}) |> as.Generic()
+
+storyboard$Snapshot <- Snapshot
+storyboard$StoryBoard <- StoryBoard
+storyboard$new_storyboard.Array0 <- new_storyboard.Array0
+registerS3method("new_storyboard", "Array0", new_storyboard.Array0)
+snapshot <- function(x, ...) UseMethod("snapshot")
+registerS3method("snapshot", "StoryBoard", snapshot.StoryBoard)
+storyboard$snapshots.StoryBoard <- snapshots.StoryBoard
+registerS3method("snapshots", "StoryBoard", snapshots.StoryBoard)
+})
+storyboard$new_storyboard <- new_storyboard
+new_storyboard.Array0 <- storyboard$new_storyboard.Array0
+storyboard$snapshots <- snapshots
+snapshots.StoryBoard <- storyboard$snapshots.StoryBoard

@@ -13,35 +13,38 @@ pub fn signature_expression(
     expr: &Lang,
     var: &Var,
     typ: &Type,
-    is_extern: bool,
-    extern_r_name: Option<String>,
+    // `Some(name)` when the signature has an `r` external (`None`: no r external;
+    // `Some(None)`: the bare `@extern name: T;` form, same name).
+    r_extern: Option<Option<String>>,
 ) -> TypeContext {
     let mut constructor_errors = validate_named_constructors(context, typ);
     constructor_errors.extend(validate_operator_kinds(context, typ));
     let tc: TypeContext = if var.is_variable() {
         let new_var = FunctionType::try_from(typ.clone())
             .map(|ft| {
-                var.clone().set_type(
-                    ft.get_first_param()
-                        .unwrap_or(builder::unknown_function_type()),
-                )
+                var.clone()
+                    .set_type(ft.get_first_param().unwrap_or(builder::unknown_function_type()))
             })
             .unwrap_or(var.clone());
-        let mut new_context =
-            context
-                .clone()
-                .replace_or_push_var_type(new_var, typ.to_owned(), context);
-        if is_extern {
+        let mut new_context = context
+            .clone()
+            .replace_or_push_var_type(new_var, typ.to_owned(), context);
+        // Recorded for every signature, `@extern` included: the name has no
+        // TypR body either way, and the build needs to tell such names apart
+        // from ordinary definitions (see `Context::signature_fns`).
+        if !new_context.signature_fns.contains(&var.get_name()) {
+            new_context.signature_fns.push(var.get_name());
+        }
+        if let Some(extern_r_name) = r_extern.clone() {
             new_context.extern_fns.push((var.get_name(), extern_r_name));
         }
         (builder::unknown_function_type(), expr.clone(), new_context).into()
     } else {
         // is alias
-        let mut new_context =
-            context
-                .clone()
-                .replace_or_push_var_type(var.to_owned(), typ.to_owned(), context);
-        if is_extern {
+        let mut new_context = context
+            .clone()
+            .replace_or_push_var_type(var.to_owned(), typ.to_owned(), context);
+        if let Some(extern_r_name) = r_extern.clone() {
             new_context.extern_fns.push((var.get_name(), extern_r_name));
         }
         (builder::unknown_function_type(), expr.clone(), new_context).into()
@@ -79,8 +82,7 @@ mod tests {
                 identifier: var,
                 target_type: integer,
                 help_data: HelpData::default(),
-                is_extern: false,
-                extern_r_name: None,
+                externs: Default::default(),
             }
         );
     }
@@ -105,23 +107,20 @@ mod tests {
 
     #[test]
     fn test_signature_function1() {
-        let res = FluentParser::new()
-            .push("@f: (int) -> int;")
-            .run()
-            .check_typing("f");
+        let res = FluentParser::new().push("@f: (int) -> int;").run().check_typing("f");
         let integer = builder::integer_type_default();
-        assert_eq!(res, builder::function_type(&[integer.clone()], integer))
+        assert_eq!(
+            res,
+            builder::function_type(std::slice::from_ref(&integer), integer.clone())
+        )
     }
 
     #[test]
     fn test_signature_function2() {
-        let res = FluentParser::new()
-            .push("@f: (int) -> bool;")
-            .run()
-            .check_typing("f");
+        let res = FluentParser::new().push("@f: (int) -> bool;").run().check_typing("f");
         let integer = builder::integer_type_default();
         let boolean = builder::boolean_type();
-        assert_eq!(res, builder::function_type(&[integer.clone()], boolean))
+        assert_eq!(res, builder::function_type(std::slice::from_ref(&integer), boolean))
     }
 
     #[test]

@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_contain = '[1] 11 20'
+[[rule]]
+file = "@run"
+must_contain = '[1] 13 30'
+[[rule]]
+file = "@run"
+must_contain = '[1] 6 1'
+[[rule]]
+file = "@run"
+must_contain = '[1]  6 10'
+[[rule]]
+file = "@run"
+must_contain = '[1] 21 40'
+[[rule]]
+file = "@run"
+must_contain = '[1] 7 0'
+[[rule]]
+file = "R/main.R"
+must_contain = 'typr_call_each(fs, 10L'
+[[rule]]
+file = "@run"
+must_not_contain = 'Error'

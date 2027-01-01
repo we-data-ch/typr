@@ -1,0 +1,5 @@
+type Shape <- .Circle(int) | .Sq(int);
+let f <- fn(s: Shape): int { match s { .Circle(r) => r, .Sq(c) => c * 10 } };
+let b: bool <- true;
+let x <- if (b) { .Circle(1) } else { .Sq(2) };
+print(f(x));

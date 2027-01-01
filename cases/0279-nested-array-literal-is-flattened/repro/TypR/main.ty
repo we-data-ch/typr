@@ -1,0 +1,3 @@
+let a <- [[1, 2], [3, 4]];
+let r <- a.map(fn(v: [2, int]): int { v[1] + v[2] });
+print(r);

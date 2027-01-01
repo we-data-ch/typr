@@ -1,0 +1,8 @@
+title = "Une fonction R inexistante (`is_null`) passe le typage"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

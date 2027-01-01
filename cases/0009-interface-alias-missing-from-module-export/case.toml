@@ -4,3 +4,6 @@ layer = "transpile"
 status = "fixed"
 created = "2026-07-10"
 origin = "perso"
+checked = false
+test = false
+tags = ["types", "modules", "type-system"]

@@ -10,6 +10,7 @@ pub mod var_function;
 
 use crate::components::context::config::Config;
 use crate::components::context::config::Environment;
+use crate::components::context::config::Target;
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
 use crate::components::error_message::locatable::Locatable;
@@ -30,6 +31,8 @@ use crate::processes::type_checking::type_context::TypeContext;
 use crate::processes::type_checking::typing;
 use crate::utils::builder;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
@@ -38,10 +41,26 @@ pub enum ModulePosition {
     External,
 }
 
+/// What a [`Lang::Attribute`] declares about the definition that follows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TargetAttr {
+    /// `@target(...)`: the upper bound on the definition's availability.
+    Only(BTreeSet<Target>),
+    /// `@extern(...)` before a `let`: the targets that bring their own implementation.
+    Extern(BTreeMap<Target, Option<String>>),
+}
+
+impl Lang {
+    /// Whether this signature has an `r` implementation outside TypR (`@extern`).
+    pub fn is_r_extern(externs: &BTreeMap<Target, Option<String>>) -> bool {
+        externs.contains_key(&Target::R)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Lang {
     Number {
-        value: f32,
+        value: f64,
         help_data: HelpData,
     },
     Integer {
@@ -121,6 +140,12 @@ pub enum Lang {
         parameters: Vec<Type>,
         target_type: Type,
         is_public: bool,
+        /// When true, the `@export` annotation was applied: the generated
+        /// constructor function is emitted with `#' @export` (package API),
+        /// same convention as `Lang::Let::is_export` (RFC-TR-032). Implies
+        /// `is_public`.
+        #[serde(default)]
+        is_export: bool,
         help_data: HelpData,
     },
     Array {
@@ -177,6 +202,16 @@ pub enum Lang {
         value: String,
         help_data: HelpData,
     },
+    /// `R { ... }` — an untyped raw-R value block (see `syntaxe.md` §12).
+    /// Unlike `VecBlock`, the body is captured verbatim (brace-balanced, via
+    /// `parse_block`) and never re-parsed as TypR — it can hold any real R
+    /// syntax (pipes, formulas, NSE). Transpiles to a bare R `{ ... }`
+    /// expression, which already evaluates to its last statement's value, so
+    /// no wrapper/call is emitted.
+    RBlock {
+        value: String,
+        help_data: HelpData,
+    },
     Library {
         value: String,
         help_data: HelpData,
@@ -190,6 +225,12 @@ pub enum Lang {
         help_data: HelpData,
     },
     Not {
+        value: Box<Lang>,
+        help_data: HelpData,
+    },
+    /// Unary minus on anything but a literal (`-x`, `-(a + b)`, `-f(x)`); a
+    /// negative literal is a plain `Integer`/`Number`.
+    Neg {
         value: Box<Lang>,
         help_data: HelpData,
     },
@@ -244,8 +285,18 @@ pub enum Lang {
         identifier: Var,
         target_type: Type,
         help_data: HelpData,
-        is_extern: bool,
-        extern_r_name: Option<String>,
+        /// Per-target external implementations (`@extern(r = "...", rust = "...")`).
+        /// The value is the implementation's name; `None` means "same name as
+        /// the declaration" (the bare `@extern name: T;` form).
+        externs: BTreeMap<Target, Option<String>>,
+    },
+    /// `@target(r, rust)` / `@extern(rust = "...")` written before a definition
+    /// (rfcs/0032-compilation-targets.md §5). It is a statement of its own: it
+    /// applies to the next definition, is invisible to type checking and
+    /// transpiles to nothing; only the availability pass reads it.
+    Attribute {
+        attr: TargetAttr,
+        help_data: HelpData,
     },
     TypeConstructor {
         name: String,
@@ -496,27 +547,19 @@ impl PartialEq for Lang {
             ) => a1 == b1 && a2 == b2,
             (
                 Lang::List {
-                    value: a,
-                    spreads: sa,
-                    ..
+                    value: a, spreads: sa, ..
                 },
                 Lang::List {
-                    value: b,
-                    spreads: sb,
-                    ..
+                    value: b, spreads: sb, ..
                 },
             ) => a == b && sa == sb,
             (Lang::DataFrame { value: a, .. }, Lang::DataFrame { value: b, .. }) => a == b,
             (
                 Lang::Tag {
-                    name: a1,
-                    value: a2,
-                    ..
+                    name: a1, value: a2, ..
                 },
                 Lang::Tag {
-                    name: b1,
-                    value: b2,
-                    ..
+                    name: b1, value: b2, ..
                 },
             ) => a1 == b1 && a2 == b2,
             (
@@ -587,6 +630,7 @@ impl PartialEq for Lang {
             (Lang::Test { value: a, .. }, Lang::Test { value: b, .. }) => a == b,
             (Lang::Return { value: a, .. }, Lang::Return { value: b, .. }) => a == b,
             (Lang::VecBlock { value: a, .. }, Lang::VecBlock { value: b, .. }) => a == b,
+            (Lang::RBlock { value: a, .. }, Lang::RBlock { value: b, .. }) => a == b,
             (Lang::Lambda { parameters: a, .. }, Lang::Lambda { parameters: b, .. }) => a == b,
             (Lang::Library { value: a, .. }, Lang::Library { value: b, .. }) => a == b,
             (Lang::Exp { value: a, .. }, Lang::Exp { value: b, .. }) => a == b,
@@ -642,29 +686,21 @@ impl PartialEq for Lang {
                     ..
                 },
             ) => a1 == b1 && a2 == b2 && a3 == b3,
-            (
-                Lang::KeyValue {
-                    key: a1, value: a2, ..
-                },
-                Lang::KeyValue {
-                    key: b1, value: b2, ..
-                },
-            ) => a1 == b1 && a2 == b2,
+            (Lang::KeyValue { key: a1, value: a2, .. }, Lang::KeyValue { key: b1, value: b2, .. }) => {
+                a1 == b1 && a2 == b2
+            }
             (Lang::Vector { value: a, .. }, Lang::Vector { value: b, .. }) => a == b,
             (Lang::Sequence { body: a, .. }, Lang::Sequence { body: b, .. }) => a == b,
             (Lang::Not { value: a, .. }, Lang::Not { value: b, .. }) => a == b,
+            (Lang::Neg { value: a, .. }, Lang::Neg { value: b, .. }) => a == b,
             (Lang::TestBlock { value: a, .. }, Lang::TestBlock { value: b, .. }) => a == b,
             (Lang::JSBlock(a1, a2, _), Lang::JSBlock(b1, b2, _)) => a1 == b1 && a2 == b2,
             (
                 Lang::Use {
-                    lang: a1,
-                    members: a2,
-                    ..
+                    lang: a1, members: a2, ..
                 },
                 Lang::Use {
-                    lang: b1,
-                    members: b2,
-                    ..
+                    lang: b1, members: b2, ..
                 },
             ) => a1 == b1 && a2 == b2,
             (Lang::Empty(_), Lang::Empty(_)) => true,
@@ -821,10 +857,7 @@ impl Lang {
 
     pub fn to_module(self, name: &str, environment: Environment) -> Self {
         match self {
-            Lang::Lines {
-                value: v,
-                help_data: h,
-            } => Lang::Module {
+            Lang::Lines { value: v, help_data: h } => Lang::Module {
                 name: name.to_string(),
                 body: v,
                 module_position: ModulePosition::External,
@@ -943,9 +976,7 @@ impl Lang {
     pub fn infer_var_name(&self, args: &[Lang], context: &Context) -> Var {
         if let Some(first) = args.first() {
             let first = typing(context, first).value;
-            Var::from_language(self.clone())
-                .unwrap()
-                .set_type(first.clone())
+            Var::from_language(self.clone()).unwrap().set_type(first.clone())
         } else {
             Var::from_language(self.clone()).unwrap()
         }
@@ -1005,11 +1036,13 @@ impl Lang {
             Lang::Test { help_data: h, .. } => h,
             Lang::Return { help_data: h, .. } => h,
             Lang::VecBlock { help_data: h, .. } => h,
+            Lang::RBlock { help_data: h, .. } => h,
             Lang::Lambda { help_data: h, .. } => h,
             Lang::Library { help_data: h, .. } => h,
             Lang::Exp { help_data: h, .. } => h,
             Lang::Empty(h) => h,
             Lang::Signature { help_data: h, .. } => h,
+            Lang::Attribute { help_data: h, .. } => h,
             Lang::TypeConstructor { help_data: h, .. } => h,
             Lang::ForLoop { help_data: h, .. } => h,
             Lang::RFunction { help_data: h, .. } => h,
@@ -1017,6 +1050,7 @@ impl Lang {
             Lang::KeyValue { help_data: h, .. } => h,
             Lang::Vector { help_data: h, .. } => h,
             Lang::Not { help_data: h, .. } => h,
+            Lang::Neg { help_data: h, .. } => h,
             Lang::Sequence { help_data: h, .. } => h,
             Lang::TestBlock { help_data: h, .. } => h,
             Lang::JSBlock(_, _, h) => h,
@@ -1040,13 +1074,84 @@ impl Lang {
         .clone()
     }
 
+    /// Sets the end offset (§7.3 of `visualization_graph_v2.md`) of this node's `HelpData` in
+    /// place. Called by the parser's per-production wrappers (the `_impl`/public-name split in
+    /// `processes/parsing`) once a node's own production has fully consumed its input.
+    pub fn set_help_data_end(&mut self, end: usize) {
+        let h: &mut HelpData = match self {
+            Lang::Number { help_data: h, .. } => h,
+            Lang::Integer { help_data: h, .. } => h,
+            Lang::Char { help_data: h, .. } => h,
+            Lang::Bool { help_data: h, .. } => h,
+            Lang::Union(_, _, h) => h,
+            Lang::Scope { help_data: h, .. } => h,
+            Lang::Function { help_data: h, .. } => h,
+            Lang::Module { help_data: h, .. } => h,
+            Lang::Variable { help_data: h, .. } => h,
+            Lang::FunctionApp { help_data: h, .. } => h,
+            Lang::VecFunctionApp { help_data: h, .. } => h,
+            Lang::ArrayIndexing { help_data: h, .. } => h,
+            Lang::Let { help_data: h, .. } => h,
+            Lang::Array { help_data: h, .. } => h,
+            Lang::List { help_data: h, .. } => h,
+            Lang::DataFrame { help_data: h, .. } => h,
+            Lang::Alias { help_data: h, .. } => h,
+            Lang::Tag { help_data: h, .. } => h,
+            Lang::If { help_data: h, .. } => h,
+            Lang::Match { help_data: h, .. } => h,
+            Lang::Tuple { help_data: h, .. } => h,
+            Lang::Lines { help_data: h, .. } => h,
+            Lang::Assign { help_data: h, .. } => h,
+            Lang::Comment { help_data: h, .. } => h,
+            Lang::ModuleImport { help_data: h, .. } => h,
+            Lang::ImportFrom { help_data: h, .. } => h,
+            Lang::Import { help_data: h, .. } => h,
+            Lang::GenFunc { help_data: h, .. } => h,
+            Lang::Test { help_data: h, .. } => h,
+            Lang::Return { help_data: h, .. } => h,
+            Lang::VecBlock { help_data: h, .. } => h,
+            Lang::RBlock { help_data: h, .. } => h,
+            Lang::Lambda { help_data: h, .. } => h,
+            Lang::Library { help_data: h, .. } => h,
+            Lang::Exp { help_data: h, .. } => h,
+            Lang::Empty(h) => h,
+            Lang::Signature { help_data: h, .. } => h,
+            Lang::Attribute { help_data: h, .. } => h,
+            Lang::TypeConstructor { help_data: h, .. } => h,
+            Lang::ForLoop { help_data: h, .. } => h,
+            Lang::RFunction { help_data: h, .. } => h,
+            Lang::ExternBlock { help_data: h, .. } => h,
+            Lang::KeyValue { help_data: h, .. } => h,
+            Lang::Vector { help_data: h, .. } => h,
+            Lang::Not { help_data: h, .. } => h,
+            Lang::Neg { help_data: h, .. } => h,
+            Lang::Sequence { help_data: h, .. } => h,
+            Lang::TestBlock { help_data: h, .. } => h,
+            Lang::JSBlock(_, _, h) => h,
+            Lang::Use { help_data: h, .. } => h,
+            Lang::WhileLoop { help_data: h, .. } => h,
+            Lang::Loop { help_data: h, .. } => h,
+            Lang::Break(h) => h,
+            Lang::Next(h) => h,
+            Lang::Operator { help_data: h, .. } => h,
+            Lang::TypePattern { help_data: h, .. } => h,
+            Lang::Null(h) => h,
+            Lang::NA(h) => h,
+            Lang::Dots(h) => h,
+            Lang::UseModule { help_data: h, .. } => h,
+            Lang::ConstructorCall { help_data: h, .. } => h,
+            Lang::UnionConstructor { help_data: h, .. } => h,
+            Lang::ArrayConstructorCall { help_data: h, .. } => h,
+            Lang::ValidatingCast { help_data: h, .. } => h,
+            Lang::PartialApp { help_data: h, .. } => h,
+        };
+        h.set_end(end);
+    }
+
     pub fn linearize_array(&self) -> Vec<Lang> {
         match self {
             Lang::Array { value: v, .. } => v.iter().fold(Vec::<Lang>::new(), |acc, x: &Lang| {
-                acc.iter()
-                    .chain(x.linearize_array().iter())
-                    .cloned()
-                    .collect()
+                acc.iter().chain(x.linearize_array().iter()).cloned().collect()
             }),
             _ => vec![self.to_owned()],
         }
@@ -1059,9 +1164,7 @@ impl Lang {
     pub fn nb_params(&self) -> usize {
         self.simple_print();
         match self {
-            Lang::Function {
-                parameters: params, ..
-            } => params.len(),
+            Lang::Function { parameters: params, .. } => params.len(),
             _ => 0_usize,
         }
     }
@@ -1077,9 +1180,7 @@ impl Lang {
             Lang::Function { .. } => "Function".to_string(),
             Lang::Module { .. } => "Module".to_string(),
             Lang::Variable { name, .. } => format!("Variable({})", name),
-            Lang::FunctionApp {
-                identifier: var, ..
-            } => format!(
+            Lang::FunctionApp { identifier: var, .. } => format!(
                 "FunctionApp({})",
                 Var::from_language(*(var.clone())).unwrap().get_name()
             ),
@@ -1093,10 +1194,9 @@ impl Lang {
                 Var::from_language(*(var.clone())).unwrap().get_name()
             ),
             Lang::ArrayIndexing { .. } => "ArrayIndexing".to_string(),
-            Lang::Let { variable: var, .. } => format!(
-                "let {}",
-                Var::from_language((**var).clone()).unwrap().get_name()
-            ),
+            Lang::Let { variable: var, .. } => {
+                format!("let {}", Var::from_language((**var).clone()).unwrap().get_name())
+            }
             Lang::Array { .. } => "Array".to_string(),
             Lang::List { .. } => "Record".to_string(),
             Lang::DataFrame { .. } => "DataFrame".to_string(),
@@ -1115,11 +1215,13 @@ impl Lang {
             Lang::Test { .. } => "Test".to_string(),
             Lang::Return { .. } => "Return".to_string(),
             Lang::VecBlock { .. } => "VecBloc".to_string(),
+            Lang::RBlock { .. } => "RBlock".to_string(),
             Lang::Lambda { .. } => "Lambda".to_string(),
             Lang::Library { .. } => "Library".to_string(),
             Lang::Exp { .. } => "Exp".to_string(),
             Lang::Empty(_) => "Empty".to_string(),
             Lang::Signature { .. } => "Signature".to_string(),
+            Lang::Attribute { .. } => "Attribute".to_string(),
             Lang::TypeConstructor { .. } => "TypeConstructor".to_string(),
             Lang::ForLoop { .. } => "ForLoop".to_string(),
             Lang::RFunction { .. } => "RFunction".to_string(),
@@ -1127,6 +1229,7 @@ impl Lang {
             Lang::KeyValue { .. } => "KeyValue".to_string(),
             Lang::Vector { .. } => "Vector".to_string(),
             Lang::Not { .. } => "Not".to_string(),
+            Lang::Neg { .. } => "Neg".to_string(),
             Lang::Sequence { .. } => "Sequence".to_string(),
             Lang::TestBlock { .. } => "TestBlock".to_string(),
             Lang::JSBlock(_, _, _) => "JSBlock".to_string(),
@@ -1202,16 +1305,10 @@ impl Lang {
                 context.clone(),
             ),
             Lang::Scope { body: langs, .. } => {
-                let res = langs
-                    .iter()
-                    .map(|x| x.to_js(context).0)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let res = langs.iter().map(|x| x.to_js(context).0).collect::<Vec<_>>().join("\n");
                 (res, context.clone())
             }
-            Lang::Return { value: exp, .. } => {
-                (format!("return {};", exp.to_js(context).0), context.clone())
-            }
+            Lang::Return { value: exp, .. } => (format!("return {};", exp.to_js(context).0), context.clone()),
             Lang::FunctionApp {
                 identifier: exp,
                 arguments: params,
@@ -1221,11 +1318,7 @@ impl Lang {
                 let res = format!(
                     "{}({})",
                     var.get_name().replace("__", "."),
-                    params
-                        .iter()
-                        .map(|x| x.to_js(context).0)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    params.iter().map(|x| x.to_js(context).0).collect::<Vec<_>>().join(", ")
                 );
                 (res, context.clone())
             }
@@ -1244,9 +1337,7 @@ impl Lang {
                     context.clone(),
                 )
             }
-            Lang::Use {
-                lang: lib, members, ..
-            } => {
+            Lang::Use { lang: lib, members, .. } => {
                 let body = match (**members).clone() {
                     Lang::Vector { value: v, .. } => v
                         .iter()
@@ -1295,16 +1386,9 @@ impl Lang {
             } => {
                 let spread_parts = spreads.iter().map(|s| format!("...{}", s.to_js(context).0));
                 let field_parts = arg_vals.iter().map(|arg_val: &ArgumentValue| {
-                    arg_val.get_argument().replace("'", "")
-                        + ": "
-                        + &arg_val.get_value().to_js(context).0
+                    arg_val.get_argument().replace("'", "") + ": " + &arg_val.get_value().to_js(context).0
                 });
-                let res = "{".to_string()
-                    + &spread_parts
-                        .chain(field_parts)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                    + "}";
+                let res = "{".to_string() + &spread_parts.chain(field_parts).collect::<Vec<_>>().join(", ") + "}";
                 (res, context.clone())
             }
             Lang::Lambda {
@@ -1324,10 +1408,7 @@ impl Lang {
                 } else {
                     format!("({})", param_names.join(", "))
                 };
-                (
-                    format!("{} => {}", params_str, body.to_js(context).0),
-                    context.clone(),
-                )
+                (format!("{} => {}", params_str, body.to_js(context).0), context.clone())
             }
             Lang::Operator {
                 operator: op,
@@ -1410,6 +1491,7 @@ impl Lang {
                 parameters: types,
                 target_type: typ,
                 is_public: is_pub,
+                is_export: is_exp,
                 help_data: h,
             } => {
                 let expr = Lang::Operator {
@@ -1423,6 +1505,7 @@ impl Lang {
                     parameters: types,
                     target_type: typ,
                     is_public: is_pub,
+                    is_export: is_exp,
                     help_data: h,
                 }
             }
@@ -1548,6 +1631,7 @@ impl From<Lang> for HelpData {
             Lang::Lambda { help_data: h, .. } => h,
             Lang::Function { help_data: h, .. } => h,
             Lang::VecBlock { help_data: h, .. } => h,
+            Lang::RBlock { help_data: h, .. } => h,
             Lang::If { help_data: h, .. } => h,
             Lang::Assign { help_data: h, .. } => h,
             Lang::Union(_, _, h) => h,
@@ -1566,6 +1650,7 @@ impl From<Lang> for HelpData {
             Lang::Library { help_data: h, .. } => h,
             Lang::Exp { help_data: h, .. } => h,
             Lang::Signature { help_data: h, .. } => h,
+            Lang::Attribute { help_data: h, .. } => h,
             Lang::TypeConstructor { help_data: h, .. } => h,
             Lang::ForLoop { help_data: h, .. } => h,
             Lang::RFunction { help_data: h, .. } => h,
@@ -1573,6 +1658,7 @@ impl From<Lang> for HelpData {
             Lang::KeyValue { help_data: h, .. } => h,
             Lang::Vector { help_data: h, .. } => h,
             Lang::Not { help_data: h, .. } => h,
+            Lang::Neg { help_data: h, .. } => h,
             Lang::Sequence { help_data: h, .. } => h,
             Lang::TestBlock { help_data: h, .. } => h,
             Lang::JSBlock(_, _, h) => h,
@@ -1609,6 +1695,23 @@ impl fmt::Display for Lang {
             _ => format!("{:?}", self),
         };
         write!(f, "{}", res)
+    }
+}
+
+/// A TypR field/argument name as R spells it, for a string position
+/// (`x[["a.b"]]`, `c("a.b")`): `__` stands for `.` (`a__b` → `a.b`).
+pub fn r_name_string(name: &str) -> String {
+    name.replace("__", ".")
+}
+
+/// Same name in a symbol position (`list(a.b = 1)`, `function(a.b)`,
+/// `x$a.b`): also backtick-quoted when R can't take it bare (`_x`).
+pub fn r_name_symbol(name: &str) -> String {
+    let name = r_name_string(name);
+    if name.starts_with('_') {
+        format!("`{}`", name)
+    } else {
+        name
     }
 }
 

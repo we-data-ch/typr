@@ -1,0 +1,8 @@
+title = "Pas de paramètre `...` dans `fn(...)`"
+cmd = "check"
+layer = "parse"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

@@ -1,0 +1,9 @@
+title = "zero-argument function must not get a roxygen `@method` tag"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2026-12-02"
+origin = "perso"
+checked = false
+test = false
+tags = ["type-system"]

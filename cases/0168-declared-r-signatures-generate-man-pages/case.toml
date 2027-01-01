@@ -1,0 +1,8 @@
+title = "Chaque signature `@fn:` déclarée génère une page `man/<fn>.Rd`"
+cmd = "build"
+layer = "transpile"
+status = "open"
+created = "2026-12-03"
+origin = "typrtools2"
+checked = false
+test = false

@@ -1,0 +1,10 @@
+type Point <- list { x: int };
+type Tagged <- list { x: int, tag: char };
+let a <- Tagged:{ x = 1, tag = "t" };
+# `f` ties p to its return, `size` only needs the bound.
+let f <- fn(p: list{x: int}): list{x: int} { p };
+let size <- fn(p: Point): int { p$x };
+let g <- fn(p: list{x: int}): list{x: int} { f(p) };
+let h <- fn(p: Point@A): Point@A { size(p); p };
+let t: char <- g(a)$tag;
+let u: char <- h(a)$tag;

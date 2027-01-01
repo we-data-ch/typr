@@ -1,10 +1,4 @@
-#![allow(
-    dead_code,
-    unused_variables,
-    unused_imports,
-    unreachable_code,
-    unused_assignments
-)]
+#![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
 use crate::components::error_message::locatable::Locatable;
@@ -54,9 +48,7 @@ pub struct Var {
 
 impl PartialEq for Var {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.is_opaque == other.is_opaque
-            && self.related_type == other.related_type
+        self.name == other.name && self.is_opaque == other.is_opaque && self.related_type == other.related_type
     }
 }
 
@@ -86,9 +78,11 @@ impl Var {
         self.set_type(typ)
     }
 
-    pub fn add_backticks_if_percent(self) -> Self {
+    /// Backtick-quote a name R can't take bare: a `%op%`, or one starting
+    /// with `_` (`_x`, legal in TypR, not in R).
+    pub fn add_backticks_if_needed(self) -> Self {
         let s = self.get_name();
-        let res = if s.starts_with('%') && s.ends_with('%') {
+        let res = if (s.starts_with('%') && s.ends_with('%')) || s.starts_with('_') {
             format!("`{}`", s)
         } else {
             s.to_string()
@@ -168,10 +162,7 @@ impl Var {
         match t {
             Type::Alias(name, concret_types, opacity, h) => {
                 let var = Var::from_name(&name)
-                    .set_type(Type::Params(
-                        concret_types.to_vec(),
-                        concret_types.clone().into(),
-                    ))
+                    .set_type(Type::Params(concret_types.to_vec(), concret_types.clone().into()))
                     .set_help_data(h)
                     .set_opacity(opacity);
                 Some(var)
@@ -252,6 +243,12 @@ impl Var {
         self.name.to_string()
     }
 
+    /// A hidden name — `.cache`, or its ASCII spelling `__cache` (`__` → `.`
+    /// in R) — is private by name: it can't carry `@pub`/`@export`.
+    pub fn is_hidden(&self) -> bool {
+        self.name.starts_with('.') || (self.name.starts_with("__") && self.name.len() > 2)
+    }
+
     pub fn get_type(&self) -> Type {
         self.related_type.clone()
     }
@@ -261,8 +258,7 @@ impl Var {
     }
 
     pub fn match_with(&self, var: &Var, context: &Context) -> bool {
-        (self.get_name() == var.get_name())
-            && self.get_type().is_subtype(&var.get_type(), context).0
+        (self.get_name() == var.get_name()) && self.get_type().is_subtype(&var.get_type(), context).0
     }
 
     pub fn set_help_data(self, h: HelpData) -> Var {
@@ -286,7 +282,7 @@ impl Var {
         !self.is_alias()
     }
 
-    pub fn is_opaque(&self) -> bool {
+    pub fn is_opaque_alias(&self) -> bool {
         self.is_alias() && self.is_opaque
     }
 
@@ -294,13 +290,12 @@ impl Var {
         self.is_opaque
     }
 
+    pub fn is_opaque(&self) -> bool {
+        self.get_opacity()
+    }
+
     pub fn to_alias_type(self) -> Type {
-        Type::Alias(
-            self.get_name(),
-            vec![],
-            self.get_opacity(),
-            self.get_help_data(),
-        )
+        Type::Alias(self.get_name(), vec![], self.is_opaque(), self.get_help_data())
     }
 
     pub fn to_alias_lang(self) -> Lang {
@@ -309,6 +304,7 @@ impl Var {
             parameters: vec![],
             target_type: builder::unknown_function_type(),
             is_public: false,
+            is_export: false,
             help_data: self.get_help_data(),
         }
     }
@@ -335,7 +331,8 @@ impl Var {
     }
 
     pub fn display_type(self, cont: &Context) -> Self {
-        if !self.get_name().contains(".") {
+        // A dot means "already suffixed" — except a hidden name's leading one.
+        if !self.get_name().replace('`', "").trim_start_matches('.').contains('.') {
             let type_str = match self.get_type() {
                 Type::Empty(_) | Type::Any(_) => "".to_string(),
                 ty => {
@@ -345,10 +342,14 @@ impl Var {
                     // partial-application results are stored with Empty related_type and
                     // must not receive the suffix even if set_related_type_if_variable
                     // temporarily gave them a non-Empty type for dispatch resolution.
-                    let is_method = cont
-                        .get_functions_from_name(&self.get_name())
-                        .iter()
-                        .any(|(v, _)| !matches!(v.get_type(), Type::Empty(_)));
+                    // The latest definition comes first: a closure bound to the name of a
+                    // standard function (`let add <- { a + b }`) replaces it.
+                    let functions = cont.get_functions_from_name(&self.get_name());
+                    let is_closure = functions.first().is_some_and(|(v, typ)| {
+                        v.get_type().is_empty() && matches!(typ, Type::Function(params, _, _) if !params.is_empty())
+                    });
+                    let is_method =
+                        !is_closure && functions.iter().any(|(v, _)| !matches!(v.get_type(), Type::Empty(_)));
                     if is_method {
                         ".".to_string() + &cont.get_class(&ty).replace("'", "")
                     } else {
@@ -459,9 +460,7 @@ impl TryFrom<Type> for Var {
             Type::Char(tchar, h) => match tchar {
                 Tchar::Val(name) => {
                     let var = if is_pascal_case(&name) {
-                        Var::from_name(&name)
-                            .set_help_data(h)
-                            .set_type(builder::params_type())
+                        Var::from_name(&name).set_help_data(h).set_type(builder::params_type())
                     } else {
                         Var::from_name(&name).set_help_data(h)
                     };

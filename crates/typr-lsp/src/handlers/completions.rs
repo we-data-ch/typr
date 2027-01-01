@@ -6,9 +6,7 @@ use super::utils::{infer_literal_type, Span};
 use crate::metaprogramming::metaprogrammation;
 use nom_locate::LocatedSpan;
 use std::collections::HashMap;
-use tower_lsp_server::ls_types::{
-    CompletionItem, CompletionItemKind, Documentation, MarkupContent, MarkupKind,
-};
+use tower_lsp_server::ls_types::{CompletionItem, CompletionItemKind, Documentation, MarkupContent, MarkupKind};
 use typr_core::components::context::config::Environment;
 use typr_core::components::context::Context;
 use typr_core::components::language::var::Var;
@@ -53,36 +51,32 @@ pub fn get_completions_at(
     }
 
     // 1. Parse + type-check the document WITHOUT the cursor line
-    let (final_context, doc_map) =
-        match parse_document_without_cursor_line(content, line, file_path) {
-            Some((ctx, ast)) => (ctx, build_name_doc_map(&ast)),
-            None => {
-                let environment = detect_environment(file_path);
-                let span: Span = LocatedSpan::new_extra(content, file_path.to_string());
-                let parse_result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse(span)));
-                let context = Context::default().set_environment(environment);
-                match parse_result {
-                    Ok(result) => {
-                        let ast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            metaprogrammation(result.ast, environment)
-                        }));
-                        match ast {
-                            Ok(ast) => {
-                                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    typing(&context, &ast)
-                                })) {
-                                    Ok(tc) => (tc.context, build_name_doc_map(&ast)),
-                                    Err(_) => return (get_fallback_completions(), None),
-                                }
+    let (final_context, doc_map) = match parse_document_without_cursor_line(content, line, file_path) {
+        Some((ctx, ast)) => (ctx, build_name_doc_map(&ast)),
+        None => {
+            let environment = detect_environment(file_path);
+            let span: Span = LocatedSpan::new_extra(content, file_path.to_string());
+            let parse_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse(span)));
+            let context = Context::default().set_environment(environment);
+            match parse_result {
+                Ok(result) => {
+                    let ast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        metaprogrammation(result.ast, environment)
+                    }));
+                    match ast {
+                        Ok(ast) => {
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typing(&context, &ast))) {
+                                Ok(tc) => (tc.context, build_name_doc_map(&ast)),
+                                Err(_) => return (get_fallback_completions(), None),
                             }
-                            Err(_) => return (get_fallback_completions(), None),
                         }
+                        Err(_) => return (get_fallback_completions(), None),
                     }
-                    Err(_) => return (get_fallback_completions(), None),
                 }
+                Err(_) => return (get_fallback_completions(), None),
             }
-        };
+        }
+    };
 
     // 2. Generate completions based on the already-detected context.
     let mut items = match &ctx {
@@ -142,11 +136,7 @@ pub fn resolve_completion_item(ctx: &CompletionResolveCtx, item: &mut Completion
 /// Parse the document excluding the line containing the cursor. Returns the
 /// resulting `Context` alongside the (post-metaprogrammation) `ast`, so
 /// callers can derive a doc-comment map from it without a second parse.
-fn parse_document_without_cursor_line(
-    content: &str,
-    cursor_line: u32,
-    file_path: &str,
-) -> Option<(Context, Lang)> {
+fn parse_document_without_cursor_line(content: &str, cursor_line: u32, file_path: &str) -> Option<(Context, Lang)> {
     let lines: Vec<&str> = content.lines().collect();
 
     let mut filtered_lines = Vec::new();
@@ -159,8 +149,7 @@ fn parse_document_without_cursor_line(
     let filtered_content = filtered_lines.join("\n");
     let span: Span = LocatedSpan::new_extra(&filtered_content, file_path.to_string());
 
-    let parse_result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse(span))).ok()?;
+    let parse_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse(span))).ok()?;
     let environment = detect_environment(file_path);
     let ast = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         metaprogrammation(parse_result.ast, environment)
@@ -172,9 +161,7 @@ fn parse_document_without_cursor_line(
     let final_context = if let Lang::Lines { value: exprs, .. } = &ast {
         let mut ctx = context.clone();
         for expr in exprs {
-            if let Ok(tc) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typing(&ctx, expr)))
-            {
+            if let Ok(tc) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typing(&ctx, expr))) {
                 ctx = tc.context;
             }
         }
@@ -209,9 +196,7 @@ pub fn extract_multiline_prefix(content: &str, line: u32, character: u32) -> Str
         return String::new();
     }
 
-    let current_line_part = lines[current_line_idx]
-        .get(..character as usize)
-        .unwrap_or("");
+    let current_line_part = lines[current_line_idx].get(..character as usize).unwrap_or("");
 
     let lookback_lines = 10;
     let start_line = current_line_idx.saturating_sub(lookback_lines);
@@ -266,6 +251,14 @@ fn detect_completion_context(prefix: &str) -> CompletionCtx {
         }
     }
 
+    // `M::` — module member access (the dot form `M.` is handled above).
+    if let Some(before) = trimmed.strip_suffix("::") {
+        let expr = extract_last_expression(before.trim_end());
+        if expr.chars().next().is_some_and(|c| c.is_alphabetic()) {
+            return CompletionCtx::Module(expr);
+        }
+    }
+
     if let Some(colon_pos) = trimmed.rfind(':') {
         let after_colon = &trimmed[colon_pos + 1..];
         if !after_colon.contains('=') && !after_colon.contains(';') {
@@ -273,7 +266,11 @@ fn detect_completion_context(prefix: &str) -> CompletionCtx {
         }
     }
 
-    if trimmed.trim_start().starts_with("type ") && trimmed.contains('=') {
+    // On the cursor's own line only: the prefix spans up to 10 lines, so a
+    // `type ...` declaration just above used to turn every expression
+    // completion below it into type completions.
+    let trimmed_line = current_line.trim_end();
+    if trimmed_line.starts_with("type ") && trimmed_line.contains('=') {
         return CompletionCtx::Type;
     }
 
@@ -283,10 +280,7 @@ fn detect_completion_context(prefix: &str) -> CompletionCtx {
 fn extract_last_expression(s: &str) -> String {
     let trimmed = s.trim_end();
 
-    let parts: Vec<&str> = trimmed
-        .split([';', '\n'])
-        .filter(|p| !p.trim().is_empty())
-        .collect();
+    let parts: Vec<&str> = trimmed.split([';', '\n']).filter(|p| !p.trim().is_empty()).collect();
 
     let last_statement = parts.last().unwrap_or(&"").trim();
 
@@ -330,10 +324,14 @@ fn extract_last_expression(s: &str) -> String {
                 break;
             }
             '<' | '>' if depth_paren == 0 && depth_bracket == 0 && depth_brace == 0 => {
-                if i > 0 && last_statement.as_bytes().get(i - 1) == Some(&b'-') {
+                // `->` is an arrow inside the expression: keep scanning.
+                if ch == '>' && i > 0 && last_statement.as_bytes().get(i - 1) == Some(&b'-') {
                     continue;
                 }
-                start = i + 1;
+                // `<-` binds: the expression starts after the `-`, not at it
+                // (`let a <- p` used to yield `- p`).
+                let arrow = ch == '<' && last_statement.as_bytes().get(i + 1) == Some(&b'-');
+                start = if arrow { i + 2 } else { i + 1 };
                 break;
             }
             _ => {}
@@ -423,36 +421,42 @@ fn get_module_completions(
     module_name: &str,
     doc_map: &HashMap<String, String>,
 ) -> Vec<CompletionItem> {
-    let module_context = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        context.extract_module_as_vartype(module_name)
-    }));
-
-    let module_ctx = match module_context {
-        Ok(ctx) => ctx,
-        Err(_) => return Vec::new(),
+    // Only the module's own public members — its `Type::Module` signature —
+    // not `extract_module_as_vartype`, whose context starts from
+    // `Context::default()` and so also lists the whole standard library.
+    let members = match context.get_type_from_variable(&Var::from_name(module_name)) {
+        Ok(Type::Module(args, _, _)) => args,
+        _ => return Vec::new(),
     };
 
-    let mut items = Vec::new();
+    members
+        .iter()
+        // `M::` is always outside `M`: a hidden `.name` is private by
+        // definition (it can't be `@pub`, S020), so it's never offered here.
+        .filter_map(|arg| {
+            std::panic::catch_unwind(|| arg.get_argument_str())
+                .ok()
+                .map(|name| (name, arg))
+        })
+        .filter(|(name, _)| !is_hidden_name(name))
+        .map(|(name, arg)| {
+            let typ = arg.get_type();
+            let kind = if name.chars().next().is_some_and(|c| c.is_uppercase()) {
+                CompletionItemKind::INTERFACE
+            } else if typ.is_function() {
+                CompletionItemKind::FUNCTION
+            } else {
+                CompletionItemKind::VARIABLE
+            };
+            var_to_completion_item(&Var::from_name(&name), &typ, kind, doc_map)
+        })
+        .collect()
+}
 
-    for (var, typ) in module_ctx.variables() {
-        let kind = if typ.is_function() {
-            CompletionItemKind::FUNCTION
-        } else {
-            CompletionItemKind::VARIABLE
-        };
-        items.push(var_to_completion_item(var, typ, kind, doc_map));
-    }
-
-    for (var, typ) in module_ctx.aliases() {
-        items.push(var_to_completion_item(
-            var,
-            typ,
-            CompletionItemKind::INTERFACE,
-            doc_map,
-        ));
-    }
-
-    items
+/// A hidden name (`.helper`, private by name). Its ASCII spelling `__helper`
+/// is normalized to the dotted form by the parser, so the dot is enough.
+fn is_hidden_name(name: &str) -> bool {
+    name.trim_matches('`').starts_with('.')
 }
 
 /// Suggest sibling `.ty` files for `mod <name>;`. The directory scanned mirrors
@@ -464,12 +468,8 @@ fn get_module_file_completions(file_path: &str) -> Vec<CompletionItem> {
     }
 
     let scan_dir = match detect_environment(file_path) {
-        Environment::Project => {
-            crate::metaprogramming::find_project_root(file_path).map(|root| root.join("TypR"))
-        }
-        _ => std::path::Path::new(file_path)
-            .parent()
-            .map(|p| p.to_path_buf()),
+        Environment::Project => crate::metaprogramming::find_project_root(file_path).map(|root| root.join("TypR")),
+        _ => std::path::Path::new(file_path).parent().map(|p| p.to_path_buf()),
     };
 
     let Some(dir) = scan_dir else {
@@ -480,9 +480,7 @@ fn get_module_file_completions(file_path: &str) -> Vec<CompletionItem> {
         return Vec::new();
     };
 
-    let current_stem = std::path::Path::new(file_path)
-        .file_stem()
-        .and_then(|s| s.to_str());
+    let current_stem = std::path::Path::new(file_path).file_stem().and_then(|s| s.to_str());
 
     let mut items = Vec::new();
     for entry in entries.flatten() {
@@ -771,9 +769,7 @@ fn try_normalize_rightmost_dot_call(context: &Context, expr: &str) -> Option<Str
                 && (chars[i + 1].is_alphabetic() || chars[i + 1] == '_') =>
             {
                 let mut method_end = i + 1;
-                while method_end < len
-                    && (chars[method_end].is_alphanumeric() || chars[method_end] == '_')
-                {
+                while method_end < len && (chars[method_end].is_alphanumeric() || chars[method_end] == '_') {
                     method_end += 1;
                 }
                 let method_name: String = chars[i + 1..method_end].iter().collect();
@@ -865,11 +861,7 @@ fn var_to_completion_item(
 /// stamps the originating file path onto it afterwards, and
 /// `resolve_completion_item` uses both to fill `detail`/`documentation` in
 /// lazily, on `completionItem/resolve`.
-fn lazy_completion_item(
-    name: &str,
-    kind: CompletionItemKind,
-    insert_text: Option<String>,
-) -> CompletionItem {
+fn lazy_completion_item(name: &str, kind: CompletionItemKind, insert_text: Option<String>) -> CompletionItem {
     CompletionItem {
         label: name.to_string(),
         insert_text,
@@ -907,31 +899,21 @@ mod mod_completion_tests {
         std::fs::write(&main_file, "").unwrap();
 
         let content = "mod ";
-        let (items, _) = get_completions_at(
-            content,
-            0,
-            content.len() as u32,
-            main_file.to_str().unwrap(),
-        );
+        let (items, _) = get_completions_at(content, 0, content.len() as u32, main_file.to_str().unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
 
         let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
         assert!(labels.contains(&"person"), "labels: {:?}", labels);
         assert!(labels.contains(&"animal"), "labels: {:?}", labels);
-        assert!(
-            !labels.contains(&"main"),
-            "should not suggest itself: {:?}",
-            labels
-        );
+        assert!(!labels.contains(&"main"), "should not suggest itself: {:?}", labels);
     }
 
     /// In Project mode (DESCRIPTION + NAMESPACE present), `mod ` should scan
     /// `TypR/` under the detected project root, not the file's own directory.
     #[test]
     fn suggests_files_from_typr_dir_in_project_mode() {
-        let dir =
-            std::env::temp_dir().join(format!("typr_lsp_modcomp_proj_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("typr_lsp_modcomp_proj_{}", std::process::id()));
         let typr_dir = dir.join("TypR");
         let _ = std::fs::create_dir_all(&typr_dir);
         std::fs::write(dir.join("DESCRIPTION"), "Package: x\n").unwrap();
@@ -941,12 +923,7 @@ mod mod_completion_tests {
         std::fs::write(&main_file, "").unwrap();
 
         let content = "mod pe";
-        let (items, _) = get_completions_at(
-            content,
-            0,
-            content.len() as u32,
-            main_file.to_str().unwrap(),
-        );
+        let (items, _) = get_completions_at(content, 0, content.len() as u32, main_file.to_str().unwrap());
 
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -960,8 +937,7 @@ mod mod_completion_tests {
     /// leave imported symbols entirely absent from the typing context.
     #[test]
     fn completions_include_function_imported_in_project_mode() {
-        let dir =
-            std::env::temp_dir().join(format!("typr_lsp_completion_proj_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("typr_lsp_completion_proj_{}", std::process::id()));
         let typr_dir = dir.join("TypR");
         let _ = std::fs::create_dir_all(&typr_dir);
         std::fs::write(dir.join("DESCRIPTION"), "Package: x\n").unwrap();
@@ -993,9 +969,7 @@ mod mod_completion_tests {
         );
         let mut resolved = add_two.unwrap().clone();
         resolve_completion_item(
-            resolve_ctx
-                .as_ref()
-                .expect("completions should have a resolve context"),
+            resolve_ctx.as_ref().expect("completions should have a resolve context"),
             &mut resolved,
         );
         let detail = resolved.detail.clone().unwrap_or_default();
@@ -1011,9 +985,8 @@ mod mod_completion_tests {
     #[test]
     fn does_not_trigger_after_semicolon() {
         let prefix = "mod person;\nlet x <- ";
-        match detect_completion_context(prefix) {
-            CompletionCtx::ModuleFile => panic!("should not detect ModuleFile after `;`"),
-            _ => {}
+        if let CompletionCtx::ModuleFile = detect_completion_context(prefix) {
+            panic!("should not detect ModuleFile after `;`")
         }
     }
 }
@@ -1050,15 +1023,11 @@ mod completion_resolve_tests {
 
         let mut resolved = bump_item.clone();
         resolve_completion_item(
-            resolve_ctx
-                .as_ref()
-                .expect("completions should have a resolve context"),
+            resolve_ctx.as_ref().expect("completions should have a resolve context"),
             &mut resolved,
         );
 
-        let detail = resolved
-            .detail
-            .expect("completionItem/resolve should fill in `detail`");
+        let detail = resolved.detail.expect("completionItem/resolve should fill in `detail`");
         assert!(
             detail.contains("int"),
             "expected the real function signature, got: {}",
@@ -1087,5 +1056,102 @@ mod completion_resolve_tests {
             .and_then(|d| d.get("file_path"))
             .and_then(|v| v.as_str());
         assert_eq!(file_path, Some("test.ty"));
+    }
+}
+
+#[cfg(test)]
+mod hidden_name_tests {
+    use super::*;
+
+    const DOC: &str = "type Pt <- list{ x: int };\n\
+        module M {\n\
+          let .hid <- 1;\n\
+          @testable let .hidt <- 2;\n\
+          let .hidf <- fn(p: Pt): int { p.x };\n\
+          @pub let pub_g <- fn(p: Pt): int { p.x };\n\
+        };\n\
+        let .top <- 3;\n\
+        let .topf <- fn(p: Pt): int { p.x };\n\
+        let p <- Pt:{ x = 1 };\n";
+
+    fn labels_at_end(content: &str, path: &str) -> Vec<String> {
+        let line = content.lines().count() as u32 - 1;
+        let col = content.lines().last().unwrap().len() as u32;
+        get_completions_at(content, line, col, path)
+            .0
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    }
+
+    fn hidden(labels: &[String]) -> Vec<&str> {
+        labels
+            .iter()
+            .map(|l| l.as_str())
+            .filter(|l| l.starts_with('.'))
+            .collect()
+    }
+
+    /// `M::` lists M's public members only — not its hidden ones (never
+    /// public, S020), and not the whole standard library either.
+    #[test]
+    fn module_member_completion_lists_public_members_only() {
+        let labels = labels_at_end(&format!("{DOC}let a <- M::"), "test.ty");
+        assert_eq!(labels, vec!["pub_g".to_string()]);
+    }
+
+    /// The current file's own hidden names are in scope (it is their module);
+    /// the module's are not, whatever the completion kind.
+    #[test]
+    fn hidden_names_only_complete_inside_their_module() {
+        let expr = labels_at_end(&format!("{DOC}let a <- "), "test.ty");
+        assert_eq!(hidden(&expr), vec![".top", ".topf"], "expression completions");
+        for tail in ["let a <- p.", "let a <- p |> "] {
+            let labels = labels_at_end(&format!("{DOC}{tail}"), "test.ty");
+            assert_eq!(hidden(&labels), vec![".topf"], "{tail}");
+        }
+    }
+
+    /// Same across files: a file module's hidden names stay out of the
+    /// importer's completions, even after `use utils::*`.
+    #[test]
+    fn hidden_names_of_a_file_module_do_not_leak() {
+        let dir = std::env::temp_dir().join(format!("typr_lsp_hidden_{}", std::process::id()));
+        let typr_dir = dir.join("TypR");
+        let _ = std::fs::create_dir_all(&typr_dir);
+        std::fs::write(dir.join("DESCRIPTION"), "Package: x\n").unwrap();
+        std::fs::write(dir.join("NAMESPACE"), "").unwrap();
+        std::fs::write(
+            typr_dir.join("utils.ty"),
+            "type Pt <- list{ x: int };\nlet .uhid <- 1;\nlet .uhidf <- fn(p: Pt): int { p.x };\n@pub let pub_u <- fn(p: Pt): int { p.x };\n",
+        )
+        .unwrap();
+        let main_file = typr_dir.join("main.ty");
+        let mut seen = Vec::new();
+        for tail in ["let a <- utils::", "let a <- ", "let a <- p."] {
+            let content = format!("mod utils;\nuse utils::*;\nlet p <- Pt:{{ x = 1 }};\n{tail}");
+            std::fs::write(&main_file, &content).unwrap();
+            let labels = labels_at_end(&content, main_file.to_str().unwrap());
+            seen.push((tail, labels.contains(&"pub_u".to_string()), labels));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        for (tail, has_pub, labels) in seen {
+            assert!(has_pub, "{tail}: public member missing");
+            assert!(hidden(&labels).is_empty(), "{tail}: {:?}", hidden(&labels));
+        }
+    }
+
+    #[test]
+    fn module_access_and_assignment_contexts_are_detected() {
+        assert!(matches!(detect_completion_context("let a <- M::"), CompletionCtx::Module(m) if m == "M"));
+        // A `type` declaration a few lines above no longer turns the
+        // expression position into a type position.
+        let prefix = "type Pt <- list{ x: int };\nlet a <- ";
+        assert!(matches!(detect_completion_context(prefix), CompletionCtx::Expression));
+        assert_eq!(extract_last_expression("let a <- p"), "p");
+        assert_eq!(
+            extract_last_expression("let f <- fn(x: int) -> int"),
+            "fn(x: int) -> int"
+        );
     }
 }

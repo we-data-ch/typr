@@ -1,0 +1,8 @@
+title = "Le moins unaire devant une expression (`-(a + b)`, `-x`, `-f(x)`) ne parse pas"
+cmd = "build"
+layer = "parse"
+status = "fixed"
+created = "2026-12-30"
+origin = "perso"
+checked = false
+test = false

@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "Unexpected type"
+[[rule]]
+file = "@run"
+must_not_contain = "Code verification successful"

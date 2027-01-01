@@ -1,0 +1,1 @@
+Animation(duration, from, target, time, to)

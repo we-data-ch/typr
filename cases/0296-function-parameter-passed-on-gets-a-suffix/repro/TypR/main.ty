@@ -1,0 +1,4 @@
+let apply_to <- fn(val: int, fun: (int) -> int): int { fun(val) };
+let forward <- fn(val: int, inner: (int) -> int): int { apply_to(val, inner) + 1 };
+let inc <- fn(x: int): int { x + 1 };
+print(paste("forward", forward(3, inc)));

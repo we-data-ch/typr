@@ -1,0 +1,7 @@
+@pub
+type Scene <- list { kind: char };
+
+@pub
+let new <- fn(): Scene {
+	Scene:{ kind: "scene" }
+};

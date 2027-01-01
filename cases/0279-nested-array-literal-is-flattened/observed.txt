@@ -1,0 +1,13 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (4 ms)
+  Type checking... done (16 ms)
+  Transpiling... done (97 ms)
+  Writing R files... done (43 ms)
+  Running... failed
+Error (code exit status: 1):
+Erreur dans v[[as.Integer(2L)]] : indice hors limites
+Appels : load_module ... typr_collect -> lapply -> FUN -> as.Integer -> struct
+Exécution arrêtée

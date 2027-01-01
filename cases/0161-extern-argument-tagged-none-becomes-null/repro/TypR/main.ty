@@ -1,0 +1,3 @@
+@extern base::nchar: (Any) -> int;
+let g <- fn(x: T): Any { x };
+print(nchar(g("abc")));
