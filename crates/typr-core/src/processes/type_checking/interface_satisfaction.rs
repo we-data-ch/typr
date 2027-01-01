@@ -123,6 +123,8 @@ pub(crate) fn signatures_compatible(context: &Context, required: &Type, found: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processes::parsing::parse_from_string;
+    use crate::processes::type_checking::type_checker::TypeChecker;
     use crate::utils::builder;
 
     fn movable_methods() -> HashSet<ArgumentType> {
@@ -199,5 +201,34 @@ mod tests {
         // `found` only accepts int, but the interface promises callers can
         // pass Any — found is narrower than required, so incompatible.
         assert!(!signatures_compatible(&context, &required, &found));
+    }
+
+    /// A primitive's methods keep their concrete return type when its natural
+    /// interface is derived, on both satisfaction paths (`check_interface_satisfaction`
+    /// and the `is_subtype_raw` interface arm).
+    #[test]
+    fn primitive_methods_keep_their_return_type() {
+        let context = TypeChecker::new(Context::default())
+            .typing_no_panic(&parse_from_string(
+                "@compare: (int, int) -> int;\n@eq: (bool, bool) -> bool;",
+                "t.ty",
+            ))
+            .get_context();
+        let self_type = builder::self_generic_type();
+        for (name, typ, ret) in [
+            (
+                "compare",
+                builder::integer_type_default(),
+                builder::integer_type_default(),
+            ),
+            ("eq", builder::boolean_type(), builder::boolean_type()),
+        ] {
+            let method = builder::function_type(&[self_type.clone(), self_type.clone()], ret);
+            let required: HashSet<ArgumentType> = [ArgumentType::new(name, &method)].into_iter().collect();
+            let res = check_interface_satisfaction(&context, &typ, &required);
+            assert!(res.is_ok(), "{name}: {res:?}");
+            let interface = builder::interface_type2(&[(name.to_string(), method)]);
+            assert!(typ.is_subtype_raw(&interface, &context));
+        }
     }
 }

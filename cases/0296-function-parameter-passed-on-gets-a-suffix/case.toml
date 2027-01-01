@@ -1,0 +1,8 @@
+title = "A function received as a parameter and passed on is emitted as a method name"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

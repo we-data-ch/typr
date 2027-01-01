@@ -1,0 +1,8 @@
+title = "a tied record parameter cannot be passed where its bound is expected"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+tags = ["types"]

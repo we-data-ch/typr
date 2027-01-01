@@ -114,8 +114,16 @@ fn report_syntax_errors(errors: Vec<SyntaxError>) -> bool {
                 | SyntaxError::StructuralBoundSuffix(..)
                 | SyntaxError::ExactOnNonRecord(..)
                 | SyntaxError::AdjacentTypes(..)
+                | SyntaxError::ClosureBodyNotExpression(..)
         )
     });
+    let (advisories, warnings): (Vec<_>, Vec<_>) = warnings.into_iter().partition(SyntaxError::is_advisory);
+    if !advisories.is_empty() {
+        eprintln!("Warnings:");
+        for err in advisories {
+            eprintln!("  - {}", err.display());
+        }
+    }
     if !warnings.is_empty() {
         eprintln!("Syntax warnings:");
         for err in warnings {

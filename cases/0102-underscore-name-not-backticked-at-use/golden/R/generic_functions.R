@@ -26,6 +26,8 @@ colSums <- function(x, ...) UseMethod('colSums', x)
 #' @export
 colnames <- function(x, ...) UseMethod('colnames', x)
 #' @export
+compare <- function(x, ...) UseMethod('compare', x)
+#' @export
 contains <- function(x, ...) UseMethod('contains', x)
 #' @export
 cvec <- function(x, ...) UseMethod('cvec', x)
@@ -41,6 +43,8 @@ div <- function(x, ...) UseMethod('div', x)
 dot <- function(x, ...) UseMethod('dot', x)
 #' @export
 endsWith <- function(x, ...) UseMethod('endsWith', x)
+#' @export
+eq <- function(x, ...) UseMethod('eq', x)
 #' @export
 exec <- function(x, ...) UseMethod('exec', x)
 #' @export
@@ -88,7 +92,11 @@ map <- function(x, ...) UseMethod('map', x)
 #' @export
 map <- function(x, ...) UseMethod('map', x)
 #' @export
+max <- function(x, ...) UseMethod('max', x)
+#' @export
 merge <- function(x, ...) UseMethod('merge', x)
+#' @export
+min <- function(x, ...) UseMethod('min', x)
 #' @export
 minus <- function(x, ...) UseMethod('minus', x)
 #' @export

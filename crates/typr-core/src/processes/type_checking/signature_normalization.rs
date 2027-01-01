@@ -17,6 +17,7 @@
 use crate::components::error_message::type_error::TypeError;
 use crate::components::error_message::typr_error::TypRError;
 use crate::components::r#type::argument_type::ArgumentType;
+use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::processes::type_checking::facets;
@@ -133,11 +134,37 @@ fn rename_anonymous(params: &[ArgumentType], ret: &Type) -> (Vec<ArgumentType>, 
 fn desugar_bare_interfaces(context: &Context, typ: &Type) -> Type {
     rewrite(typ, &mut |t| match t {
         Type::Bounded(..) => Some(t.clone()),
-        Type::Alias(name, args, _, h) if args.is_empty() => facets::interface_facet(context, t)
-            .is_some()
-            .then(|| Type::Bounded(name.clone(), Box::new(t.clone()), h.clone())),
+        Type::Alias(..) | Type::Operator(TypeOperator::Intersection, ..) => bare_interface_id(t)
+            .filter(|_| matches!(reduce_type(context, t), Type::Interface(..)) || is_mixed_alias(context, t))
+            .map(|id| Type::Bounded(id, Box::new(t.clone()), t.get_help_data())),
         _ => None,
     })
+}
+
+/// An alias for `Record & Interface`, which has an interface facet too.
+fn is_mixed_alias(context: &Context, t: &Type) -> bool {
+    matches!(t, Type::Alias(..)) && facets::interface_facet(context, t).is_some()
+}
+
+/// The id shared by the bare occurrences of an interface: its name, or the
+/// sorted names of an intersection, so that `Add & Mul` and `Mul & Add` agree.
+pub(crate) fn bare_interface_id(t: &Type) -> Option<String> {
+    fn names(t: &Type, acc: &mut std::collections::BTreeSet<String>) -> Option<()> {
+        match t {
+            Type::Alias(name, args, _, _) if args.is_empty() => {
+                acc.insert(name.clone());
+                Some(())
+            }
+            Type::Operator(TypeOperator::Intersection, left, right, _) => {
+                names(left, acc)?;
+                names(right, acc)
+            }
+            _ => None,
+        }
+    }
+    let mut acc = std::collections::BTreeSet::new();
+    names(t, &mut acc)?;
+    Some(acc.into_iter().collect::<Vec<_>>().join(" & "))
 }
 
 /// A record or data frame written out in a signature (not an alias, not

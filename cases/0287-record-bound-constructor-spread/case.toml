@@ -1,0 +1,8 @@
+title = "`Point:{ x = 3, ...p }` is rejected when p is a tied Point@A"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+tags = ["types"]

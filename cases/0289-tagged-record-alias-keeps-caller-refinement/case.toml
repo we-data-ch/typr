@@ -1,0 +1,8 @@
+title = "a tagged record alias hands back the caller's refinement after the body broke it"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+tags = ["types"]

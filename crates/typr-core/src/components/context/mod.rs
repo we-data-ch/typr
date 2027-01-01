@@ -19,8 +19,10 @@ use crate::components::r#type::refinement::{RefinementObligation, RefinementSet}
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::ConstructorCategory;
 use crate::components::r#type::Type;
+use crate::processes::type_checking::closure_inference::{is_bounded_function, is_operator_interface};
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::match_types_to_generic;
+use crate::processes::type_checking::signature_normalization;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::unification_map;
 use crate::utils::builder;
@@ -686,9 +688,32 @@ impl Context {
         self.interface_constraints.contains_key(name)
     }
 
+    /// Whether values need the class `name` to be dispatched on: always, except
+    /// for the standard operator interfaces (`Add`, …), which only exist in the
+    /// type checker until a function of the program takes one as its first
+    /// parameter.
+    pub fn is_runtime_interface(&self, name: &str) -> bool {
+        !is_operator_interface(name)
+            || self.variables().any(|(var, _)| {
+                let mut mentioned = false;
+                signature_normalization::visit(&var.get_type(), &mut |t| {
+                    let t = match t {
+                        Type::Bounded(_, bound, _) => bound,
+                        other => other,
+                    };
+                    mentioned |= matches!(t, Type::Alias(alias, ..) if alias == name);
+                });
+                mentioned
+            })
+    }
+
     pub fn push_var_type(self, lang: Var, typ: Type, context: &Context) -> Context {
         let reduced_type = typ.reduce(context);
-        let types = reduced_type.extract_types();
+        let types = match lang.get_type() {
+            // A closure is a plain R function: its inferred type has no class.
+            Type::Empty(_) if is_bounded_function(&typ) => Vec::new(),
+            _ => reduced_type.extract_types(),
+        };
         let new_subtypes = self.subtypes.add_types(&types, context);
         let var_type = self
             .typing_context
@@ -836,6 +861,13 @@ impl Context {
                 return "'".to_string() + name + "'";
             }
         }
+        if let Type::Vec(kind, _, _, _) = &reduced {
+            if !matches!(kind, crate::components::r#type::vector_type::VecType::DataFrame) && reduced.has_generic() {
+                if let Some(name) = self.runtime_array_supertype(&reduced) {
+                    return "'".to_string() + &name + "'";
+                }
+            }
+        }
         self.typing_context.get_class(&reduced)
     }
 
@@ -858,7 +890,38 @@ impl Context {
                 return name.clone();
             }
         }
+        if let Type::Vec(kind, _, _, _) = &reduced {
+            if !matches!(kind, crate::components::r#type::vector_type::VecType::DataFrame) && reduced.has_generic() {
+                if let Some(name) = self.runtime_array_supertype(&reduced) {
+                    return name;
+                }
+            }
+        }
         self.typing_context.get_class_unquoted(&reduced)
+    }
+
+    /// Open-length composite arrays are runtime instances of a concrete array
+    /// alias followed by their structural supertypes. Their own generic alias
+    /// may have no `as.ArrayN` annotator, so it cannot be used as an S3 method
+    /// suffix. Choose the most specific proper array supertype that concrete
+    /// constructors will inject into their class vector.
+    fn runtime_array_supertype(&self, typ: &Type) -> Option<String> {
+        let mut candidates: Vec<(String, Type)> = self
+            .aliases()
+            .filter(|(_, other)| matches!(other, Type::Vec(_, _, _, _)))
+            .filter(|(_, other)| typ.is_subtype_raw(other, self) && !other.is_subtype_raw(typ, self))
+            .map(|(var, other)| (var.get_name(), other.clone()))
+            .collect();
+        candidates.sort_by(|(name_a, type_a), (name_b, type_b)| {
+            if type_a.is_subtype_raw(type_b, self) {
+                std::cmp::Ordering::Less
+            } else if type_b.is_subtype_raw(type_a, self) {
+                std::cmp::Ordering::Greater
+            } else {
+                name_a.cmp(name_b)
+            }
+        });
+        candidates.into_iter().next().map(|(name, _)| name)
     }
 
     pub fn module_aliases(&self) -> Vec<(Var, Type)> {
@@ -987,6 +1050,7 @@ impl Context {
             // it's a compile-time-only constraint, never render it.
             .filter(|typ| !typ.has_generic())
             .map(|typ| self.get_class(typ))
+            .filter(|class| self.is_runtime_interface(class.trim_matches('\'')))
             .collect();
         // A record's own class chain gets interface names injected ad hoc
         // where its constructor is generated (transpiling/mod.rs, "Interfaces

@@ -1,0 +1,10 @@
+let a <- 100;
+let limit <- 10;
+let add <- { a + b };
+let below <- { a < limit };
+print(paste("add", add(1, 2)));
+print(paste("below", below(3)));
+let get <- fn(opt: Option<int>): int {
+    match opt { .Some(x) => { x + 1 }, .None => { 0 } }
+};
+print(paste("get", get(.Some(4))));

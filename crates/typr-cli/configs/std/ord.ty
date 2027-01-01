@@ -1,10 +1,9 @@
 # Eq / Ord — structural typeclasses via free-function S3 dispatch, same
 # technique as `Iterable<T>` in default.ty: any type providing a free `eq`/
 # `compare` function with `Self` in both argument positions satisfies these,
-# no `impl` syntax needed. Placing the interface itself as the array element
-# type (`[#N, Eq]`, not a bounded generic `T: Eq` — TypR has no bound syntax)
-# lets call-site inference keep the caller's concrete element type (e.g.
-# `Point`) in the result instead of widening it to `[#N, Eq]`.
+# no `impl` syntax needed. Bounded ids (`Eq@A`, `Ord@A`, RFC 0034) let call-site
+# inference keep the caller's concrete element type (e.g. `Point` or `int`) in
+# the result instead of widening it to `[#N, Eq]` / `[#N, Ord]`.
 type Eq <- interface { eq: (Self, Self) -> bool };
 
 # `compare(a, b)` follows the classic three-way convention: negative when
@@ -13,11 +12,29 @@ type Ord <- interface { compare: (Self, Self) -> int };
 
 #! pkg: base
 #! tier: T1
+#! param a: first value
+#! param b: second value
+#! ret: whether both values are equal
+#! note: primitive int instance; other types opt in with their own `eq` method
+#! example: eq(1, 1)   # -> TRUE
+@eq: (int, int) -> bool;
+
+#! pkg: base
+#! tier: T1
+#! param a: first value
+#! param b: second value
+#! ret: negative when a < b, zero when equal, positive when a > b
+#! note: primitive int instance; other types opt in with their own `compare` method
+#! example: compare(1, 2)   # -> -1
+@compare: (int, int) -> int;
+
+#! pkg: base
+#! tier: T1
 #! param a: vector with distinct elements
 #! ret: vector with duplicates removed
 #! note: atomic arrays dispatch to R's unique(); composites use element eq
 #! example: unique(c(1,2,2,3,3,3))   # -> c(1,2,3)
-@unique: (a: [#N, Eq]) -> [#N, Eq];
+@unique: (a: [#N, Eq@A]) -> [#N, Eq@A];
 
 #! pkg: base
 #! tier: T1
@@ -25,4 +42,20 @@ type Ord <- interface { compare: (Self, Self) -> int };
 #! ret: sorted vector
 #! note: atomic arrays dispatch to R's sort(); composites use element compare
 #! example: sort(c(3,1,4,1,5))   # -> c(1,1,3,4,5)
-@sort: (a: [#N, Ord]) -> [#N, Ord];
+@sort: (a: [#N, Ord@A]) -> [#N, Ord@A];
+
+#! pkg: base
+#! tier: T1
+#! param a: non-empty vector of comparable values
+#! ret: maximum value
+#! note: atomic arrays dispatch to R's max(); composites use element compare
+#! example: max(c(3,1,4,1,5))   # -> 5
+@max: (a: [#N, Ord@A]) -> Ord@A;
+
+#! pkg: base
+#! tier: T1
+#! param a: non-empty vector of comparable values
+#! ret: minimum value
+#! note: atomic arrays dispatch to R's min(); composites use element compare
+#! example: min(c(3,1,4,1,5))   # -> 1
+@min: (a: [#N, Ord@A]) -> Ord@A;

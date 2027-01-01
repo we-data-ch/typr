@@ -280,8 +280,9 @@ validate.default <- function(x) x
 
 # --- Méthodes par défaut et types de base ---
 
-max.default <- function(a, ...) base::max(a, ...)
-min.default <- function(a, ...) base::min(a, ...)
+# RFC-0033 rule 4: erase TypR's tags before delegating to native R.
+max.default <- function(a, ...) base::max(erase(a), ...)
+min.default <- function(a, ...) base::min(erase(a), ...)
 replace.default <- function(a, ...) base::replace(a, ...)
 append.default <- function(a, ...) base::append(a, ...)
 plot.default <- function(a, ...) base::plot(a, ...)
@@ -932,6 +933,14 @@ filter.default <- function(a, f, ...) {
 unique.default <- function(a, ...) base:::unique.default(erase(a), ...)
 sort.default <- function(a, ...) base:::sort.default(a, ...)
 
+# Primitive `int` instance of Eq / Ord (ord.ty). `int` never holds NA.
+eq.Integer <- function(a, b, ...) isTRUE(erase(a) == erase(b))
+compare.Integer <- function(a, b, ...) {
+  x <- erase(a)
+  y <- erase(b)
+  if (x < y) -1L else if (x > y) 1L else 0L
+}
+
 #' @title Invoke an implicit typeclass method (`eq`, `compare`, …) by name
 #'
 #' @description
@@ -991,6 +1000,34 @@ sort.typed_vec <- function(a, ...) {
     }
   }
   structure(list(data = data), class = "typed_vec", typed_dim = attr(a, "typed_dim"))
+}
+
+# max/min on composite arrays: fold with the element type's own compare(),
+# resolved in the caller's environment (see typr_call_method above).
+max.typed_vec <- function(a, ...) {
+  data <- a$data
+  if (length(data) == 0L) stop("max: empty vector", call. = FALSE)
+  best <- data[[1L]]
+  if (length(data) >= 2L) {
+    for (i in seq(2L, length(data))) {
+      cand <- data[[i]]
+      if (typr_call_method("compare", cand, best) > 0L) best <- cand
+    }
+  }
+  best
+}
+
+min.typed_vec <- function(a, ...) {
+  data <- a$data
+  if (length(data) == 0L) stop("min: empty vector", call. = FALSE)
+  best <- data[[1L]]
+  if (length(data) >= 2L) {
+    for (i in seq(2L, length(data))) {
+      cand <- data[[i]]
+      if (typr_call_method("compare", cand, best) < 0L) best <- cand
+    }
+  }
+  best
 }
 
 derive.State <- function(s, f, ...) state(f(s$value))

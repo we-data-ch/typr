@@ -1,0 +1,8 @@
+title = "a bare interface inside an array parameter loses the caller's type"
+cmd = "check"
+layer = "type"
+status = "open"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+tags = ["types"]

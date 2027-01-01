@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = "hi 3 lo 1"
+[[rule]]
+file = "@run"
+must_contain = "[1] 1 2 3"
+[[rule]]
+file = "@run"
+must_contain = "cmp -1 TRUE"
+[[rule]]
+file = "@run"
+must_contain = "big 3 small 1"
+[[rule]]
+file = "@run"
+must_not_contain = "Error"

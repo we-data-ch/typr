@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod closures;
 pub mod elements;
 pub mod indexation;
 pub mod lang_token;
@@ -103,8 +104,9 @@ impl ParseResult {
         ParseResult { ast, errors }
     }
 
+    /// Whether anything but advisory warnings was reported.
     pub fn has_errors(&self) -> bool {
-        !self.errors.is_empty()
+        self.errors.iter().any(|e| !e.is_advisory())
     }
 
     pub fn get_ast(&self) -> &Lang {
@@ -1928,10 +1930,12 @@ pub fn parse(s: Span) -> ParseResult {
                     help_data,
                 });
             }
-            ParseResult::new(Lang::Lines {
+            let mut ast = Lang::Lines {
                 value: value.clone(),
                 help_data: value.into(),
-            })
+            };
+            closures::lower(&mut ast);
+            ParseResult::new(ast)
         }
         Err(_) => panic!("Can't parse string {}", s),
     }
@@ -1993,7 +1997,7 @@ mod tesus {
 
     #[test]
     fn test_semicolon1() {
-        let res = parse("let a <- 5".into());
+        let res = parse("let value <- 5".into());
         // This should now collect a ForgottenSemicolon error
         assert!(res.has_errors(), "Missing semicolon should produce a syntax error");
         assert_eq!(res.errors.len(), 1, "Should have exactly one error");

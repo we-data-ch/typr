@@ -4,8 +4,9 @@ use crate::components::error_message::typr_error::TypRError;
 use crate::components::language::set_related_type_if_variable;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::function_type::FunctionType;
-use crate::components::r#type::refinement::RefinementSet;
+use crate::components::r#type::refinement::{Length, RefinementSet};
 use crate::components::r#type::type_system::TypeSystem;
+use crate::processes::type_checking::closure_inference;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::interface_satisfaction;
 use crate::processes::type_checking::match_types_to_generic;
@@ -132,12 +133,28 @@ fn filter_by_first_param(signatures: &[FunctionType], first_arg_type: &Type, con
             || match_types_to_generic(context, &reduced_arg, p)
                 .map(|bindings| !bindings.is_empty())
                 .unwrap_or(false)
+            || fits_any_length(&reduced_arg, reduced_p, context)
     });
     exact
         .into_iter()
         .chain(unifiable)
         .map(|(sig, _, _)| sig.clone())
         .collect()
+}
+
+/// `#N` in a parameter stands for whatever length the caller has, an unknown
+/// one included: `[int]` is an argument of `[#N, int]`. The subtype relation
+/// says no (an unsized array proves no length) and unification binds nothing,
+/// so without this the call fell through to the vector lift.
+fn fits_any_length(arg: &Type, param: &Type, context: &Context) -> bool {
+    match (arg, param) {
+        (Type::Vec(k1, _, t1, _), Type::Vec(k2, Length::Sym(n), t2, _)) => {
+            matches!(**n, Type::IndexGen(_, _))
+                && matches!(k1, VecType::DataFrame) == matches!(k2, VecType::DataFrame)
+                && t1.is_subtype_raw(t2, context)
+        }
+        _ => false,
+    }
 }
 
 fn try_direct_match(candidates: &[FunctionType], types: &[Type], context: &Context) -> Option<FunctionType> {
@@ -1066,7 +1083,14 @@ fn substitute_type_in_lang(lang: &Lang, subs: &std::collections::HashMap<String,
     }
 }
 
-fn specialize_lambda(lambda_lang: &Lang, lambda_type: &Type, expected_type: &Type, context: &Context) -> (Lang, Type) {
+/// The closure retyped with the parameter types `expected_type` gives it, and
+/// the operators of its body those types do not support.
+fn specialize_lambda(
+    lambda_lang: &Lang,
+    lambda_type: &Type,
+    expected_type: &Type,
+    context: &Context,
+) -> (Lang, Type, Vec<TypRError>) {
     if let (Type::Function(expected_params, expected_ret, _), Type::Function(_lambda_params, lambda_ret, _)) =
         (expected_type, lambda_type)
     {
@@ -1083,7 +1107,7 @@ fn specialize_lambda(lambda_lang: &Lang, lambda_type: &Type, expected_type: &Typ
                 body,
                 help_data,
             } => (parameters, body, help_data),
-            _ => return (lambda_lang.clone(), lambda_type.clone()),
+            _ => return (lambda_lang.clone(), lambda_type.clone(), Vec::new()),
         };
 
         for (param_lang, expected_param) in parameters.iter().zip(expected_params.iter()) {
@@ -1096,7 +1120,7 @@ fn specialize_lambda(lambda_lang: &Lang, lambda_type: &Type, expected_type: &Typ
         }
 
         if substitutions.is_empty() {
-            return (lambda_lang.clone(), lambda_type.clone());
+            return (lambda_lang.clone(), lambda_type.clone(), Vec::new());
         }
 
         // Annotate the lambda's Lang (params + body variables get their
@@ -1136,6 +1160,15 @@ fn specialize_lambda(lambda_lang: &Lang, lambda_type: &Type, expected_type: &Typ
             }
         });
         let body_tc = typing(&specialized_context, body);
+        let settled = parameters.len() == expected_params.len()
+            && expected_params
+                .iter()
+                .all(|p| closure_inference::is_known(&p.get_type()));
+        let errors = body_tc
+            .errors
+            .into_iter()
+            .filter(|e| settled && closure_inference::is_operator_error(e))
+            .collect();
 
         // Keep the concrete body type when re-typing succeeded; otherwise fall
         // back to the abstract lambda return (Any sentinel or generic).
@@ -1162,9 +1195,9 @@ fn specialize_lambda(lambda_lang: &Lang, lambda_type: &Type, expected_type: &Typ
             lambda_type.get_help_data().clone(),
         );
 
-        return (new_lang, new_type);
+        return (new_lang, new_type, errors);
     }
-    (lambda_lang.clone(), lambda_type.clone())
+    (lambda_lang.clone(), lambda_type.clone(), Vec::new())
 }
 
 /// Literal `n` of an index type `Integer(Val(n))`, if it is one.
@@ -1501,10 +1534,91 @@ struct MatchedCall {
     types: Vec<Type>,
     /// The call's context, with the runtime checks its arguments still owe.
     context: Context,
+    /// Errors of the closures passed as arguments.
+    errors: Vec<TypRError>,
 }
 
 /// Find the first signature that accepts the arguments.
 fn match_call(
+    signatures: &[FunctionType],
+    filters: &[FilterStep],
+    types: &[Type],
+    args: &[Lang],
+    var: &Var,
+    context: &Context,
+) -> Option<MatchedCall> {
+    if !types.iter().any(closure_inference::is_bounded_function) {
+        return match_call_types(signatures, filters, types, args, var, context);
+    }
+    signatures
+        .iter()
+        .find_map(|sig| match_bounded_functions(sig, filters, types, args, var, context))
+}
+
+/// `match_call` when an argument is a function like `(Add@A, Add@A) -> Add@A`.
+/// Where `sig` expects a known function type, the ids are bound to it. Where it
+/// expects its own generics (`(T, T) -> T`), the ids are type variables while
+/// the call is resolved, then the bounds are checked against the result.
+fn match_bounded_functions(
+    sig: &FunctionType,
+    filters: &[FilterStep],
+    types: &[Type],
+    args: &[Lang],
+    var: &Var,
+    context: &Context,
+) -> Option<MatchedCall> {
+    let has_known_params = |expected: &Type| match reduce_type(context, expected) {
+        Type::Function(params, _, _) => params.iter().all(|p| closure_inference::is_known(&p.get_type())),
+        _ => false,
+    };
+    let expected = sig.get_param_types();
+    let mut resolved = Vec::with_capacity(types.len());
+    let mut pending = Vec::new();
+    for (i, typ) in types.iter().enumerate() {
+        if !closure_inference::is_bounded_function(typ) {
+            resolved.push(typ.clone());
+            continue;
+        }
+        match expected.get(i).filter(|e| has_known_params(e)) {
+            // The return type may still be open (`(int) -> U`).
+            Some(e) => resolved.push(closure_inference::instantiate_function(context, typ, e)?),
+            None => {
+                pending.push(i);
+                resolved.push(closure_inference::without_bounds(typ));
+            }
+        }
+    }
+    let mut call = match_call_types(std::slice::from_ref(sig), filters, &resolved, args, var, context)?;
+    let settled = call.signature.get_param_types();
+    let mut instantiated = false;
+    for i in pending {
+        let Some(e) = settled.get(i).filter(|e| has_known_params(e)) else {
+            continue;
+        };
+        // `fold(v, 0, add)` settles `U` on the literal `0`: the function works
+        // on its general type.
+        let general = signature_normalization::rewrite(&reduce_type(context, e), &mut |t| match t {
+            Type::Integer(..) | Type::Number(..) | Type::Char(..) | Type::Boolean(..) => Some(t.clone().generalize()),
+            _ => None,
+        });
+        let instance = closure_inference::instantiate_function(context, &types[i], &general)?;
+        if !instance.is_subtype_raw(&general, context) {
+            return None;
+        }
+        resolved[i] = instance;
+        instantiated = true;
+    }
+    if instantiated {
+        // The instances say more than type variables did (the return type).
+        match match_call_types(std::slice::from_ref(sig), filters, &resolved, args, var, context) {
+            Some(precise) => call = precise,
+            None => call.types = resolved,
+        }
+    }
+    Some(call)
+}
+
+fn match_call_types(
     signatures: &[FunctionType],
     filters: &[FilterStep],
     types: &[Type],
@@ -1550,7 +1664,7 @@ fn match_call(
             .fold(context.clone(), |ctx, (h, set)| ctx.add_refinement_obligation(&h, set));
         for step in filters {
             if let Some(fun_typ) = (step.filter)(signatures, &try_types, var, context) {
-                let (final_params, final_types) = specialize_lambdas(context, args, &try_types, &fun_typ);
+                let (final_params, final_types, errors) = specialize_lambdas(context, args, &try_types, &fun_typ);
                 let final_fun_typ = match step.refine {
                     Some(refine) => refine(signatures, &final_types, context).unwrap_or(fun_typ),
                     None => fun_typ,
@@ -1567,6 +1681,7 @@ fn match_call(
                     parameters: final_params,
                     types: final_types,
                     context: with_obligations(context.clone(), generic_obligations),
+                    errors,
                 });
             }
         }
@@ -1650,6 +1765,38 @@ fn apply_function_array(
     }
 }
 
+/// The argument types when each closure takes its parameter types from the
+/// function type `sig` expects there. `None` when that says nothing new, or
+/// when the body of a closure does not accept those types.
+fn type_closures_as_expected(
+    sig: &FunctionType,
+    types: &[Type],
+    args: &[Lang],
+    context: &Context,
+) -> Option<Vec<Type>> {
+    let expected = sig.get_param_types();
+    let mut result = types.to_vec();
+    let mut changed = false;
+    for (i, arg) in args.iter().enumerate() {
+        let (Lang::Lambda { parameters, .. }, Some(wanted)) = (arg, expected.get(i)) else {
+            continue;
+        };
+        let has_known_params = matches!(reduce_type(context, wanted), Type::Function(params, _, _)
+            if params.len() == parameters.len()
+                && params.iter().all(|p| closure_inference::is_known(&p.get_type())));
+        if !has_known_params {
+            continue;
+        }
+        let closure = closure_inference::typing_closure(context, arg, Some(wanted));
+        if closure.has_errors() {
+            return None;
+        }
+        result[i] = closure.value;
+        changed = true;
+    }
+    changed.then_some(result)
+}
+
 fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h: &HelpData) -> TypeContext {
     let (expanded_parameters, types, param_errors, arg_context) =
         get_expanded_parameters_with_their_types(context, parameters);
@@ -1657,16 +1804,73 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
     let declared_signatures = var.get_functions_from_name(context);
     let (all_signatures, id_clashes) = instantiate_signatures(&declared_signatures, &types, context);
 
+    // A closure first takes the parameter types the signature expects.
+    let expected: Vec<(&FunctionType, Vec<Type>)> = all_signatures
+        .iter()
+        .filter_map(|sig| {
+            Some((
+                sig,
+                type_closures_as_expected(sig, &types, &expanded_parameters, context)?,
+            ))
+        })
+        .collect();
+    let expected_call = expected.iter().find_map(|(sig, types)| {
+        match_call(
+            std::slice::from_ref(*sig),
+            FILTERS,
+            types,
+            &expanded_parameters,
+            &var,
+            context,
+        )
+    });
+    if let Some(call) = expected_call {
+        return build_success(
+            &var,
+            &call.signature,
+            call.parameters,
+            &call.types,
+            param_errors.into_iter().chain(call.errors).collect(),
+            &call.context,
+            h,
+        );
+    }
     if let Some(call) = match_call(&all_signatures, FILTERS, &types, &expanded_parameters, &var, context) {
         return build_success(
             &var,
             &call.signature,
             call.parameters,
             &call.types,
-            param_errors,
+            param_errors.into_iter().chain(call.errors).collect(),
             &call.context,
             h,
         );
+    }
+    // No signature takes a closure of unknown parameter types: retry with the
+    // types its body implies.
+    let types: Vec<Type> = expanded_parameters
+        .iter()
+        .zip(types)
+        .map(|(value, typ)| match value {
+            Lang::Lambda { .. } => closure_inference::typing_closure(context, value, None).value,
+            _ => typ,
+        })
+        .collect();
+    if expanded_parameters
+        .iter()
+        .any(|value| matches!(value, Lang::Lambda { .. }))
+    {
+        if let Some(call) = match_call(&all_signatures, FILTERS, &types, &expanded_parameters, &var, context) {
+            return build_success(
+                &var,
+                &call.signature,
+                call.parameters,
+                &call.types,
+                param_errors.into_iter().chain(call.errors).collect(),
+                &call.context,
+                h,
+            );
+        }
     }
     if declared_signatures.is_empty() {
         if let Some(functions) = array_of_functions(context, &var) {
@@ -1826,7 +2030,8 @@ fn specialize_lambdas(
     params: &[Lang],
     types: &[Type],
     fun_typ: &FunctionType,
-) -> (Vec<Lang>, Vec<Type>) {
+) -> (Vec<Lang>, Vec<Type>, Vec<TypRError>) {
+    let mut errors = Vec::new();
     let mut new_params: Vec<Lang> = params.to_vec();
     let mut new_types: Vec<Type> = types.to_vec();
     let fun_params = fun_typ.get_param_types();
@@ -1834,14 +2039,16 @@ fn specialize_lambdas(
     for (i, (param, param_type)) in params.iter().zip(types.iter()).enumerate() {
         if let Lang::Lambda { .. } = param {
             if let Some(expected_type) = fun_params.get(i) {
-                let (specialized_lang, specialized_type) = specialize_lambda(param, param_type, expected_type, context);
+                let (specialized_lang, specialized_type, specialized_errors) =
+                    specialize_lambda(param, param_type, expected_type, context);
+                errors.extend(specialized_errors);
                 new_params[i] = specialized_lang;
                 new_types[i] = specialized_type;
             }
         }
     }
 
-    (new_params, new_types)
+    (new_params, new_types, errors)
 }
 
 fn get_expanded_parameters_with_their_types(
@@ -1858,7 +2065,10 @@ fn get_expanded_parameters_with_their_types(
     let mut types = Vec::with_capacity(values.len());
     let mut errors: Vec<TypRError> = Vec::new();
     for value in values {
-        let tc = typing(&new_context, value);
+        let tc = match value {
+            Lang::Lambda { .. } => closure_inference::typing_closure_argument(&new_context, value),
+            _ => typing(&new_context, value),
+        };
         new_context = new_context.hoist_aliases(&tc.context);
         errors.extend(tc.errors);
         types.push(tc.value);

@@ -23,6 +23,7 @@ use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
 use crate::processes::transpiling::translatable::Translatable;
+use crate::processes::type_checking::closure_inference;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::function_application::array_of_functions;
@@ -449,6 +450,58 @@ fn wrap_callback_for_native(val: &Lang, cont: &Context) -> Option<String> {
         callee,
         call_args
     ))
+}
+
+/// The cast a function given as first argument needs for `UseMethod` to find
+/// `callee.FunctionN`. A closure has no TypR class of its own, and neither does
+/// a variable that holds one. `None` when the callee does not dispatch on a
+/// function, or when the argument already has that class.
+fn dispatch_cast(callee: &Var, args: &[Lang], cont: &Context) -> Option<String> {
+    let first = args.first()?;
+    let typ = match first {
+        Lang::Lambda { .. } => closure_inference::typing_closure(cont, first, None).value,
+        // A variable that holds a closure may carry no more than `UnknownFunction`.
+        Lang::Variable { name, .. } => match typing(cont, first).value {
+            typ @ Type::Function(..) => typ,
+            typ => cont
+                .get_functions_from_name(name)
+                .first()
+                .map_or(typ, |(_, t)| t.clone()),
+        },
+        Lang::Function { .. } | Lang::FunctionApp { .. } => typing(cont, first).value,
+        _ => return None,
+    };
+    if !cont.has_dispatch_stub(&callee.get_name()) || !matches!(reduce_type(cont, &typ), Type::Function(..)) {
+        return None;
+    }
+    let expected: Vec<Type> = callee
+        .get_functions_from_name(cont)
+        .iter()
+        .filter_map(|signature| signature.get_first_param())
+        .filter(|param| matches!(reduce_type(cont, param), Type::Function(..)))
+        .collect();
+    let accepts = |param: &&Type| {
+        let given = match first {
+            Lang::Lambda { .. } => closure_inference::typing_closure(cont, first, Some(*param)).value,
+            _ => closure_inference::instantiate_function(cont, &typ, param).unwrap_or_else(|| typ.clone()),
+        };
+        given.is_subtype_raw(&reduce_type(cont, param), cont) || given.is_subtype_raw(param, cont)
+    };
+    let param = match expected.as_slice() {
+        [only] => only,
+        several => several.iter().find(accepts)?,
+    };
+    if reduce_type(cont, param).has_generic() {
+        return None;
+    }
+    let cast = format!("as.{}()", cont.get_class_unquoted(param));
+    let is_classed = match first {
+        Lang::Function { .. } => true,
+        // A function defined with `fn` is named after its method (`f.integer`).
+        Lang::Variable { name, .. } => r_symbol(name.replace("__", ".")) != first.to_r(cont).0,
+        _ => false,
+    };
+    (!is_classed || cont.get_type_anotation(&typ) != cast).then_some(cast)
 }
 
 /// Native-call argument: rule 3 for a function, rule 1 for a polymorphic parameter, otherwise as is.
@@ -1433,7 +1486,23 @@ impl Lang {
                             Type::Any(_) => format!("{}.default", new_name),
                             ty => format!("{}.{}", new_name, cont1.get_class_unquoted(&ty)),
                         };
-                        let (args, current_cont) = Translatable::from(cont1).join(&new_vals, ", ").into();
+                        let cast = matches!(var.get_type(), Type::Empty(_))
+                            .then(|| dispatch_cast(&var, vals, &cont1))
+                            .flatten();
+                        let (args, current_cont) = match cast {
+                            Some(cast) => {
+                                let (first, cont2) = new_vals[0].to_r(&cont1);
+                                let first = match new_vals[0] {
+                                    Lang::Lambda { .. } => format!("({first})"),
+                                    _ => first,
+                                };
+                                let (rest, cont3): (String, Context) =
+                                    Translatable::from(cont2).join(&new_vals[1..], ", ").into();
+                                let separator = if rest.is_empty() { "" } else { ", " };
+                                (format!("{first} |> {cast}{separator}{rest}"), cont3)
+                            }
+                            None => Translatable::from(cont1).join(&new_vals, ", ").into(),
+                        };
                         (format!("{}({})", r_symbol(forced_name), args), current_cont)
                     }
                 })
@@ -2308,6 +2377,7 @@ impl Lang {
                     .aliases()
                     .filter(|(var, _)| var.get_name() != name)
                     .filter(|(_, alias_typ)| !alias_typ.has_generic())
+                    .filter(|(var, _)| cont.is_runtime_interface(&var.get_name()))
                     .filter_map(|(var, alias_typ)| {
                         let methods = facets::interface_facet(cont, alias_typ)?;
                         // An empty interface constrains nothing: no runtime class.
@@ -3565,6 +3635,40 @@ mod tests {
         let r = transpile_program(&["let describe <- fn(x: Any): char { \"any\" };"]);
         assert!(r.contains("`describe` <-"), "expected a plain binding, got: {r}");
         assert!(!r.contains(".default"), "no `.default` method without a stub, got: {r}");
+    }
+
+    #[test]
+    fn test_a_closure_gets_the_class_its_callee_dispatches_on() {
+        use crate::processes::parsing::parse_from_string;
+        use crate::processes::type_checking::type_checker::TypeChecker;
+        // `parse2` does not bind the parameters of an implicit closure.
+        let transpile = |source: &str| {
+            let tc = TypeChecker::new(Context::default()).typing_no_panic(&parse_from_string(source, "t.ty"));
+            assert!(!tc.has_errors(), "{source}: {:?}", tc.get_errors());
+            tc.transpile()
+        };
+        for call in [
+            "on_int({ a * a });",
+            "on_int(\\(val: int) val);",
+            "let twice <- { a * 2 }; on_int(twice);",
+            "let same <- \\(val: int) val; on_int(same);",
+        ] {
+            let r = transpile(&format!(
+                "let on_int <- fn(fun: (int) -> int): int {{ fun(3) }}; {call}"
+            ));
+            let emitted = r.rsplit("on_int(").next().unwrap_or_default();
+            assert!(
+                emitted.contains("|> as.Function"),
+                "{call}: no class for `UseMethod`, got: {r}"
+            );
+        }
+        // Only the first argument is dispatched on.
+        let r = transpile("let feed <- fn(val: int, fun: (int) -> int): int { fun(val) }; feed(3, { a * a });");
+        let emitted = r.rsplit("feed(").next().unwrap_or_default();
+        assert!(
+            !emitted.contains("|> as.Function"),
+            "no cast on a second argument, got: {r}"
+        );
     }
 
     #[test]

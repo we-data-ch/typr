@@ -342,10 +342,14 @@ impl Var {
                     // partial-application results are stored with Empty related_type and
                     // must not receive the suffix even if set_related_type_if_variable
                     // temporarily gave them a non-Empty type for dispatch resolution.
-                    let is_method = cont
-                        .get_functions_from_name(&self.get_name())
-                        .iter()
-                        .any(|(v, _)| !matches!(v.get_type(), Type::Empty(_)));
+                    // The latest definition comes first: a closure bound to the name of a
+                    // standard function (`let add <- { a + b }`) replaces it.
+                    let functions = cont.get_functions_from_name(&self.get_name());
+                    let is_closure = functions.first().is_some_and(|(v, typ)| {
+                        v.get_type().is_empty() && matches!(typ, Type::Function(params, _, _) if !params.is_empty())
+                    });
+                    let is_method =
+                        !is_closure && functions.iter().any(|(v, _)| !matches!(v.get_type(), Type::Empty(_)));
                     if is_method {
                         ".".to_string() + &cont.get_class(&ty).replace("'", "")
                     } else {

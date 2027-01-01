@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "reserved for implicit closure parameters"
+[[rule]]
+file = "@run"
+must_contain = "add 3"
+[[rule]]
+file = "@run"
+must_contain = "below TRUE"
+[[rule]]
+file = "@run"
+must_contain = "get 5"

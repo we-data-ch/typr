@@ -1,0 +1,8 @@
+title = "max/min are not defined on [int]; int implements Eq/Ord and max/min are Ord-constrained"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

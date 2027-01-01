@@ -10,6 +10,7 @@ use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
 use crate::processes::parsing::type_token::TypeToken;
+use crate::processes::type_checking::closure_inference::is_operator_interface;
 use crate::utils::builder;
 use countmap::CountMap;
 use indexmap::IndexSet;
@@ -388,6 +389,22 @@ impl VarType {
         }
     }
 
+    /// The name `t` was declared or registered under. An interface the program
+    /// declares for an operator goes before the standard one (`Add`), which has
+    /// the same methods.
+    fn alias_name_of(&self, t: &Type) -> Option<String> {
+        let mut names = self
+            .aliases
+            .iter()
+            .filter(|(_, typ)| typ == t)
+            .map(|(var, _)| var.get_name());
+        let first = names.next()?;
+        if is_operator_interface(&first) {
+            return Some(names.next().unwrap_or(first));
+        }
+        Some(first)
+    }
+
     pub fn get_class(&self, t: &Type) -> String {
         let res = match t {
             // `Lovable@A` is transpiled as its bound; the id is type-checker only.
@@ -417,12 +434,7 @@ impl VarType {
             // that's the only suffix that actually dispatches at runtime —
             // unlike a literal `"Generic"` class, which no constructed value
             // (record types in particular) ever carries in its class chain.
-            _ => self
-                .aliases
-                .iter()
-                .find(|(_, typ)| typ == t)
-                .map(|(var, _)| var.get_name())
-                .unwrap_or("default".to_string()),
+            _ => self.alias_name_of(t).unwrap_or("default".to_string()),
         };
         "'".to_string() + &res + "'"
     }
@@ -574,12 +586,7 @@ impl VarType {
             Type::Alias(name, _, _, _) => name.to_string(),
             // A bare generic carries no class: only `<name>.default` dispatches.
             Type::Generic(_, _) => "default".to_string(),
-            _ => self
-                .aliases
-                .iter()
-                .find(|(_, typ)| typ == t)
-                .map(|(var, _)| var.get_name())
-                .unwrap_or("Generic".to_string()),
+            _ => self.alias_name_of(t).unwrap_or("Generic".to_string()),
         }
     }
 
@@ -609,12 +616,7 @@ impl VarType {
             }
             // Same rationale as `get_class`'s fallback above: "default" is
             // the only suffix `UseMethod` actually finds for these.
-            _ => self
-                .aliases
-                .iter()
-                .find(|(_, typ)| typ == t)
-                .map(|(var, _)| var.get_name())
-                .unwrap_or("default".to_string()),
+            _ => self.alias_name_of(t).unwrap_or("default".to_string()),
         }
     }
 

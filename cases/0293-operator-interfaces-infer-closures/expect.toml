@@ -1,0 +1,27 @@
+[[rule]]
+file = "@run"
+must_contain = "total 3"
+[[rule]]
+file = "@run"
+must_contain = "purse 2"
+[[rule]]
+file = "@run"
+must_contain = "pairs 4"
+[[rule]]
+file = "@run"
+must_contain = "pairs 6"
+[[rule]]
+file = "@run"
+must_contain = "muladd 7"
+[[rule]]
+file = "@run"
+must_contain = "square 4.5"
+[[rule]]
+file = "@run"
+must_contain = "shift 11"
+[[rule]]
+file = "@run"
+must_contain = "reduce 6"
+[[rule]]
+file = "@run"
+must_contain = "named like a std function 9"

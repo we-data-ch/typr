@@ -1,0 +1,18 @@
+let xs: [int] <- [3, 1, 2];
+let hi: int <- max(xs);
+let lo: int <- min(xs);
+let ordered: [int] <- sort(xs);
+print(paste("hi", hi, "lo", lo));
+print(ordered);
+print(paste("cmp", compare(1, 2), eq(2, 2)));
+
+type Point <- list { x: int };
+let compare <- fn(a: Point, b: Point): int {
+  if (a$x < b$x) { 0 - 1 } else { if (a$x > b$x) { 1 } else { 0 } }
+};
+let ps: [Point] <- [Point:{ x = 2 }, Point:{ x = 3 }, Point:{ x = 1 }];
+let big: Point <- max(ps);
+let small: Point <- min(ps);
+let sp: [Point] <- sort(ps);
+print(paste("big", big$x, "small", small$x));
+print(sp);

@@ -1,0 +1,8 @@
+title = "A single letter in an implicit closure is always a parameter, never a capture"
+cmd = "run"
+layer = "parse"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

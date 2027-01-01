@@ -1,0 +1,25 @@
+type Money <- list { cents: int };
+let `+` <- fn(left: Money, right: Money): Money { Money:{ cents = left$cents + right$cents } };
+let coin <- Money:{ cents = 1 };
+
+let plus <- { a + b };
+let add <- { a + b };
+let total: int <- plus(1, 2);
+let purse: Money <- plus(coin, coin);
+let pairs: [2, int] <- plus([1, 2], [3, 4]);
+
+# Two operators on one parameter: `Add & Mul`, inferred or written by hand.
+let muladd <- { a * a + b };
+let square <- fn(left: Add & Mul@A, right: Add & Mul@A): Add & Mul@A { left * left + right };
+
+let make_adder <- fn(step: int): (int) -> int { { a + step } };
+let shift <- make_adder(10);
+
+print(paste("total", total));
+print(paste("purse", purse$cents));
+print(paste("pairs", pairs));
+print(paste("muladd", muladd(2, 3)));
+print(paste("square", square(2.0, 0.5)));
+print(paste("shift", shift(1)));
+print(paste("reduce", reduce([1, 2, 3], plus)));
+print(paste("named like a std function", reduce([4, 5], add)));

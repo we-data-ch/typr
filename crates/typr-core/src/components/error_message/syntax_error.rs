@@ -78,6 +78,14 @@ pub enum SyntaxError {
         annotation: String,
         help_data: HelpData,
     },
+    /// A closure body (`{ a + b }`, `\(x) ...`) holding statements or a
+    /// declaration (rfcs/0050-implicit-closures-and-functional-composition.md).
+    ClosureBodyNotExpression(HelpData),
+    /// `let x <- ...`: single lowercase letters name implicit closure parameters.
+    ReservedLetterBinding {
+        name: String,
+        help_data: HelpData,
+    },
     WithNode(Box<Lang>, Box<SyntaxError>),
 }
 
@@ -110,7 +118,19 @@ impl SyntaxError {
             SyntaxError::UnknownTarget { help_data, .. } => Some(help_data.clone()),
             SyntaxError::ExternRName { help_data, .. } => Some(help_data.clone()),
             SyntaxError::PublicHiddenName { help_data, .. } => Some(help_data.clone()),
+            SyntaxError::ClosureBodyNotExpression(h) => Some(h.clone()),
+            SyntaxError::ReservedLetterBinding { help_data, .. } => Some(help_data.clone()),
             SyntaxError::WithNode(_, inner) => inner.get_help_data(),
+        }
+    }
+
+    /// A warning about code that means what it says: it never makes a program
+    /// invalid.
+    pub fn is_advisory(&self) -> bool {
+        match self {
+            SyntaxError::ReservedLetterBinding { .. } => true,
+            SyntaxError::WithNode(_, inner) => inner.is_advisory(),
+            _ => false,
         }
     }
 
@@ -146,6 +166,8 @@ impl SyntaxError {
             SyntaxError::StructuralBoundSuffix(..) => "S023",
             SyntaxError::ExactOnNonRecord(..) => "S024",
             SyntaxError::AdjacentTypes(..) => "S025",
+            SyntaxError::ClosureBodyNotExpression(..) => "S026",
+            SyntaxError::ReservedLetterBinding { .. } => "S027",
             SyntaxError::WithNode(_, inner) => inner.code(),
         }
     }
@@ -235,6 +257,12 @@ impl SyntaxError {
             ),
             SyntaxError::ExternRName { written, suggestion, .. } => format!(
                 "`{written}` is not a TypR name: write `{suggestion}`"
+            ),
+            SyntaxError::ClosureBodyNotExpression(_) => {
+                "Closure body must contain exactly one expression; use `fn` for a block body".to_string()
+            }
+            SyntaxError::ReservedLetterBinding { name, .. } => format!(
+                "`{name}` is reserved for implicit closure parameters — use a longer variable name"
             ),
             SyntaxError::WithNode(_, inner) => inner.simple_message(),
         }
@@ -481,6 +509,26 @@ impl ErrorMsg for SyntaxError {
                     .text("Unexpected type")
                     .pos_text("Expected an operator or the end of the type")
                     .help("Combine types with an operator (`int | char`), or end the statement with `;`")
+                    .build()
+            }
+            SyntaxError::ClosureBodyNotExpression(help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Syntax error")
+                    .pos((help_data.get_offset(), 1))
+                    .text("Closure body must contain exactly one expression; use `fn` for a block body")
+                    .pos_text("Here")
+                    .help("Write `fn(a: int): int { ...; result }` when the body needs statements")
+                    .build()
+            }
+            SyntaxError::ReservedLetterBinding { name, help_data } => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Warning")
+                    .pos((help_data.get_offset(), 1))
+                    .text(format!("`{name}` is reserved for implicit closure parameters"))
+                    .pos_text("Here")
+                    .help(format!("Use a longer variable name: inside a `{{ ... }}` closure, `{name}` is a parameter, never this variable"))
                     .build()
             }
             SyntaxError::HiddenNameAfterDot(help_data) => {

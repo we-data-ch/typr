@@ -3,6 +3,7 @@ use crate::components::error_message::typr_error::TypRError;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::processes::type_checking::check_array_literal;
+use crate::processes::type_checking::closure_inference::{instantiate_function, typing_closure};
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
 use crate::processes::type_checking::type_arithmetic::refinement_error;
@@ -211,7 +212,13 @@ pub fn let_expression(
     // does not refute (`let x: [3, int] <- some_vector`) is accepted here and
     // becomes a runtime obligation on the initialiser, instead of a static
     // error. The variable then carries the annotated type from this point on.
-    let mut typed = exp.typing(&new_context);
+    let mut typed = match exp.as_ref() {
+        Lang::Lambda { .. } if !ty.is_empty() => typing_closure(&new_context, exp, Some(ty)),
+        _ => exp.typing(&new_context),
+    };
+    if let Some(function) = instantiate_function(&typed.context, &typed.value, ty) {
+        typed.value = function;
+    }
     // A record literal is closed by construction (record_bound_generics RFC,
     // *exact*): it may initialise an `exact` annotation.
     if matches!(ty, Type::Exact(..))

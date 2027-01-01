@@ -8,6 +8,7 @@ use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::Type;
 use crate::processes::parsing::base_parse;
+use crate::processes::parsing::closures::{as_block, value_block};
 use crate::processes::parsing::lang_token::LangToken;
 use crate::processes::parsing::operation_priority::PriorityTokens;
 use crate::processes::parsing::push_parse_error;
@@ -1431,7 +1432,7 @@ fn pattern_branch(s: Span) -> IResult<Span, (Lang, Box<Lang>)> {
     )
         .parse(s);
     match res {
-        Ok((s, (pat, _arr, lang, _vir))) => Ok((s, (pat, Box::new(lang)))),
+        Ok((s, (pat, _arr, lang, _vir))) => Ok((s, (pat, Box::new(as_block(lang))))),
         Err(r) => Err(r),
     }
 }
@@ -1744,21 +1745,36 @@ fn lambda(s: Span) -> IResult<Span, Lang> {
     Ok((rest, lang))
 }
 
+fn lambda_parameter(s: Span) -> IResult<Span, Lang> {
+    let (s, ((mut parameter, _), annotation)) = (
+        terminated(variable, multispace0),
+        opt(preceded(terminated(tag(":"), multispace0), ltype)),
+    )
+        .parse(s)?;
+    if let (Some(annotation), Lang::Variable { related_type, .. }) = (annotation, &mut parameter) {
+        *related_type = annotation;
+    }
+    Ok((s, parameter))
+}
+
 fn lambda_impl(s: Span) -> IResult<Span, Lang> {
     let res = (
         tag("\\"),
         terminated(tag("("), multispace0),
-        many0(terminated(variable, opt((tag(","), multispace0)))),
+        many0(terminated(
+            lambda_parameter,
+            (multispace0, opt((tag(","), multispace0))),
+        )),
         terminated(tag(")"), multispace0),
         parse_elements,
     )
         .parse(s);
     match res {
-        Ok((s, (start, _, v, _, body))) => Ok((
+        Ok((s, (start, _, parameters, _, body))) => Ok((
             s,
             Lang::Lambda {
-                parameters: v.iter().map(|(var, _)| var).cloned().collect(),
-                body: Box::new(body.clone()),
+                parameters,
+                body: Box::new(as_block(body)),
                 help_data: start.into(),
             },
         )),
@@ -1987,7 +2003,7 @@ fn single_element_impl(s: Span) -> IResult<Span, Lang> {
             function_application,
             array_indexing,
             variable2,
-            scope,
+            value_block,
             array,
         )),
     ))

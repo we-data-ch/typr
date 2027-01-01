@@ -1,0 +1,21 @@
+[[rule]]
+file = "@run"
+must_contain = 'Called with 2 argument(s): (1, "x")'
+[[rule]]
+file = "@run"
+must_contain = "(Add@A, Add@A) -> Add@A"
+[[rule]]
+file = "@run"
+must_contain = 'Called with 2 argument(s): ("x", "y")'
+[[rule]]
+file = "@run"
+must_contain = "(Add & Mul@A, Add & Mul@A) -> Add & Mul@A"
+[[rule]]
+file = "@run"
+must_contain = "Called with 1 argument(s): (1.5)"
+[[rule]]
+file = "@run"
+must_contain = "No signature of function 'reduce'"
+[[rule]]
+file = "@run"
+must_contain = "Called with 2 argument(s): (num, 2)"

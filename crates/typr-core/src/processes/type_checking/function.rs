@@ -5,6 +5,7 @@ use crate::components::language::var::Var;
 use crate::components::r#type::is_rigid_name;
 use crate::components::r#type::kind::Kind;
 use crate::components::r#type::type_system::TypeSystem;
+use crate::processes::type_checking::closure_inference::instantiate_function;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::signature_normalization;
 use crate::processes::type_checking::type_comparison::reduce_type;
@@ -321,7 +322,7 @@ fn name_rigids(typ: &Type, rigid_of_id: &std::collections::HashMap<String, Strin
         let Type::Generic(name, h) = t else { return None };
         let (id, _) = rigid_of_id.iter().find(|(_, rigid)| *rigid == name)?;
         let (_, bound) = bounds.iter().find(|(b, _)| b == id)?;
-        let bare = matches!(bound, Type::Alias(alias, ..) if alias == id);
+        let bare = signature_normalization::bare_interface_id(bound).as_ref() == Some(id);
         Some(if bare {
             bound.clone()
         } else {
@@ -361,6 +362,8 @@ pub fn is_compatible_return_type(body_type: &Type, declared_ret: &Type, context:
     is_opaque_of(body_type, declared_ret)
         || body_type.reduce_and_subtype(declared_ret, context).0
         || is_rigid_compatible(body_type, declared_ret, context)
+        || instantiate_function(context, body_type, declared_ret)
+            .is_some_and(|function| function.reduce_and_subtype(declared_ret, context).0)
 }
 
 /// The expression whose value a body returns: its last statement.

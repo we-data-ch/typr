@@ -1,4 +1,5 @@
 #![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
+pub mod closure_inference;
 pub mod constructor_call;
 pub mod dollar_access;
 pub mod dot_pipe_access;
@@ -1414,7 +1415,13 @@ pub fn typing(context: &Context, expr: &Lang) -> TypeContext {
         Lang::Lines { .. } | Lang::Scope { .. } | Lang::If { .. } | Lang::Return { .. }
     );
     let mut result = if at_return && !delegates {
-        typing_impl(&context.clone().set_return_position(false), expr)
+        let inner = context.clone().set_return_position(false);
+        match expr {
+            Lang::Lambda { .. } => {
+                closure_inference::typing_closure(&inner, expr, context.get_expected_return_type().as_ref())
+            }
+            _ => typing_impl(&inner, expr),
+        }
     } else {
         typing_impl(context, expr)
     };
@@ -1563,7 +1570,7 @@ fn typing_impl(context: &Context, expr: &Lang) -> TypeContext {
         Lang::TypeConstructor { .. } => eval_keeping_lang(context, expr),
         Lang::Return { .. } => typing_return(context, expr),
         Lang::Module { .. } => eval_keeping_lang(context, expr),
-        Lang::Lambda { .. } => typing_lambda(context, expr),
+        Lang::Lambda { .. } => closure_inference::typing_closure(context, expr, None),
         Lang::UseModule { .. } => typing_use_module(context, expr),
         Lang::ConstructorCall {
             type_name,
@@ -2527,51 +2534,6 @@ fn typing_return(context: &Context, expr: &Lang) -> TypeContext {
         }
     }
     TypeContext::new(tc.value, tc.lang, tc.context).with_errors(errors)
-}
-
-#[inline(never)]
-fn typing_lambda(context: &Context, expr: &Lang) -> TypeContext {
-    let Lang::Lambda {
-        parameters: params,
-        body,
-        help_data: h,
-    } = expr
-    else {
-        unreachable!("typing_lambda: called on a non-matching expression")
-    };
-    let fresh_param_types: Vec<Type> = params
-        .iter()
-        .enumerate()
-        .map(|(i, _)| Type::Generic(format!("T{}", i), HelpData::default()))
-        .collect();
-    let sub_context = params.iter().zip(fresh_param_types.iter()).fold(
-        context.clone(),
-        |ctx: Context, (param, typ): (&Lang, &Type)| match Var::from_language(param.clone()) {
-            Some(var) => ctx.clone().push_var_type(var, typ.clone(), &ctx),
-            None => ctx,
-        },
-    );
-    // `Self:{ ... }` (generic_constructor.md §4.1): bind `Self` to
-    // the lambda's first parameter type for the duration of typing
-    // its body.
-    let sub_context = match fresh_param_types.first() {
-        Some(first_type) => sub_context.set_self_type(Some(first_type.clone())),
-        None => sub_context,
-    };
-    let body_tc = typing(&sub_context, body);
-    let fresh_arg_types: Vec<ArgumentType> = fresh_param_types
-        .iter()
-        .enumerate()
-        .map(|(i, typ)| {
-            let arg_name = crate::components::r#type::generate_arg(i);
-            ArgumentType::new(&arg_name, typ)
-        })
-        .collect();
-    let func_type = Type::Function(fresh_arg_types, Box::new(body_tc.value.clone()), h.clone());
-    // Don't propagate errors from the initial lambda typing:
-    // the body will be re-typed after specialization in apply_from_variable
-    // with concrete types substituted for the fresh type variables.
-    TypeContext::new(func_type, expr.clone(), context.clone())
 }
 
 #[inline(never)]

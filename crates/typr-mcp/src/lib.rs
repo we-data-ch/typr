@@ -1448,7 +1448,7 @@ mod tests {
 
     #[test]
     fn forgotten_semicolon_is_reported_with_an_s_code() {
-        let result = check_source("let a <- 5");
+        let result = check_source("let value <- 5");
         assert!(!result.ok);
         assert_eq!(result.diagnostics.len(), 1);
         assert!(
@@ -1519,7 +1519,7 @@ mod tests {
 
     #[test]
     fn build_returns_empty_r_code_on_syntax_error() {
-        let result = build_source("let a <- 5");
+        let result = build_source("let value <- 5");
         assert!(!result.ok);
         assert_eq!(result.diagnostics.len(), 1);
         assert!(result.r_code.is_empty());

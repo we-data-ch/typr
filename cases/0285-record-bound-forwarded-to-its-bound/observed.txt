@@ -1,0 +1,33 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (16 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: No signature of function 'f' matches this call.
+   ╭─[TypR/main.ty:7:46]
+ 6 │ let size <- fn(p: Point): int { p$x };
+ 7 │ let g <- fn(p: list{x: int}): list{x: int} { f(p) };
+   ·                                              ┬
+   ·                                              ╰── Called with 1 argument(s): (__RIGID_0)
+ 8 │ let h <- fn(p: Point@A): Point@A { size(p); p };
+   ╰────
+  help: 'f' exists but none of its signature(s) accepts these arguments:
+            (list{x: int}) -> list{x: int}
+
+  × Type error: No signature of function 'size' matches this call.
+   ╭─[TypR/main.ty:8:36]
+ 7 │ let g <- fn(p: list{x: int}): list{x: int} { f(p) };
+ 8 │ let h <- fn(p: Point@A): Point@A { size(p); p };
+   ·                                    ──┬─
+   ·                                      ╰── Called with 1 argument(s): (__RIGID_0)
+ 9 │ let t: char <- g(a)$tag;
+   ╰────
+  help: 'size' exists but none of its signature(s) accepts these arguments:
+            (Point) -> int
+
+
+
+## R généré
+

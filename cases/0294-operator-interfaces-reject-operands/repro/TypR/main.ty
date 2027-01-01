@@ -1,0 +1,9 @@
+let plus <- { a + b };
+let muladd <- { a * a + b };
+let double <- { a * 2 };
+
+let mixed <- plus(1, "x");
+let words <- muladd("x", "y");
+let half <- double(1.5);
+let texts <- reduce(["x", "y"], muladd);
+let scaled <- map([1.5, 2.5], { a * 2 });

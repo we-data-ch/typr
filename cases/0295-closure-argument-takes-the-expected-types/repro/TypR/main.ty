@@ -1,0 +1,29 @@
+type Cat <- list { name: char };
+type Dog <- list { age: int };
+let ball <- fn(x: Cat): char { x$name };
+let ball <- fn(x: Dog): int { x$age };
+let cat <- Cat:{ name = "Tom" };
+let dog <- Dog:{ age = 3 };
+
+let on_dog <- fn(fun: (Dog) -> int): int { fun(dog) };
+print(paste("implicit", on_dog({ ball(a) })));
+print(paste("field", on_dog({ a$age + 1 })));
+print(paste("annotated", on_dog(\(pet: Dog) ball(pet) + 2)));
+
+let named <- \(pet: Dog) ball(pet) + 3;
+print(paste("named", on_dog(named)));
+
+let wrap <- fn(step: int): int { on_dog({ ball(a) + step }) };
+print(paste("captured", wrap(4)));
+
+# The result of the closure picks the signature.
+let pick <- fn(fun: (Cat) -> char): char { fun(cat) };
+let pick <- fn(fun: (Dog) -> int): int { fun(dog) };
+print(paste("picked", pick({ ball(a) + 5 })));
+
+let feed <- fn(pet: Dog, fun: (Dog) -> int, extra: int): int { fun(pet) + extra };
+print(paste("second", dog |> feed({ ball(a) }, 10)));
+
+let apply_two <- fn(fun: (int, int) -> int): int { fun(3, 4) };
+let plus <- { a + b };
+print(paste("bounded", apply_two(plus)));

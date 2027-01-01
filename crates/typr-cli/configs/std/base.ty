@@ -420,21 +420,8 @@
 #! seealso: min, max
 @range: (x: [#N, num]) -> [2, num];
 
-#! pkg: base
-#! tier: T1
-#! param x: numeric vector
-#! ret: minimum value
-#! example: min(c(3, 1, 4, 1, 5))   # -> 1
-#! seealso: max, range
-@min: (x: [#N, num]) -> num;
-
-#! pkg: base
-#! tier: T1
-#! param x: numeric vector
-#! ret: maximum value
-#! example: max(c(3, 1, 4, 1, 5))   # -> 5
-#! seealso: min, range
-@max: (x: [#N, num]) -> num;
+# `min`/`max` are TypR-owned T1 signatures constrained by `Ord` in ord.ty,
+# not doc-only `num`-specific base entries.
 
 #! pkg: base
 #! tier: T1

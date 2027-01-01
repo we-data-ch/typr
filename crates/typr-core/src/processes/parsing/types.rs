@@ -20,6 +20,7 @@ use crate::processes::parsing::push_parse_error;
 use crate::processes::parsing::push_parse_error_once;
 use crate::processes::parsing::type_token::TypeToken;
 use crate::processes::parsing::vector_priority::VectorPriority;
+use crate::processes::type_checking::signature_normalization::rewrite;
 use crate::utils::builder;
 use nom::branch::alt;
 use nom::bytes::complete::tag;
@@ -1204,10 +1205,49 @@ pub fn ltype(s: Span) -> IResult<Span, Type> {
     match res {
         Ok((s, v)) => {
             report_adjacent_types(&v);
-            Ok((s, VectorPriority::from(v).run()))
+            Ok((s, combine_bounds(&VectorPriority::from(v).run())))
         }
         Err(r) => Err(r),
     }
+}
+
+/// `Add & Mul@A` (or `Add@A & Mul@A`): one variable `A` bounded by every
+/// interface of the intersection (rfcs/0051-operator-interfaces.md).
+fn combine_bounds(typ: &Type) -> Type {
+    fn members<'a>(typ: &'a Type, acc: &mut Vec<&'a Type>) {
+        match typ {
+            Type::Operator(TypeOperator::Intersection, left, right, _) => {
+                members(left, acc);
+                members(right, acc);
+            }
+            other => acc.push(other),
+        }
+    }
+    rewrite(typ, &mut |t| {
+        let Type::Operator(TypeOperator::Intersection, _, _, h) = t else {
+            return None;
+        };
+        let mut found = Vec::new();
+        members(t, &mut found);
+        let mut id = None;
+        let mut bounds = Vec::new();
+        for member in found {
+            match member {
+                Type::Alias(..) => bounds.push(member.clone()),
+                Type::Bounded(own, bound, _) if matches!(**bound, Type::Alias(..)) => {
+                    if id.get_or_insert(own) != &own {
+                        return None;
+                    }
+                    bounds.push((**bound).clone());
+                }
+                _ => return None,
+            }
+        }
+        let bound = bounds.into_iter().reduce(|left, right| {
+            Type::Operator(TypeOperator::Intersection, Box::new(left), Box::new(right), h.clone())
+        })?;
+        Some(Type::Bounded(id?.clone(), Box::new(bound), h.clone()))
+    })
 }
 
 /// `int foo`: two types with no operator between them. The priority resolver

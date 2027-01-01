@@ -46,6 +46,7 @@ use crate::components::r#type::vector_type::VecType;
 use crate::processes::parsing::operation_priority::TokenKind;
 use crate::processes::parsing::type_token::TypeToken;
 use crate::processes::parsing::types::ltype;
+use crate::processes::type_checking::closure_inference::vector_operators;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::utils::builder;
 use serde::{Deserialize, Serialize};
@@ -586,8 +587,12 @@ impl Type {
     pub fn extract_types(&self) -> Vec<Type> {
         match self {
             Type::Function(args, ret, _) => {
-                let mut sol = args.iter().map(|arg| arg.get_type()).collect::<Vec<_>>();
-                sol.push((**ret).clone());
+                let mut sol = args
+                    .iter()
+                    .map(|arg| arg.get_type())
+                    .chain([(**ret).clone()])
+                    .filter(|t| !matches!(t, Type::Bounded(_, bound, _) if matches!(**bound, Type::Operator(..))))
+                    .collect::<Vec<_>>();
                 sol.push(self.clone());
                 sol
             }
@@ -597,6 +602,8 @@ impl Type {
                 sol
             }
             Type::Interface(_, _) => vec![], // there is a special push for this
+            // `Add & Mul@A`: dispatched as the merged interface, has no name of its own.
+            Type::Bounded(_, bound, _) if matches!(**bound, Type::Operator(..)) => vec![],
             typ => vec![typ.clone()],
         }
     }
@@ -624,6 +631,32 @@ impl Type {
                     .collect::<Vec<_>>();
                 let new_ret = if *ret == t1 { t2 } else { *ret };
                 Type::Function(new_args, Box::new(new_ret), h)
+            }
+            _ => self,
+        }
+    }
+
+    /// Like `replace_function_types`, but substitutes only in parameter
+    /// positions. Used when deriving a concrete type's natural interface
+    /// (`to_interface`): `Self` stands for the receiver among parameters, while
+    /// a method's declared return type stays concrete. For example
+    /// `compare: (int, int) -> int` must keep returning `int`, otherwise
+    /// `compare: (Self, Self) -> Self` could not satisfy `Ord`'s
+    /// `compare: (Self, Self) -> int` (and `Self` is not a subtype of `int`).
+    pub fn replace_function_param_types(self, t1: Type, t2: Type) -> Type {
+        match self {
+            Type::Function(args, ret, h) => {
+                let new_args = args
+                    .iter()
+                    .map(|arg| {
+                        if arg.get_type() == t1 {
+                            ArgumentType::new(&arg.get_argument_str(), &t2)
+                        } else {
+                            arg.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                Type::Function(new_args, ret, h)
             }
             _ => self,
         }
@@ -1198,8 +1231,12 @@ impl Type {
                         // the literal type the function was declared against, so
                         // it's the only reliable anchor for the Self substitution.
                         let self_type = typ2.get_first_parameter().unwrap_or_else(|| typ.clone());
-                        let replaced = typ2.replace_function_types(self_type, builder::self_generic_type());
+                        let replaced = typ2.replace_function_param_types(self_type, builder::self_generic_type());
                         (var.get_name(), replaced.normalize_fn_param_names())
+                    })
+                    .chain(match reduce_type(context, typ) {
+                        Type::Vec(kind, ..) if !matches!(kind, VecType::DataFrame) => vector_operators(context),
+                        _ => Vec::new(),
                     })
                     .collect::<Vec<_>>();
                 builder::interface_type2(&function_signatures)
@@ -1919,6 +1956,21 @@ mod tests {
         assert_eq!(
             new_type,
             builder::function_type(&[builder::self_generic_type()], builder::character_type_default())
+        );
+    }
+
+    #[test]
+    fn test_replace_function_param_types_keeps_return() {
+        let int_type = builder::integer_type_default();
+        let fn_type = builder::function_type(&[int_type.clone(), int_type.clone()], int_type.clone());
+
+        let new_type = fn_type.replace_function_param_types(int_type, builder::self_generic_type());
+        assert_eq!(
+            new_type,
+            builder::function_type(
+                &[builder::self_generic_type(), builder::self_generic_type()],
+                builder::integer_type_default()
+            )
         );
     }
 

@@ -1,0 +1,8 @@
+title = "A closure passed to a function takes the parameter types the function expects"
+cmd = "run"
+layer = "type"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

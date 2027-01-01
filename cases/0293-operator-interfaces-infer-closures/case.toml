@@ -1,0 +1,8 @@
+title = "Closure parameters are inferred from the operators of the body"
+cmd = "run"
+layer = "type"
+status = "fixed"
+created = "2026-12-31"
+origin = "perso"
+checked = false
+test = false

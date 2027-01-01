@@ -1,0 +1,2 @@
+let xs: [char] <- ["a", "b"];
+max(xs);

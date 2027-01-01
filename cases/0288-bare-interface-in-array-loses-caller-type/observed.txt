@@ -1,0 +1,20 @@
+# exit=1
+
+## stdout/stderr
+
+  Parsing... done (8 ms)
+  Type checking... failed
+Type errors found:
+  × Type error: type Cat doesn't match type Lovable
+   ╭─[TypR/main.ty:6:9]
+ 5 │ let first <- fn(a: [Lovable]): Lovable { a[1] };
+ 6 │ let r: Cat <- first([cat, cat]);
+   ·         ▲     ┬
+   ·         │     ╰── Received Lovable
+   ·         ╰── Expected Cat
+   ╰────
+
+
+
+## R généré
+

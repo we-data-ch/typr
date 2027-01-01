@@ -1,0 +1,1 @@
+RFC 0051 (operator interfaces): each call is rejected by the type checker, not by R. `plus(1, "x")` mixes two types, `char` implements neither `+` nor `*` (called directly or through `reduce`), and `{ a * 2 }` takes an `int` because the literal is one: TypR has no numeric promotion.

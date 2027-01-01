@@ -1,3 +1,13 @@
+# One interface per arithmetic operator (rfcs/0051-operator-interfaces.md). No
+# other standard interface may declare these operators. A type joins by defining
+# the operator; the type checker uses the link to infer closure parameters:
+# `{ a + b }` is `(Add@A, Add@A) -> Add@A`.
+type Add <- interface { `+`: (Self, Self) -> Self };
+type Sub <- interface { `-`: (Self, Self) -> Self };
+type Mul <- interface { `*`: (Self, Self) -> Self };
+type Div <- interface { `/`: (Self, Self) -> Self };
+type Rem <- interface { `%%`: (Self, Self) -> Self };
+
 #! pkg: base
 #! tier: T1
 #! param a: left operand
