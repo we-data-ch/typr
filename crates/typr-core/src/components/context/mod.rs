@@ -906,6 +906,10 @@ impl Context {
     /// suffix. Choose the most specific proper array supertype that concrete
     /// constructors will inject into their class vector.
     fn runtime_array_supertype(&self, typ: &Type) -> Option<String> {
+        // An array of primitives is a plain R vector: it never carries an `ArrayN` class.
+        if matches!(typ, Type::Vec(_, _, elem, _) if reduce_type(self, elem).is_primitive()) {
+            return None;
+        }
         let mut candidates: Vec<(String, Type)> = self
             .aliases()
             .filter(|(_, other)| matches!(other, Type::Vec(_, _, _, _)))

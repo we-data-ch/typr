@@ -3,7 +3,7 @@ title = "Any is a dynamic escape hatch: field access, call and iteration return 
 status = "proposed"
 date = "2026-12-04"
 tags = ["type-system", "gradual"]
-docs = ["rfcs/0000-any-dynamic-operations.md", "cases/0173-for-loop-over-any-rejected/expect.md"]
+docs = ["rfcs/0042-any-dynamic-operations.md", "cases/0173-for-loop-over-any-rejected/expect.md"]
 proposed_by = "human:Fabrice"
 +++
 
@@ -13,7 +13,7 @@ Cases 0173, 0177, 0179 (found porting `typrtools`): `for`, `$` and a call are re
 
 ## Decision
 
-Field access (`e$k`), a call (`f(x)`) and iteration (`for (n in x)`) on an `Any` value are accepted without checking, and each returns `Any`. Typed values keep their current errors. Details and open questions are in `rfcs/0000-any-dynamic-operations.md`; this decision stays `proposed` until that RFC is accepted.
+Field access (`e$k`), a call (`f(x)`) and iteration (`for (n in x)`) on an `Any` value are accepted without checking, and each returns `Any`. Typed values keep their current errors. Details and open questions are in `rfcs/0042-any-dynamic-operations.md`; this decision stays `proposed` until that RFC is accepted.
 
 ## Alternatives considered
 

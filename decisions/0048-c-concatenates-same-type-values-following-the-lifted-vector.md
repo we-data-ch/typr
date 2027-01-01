@@ -3,7 +3,7 @@ title = "c concatenates same-type values, following the lifted vector model"
 status = "proposed"
 date = "2026-12-04"
 tags = ["type-system", "vectors"]
-docs = ["crates/typr-core/src/processes/type_checking", "cases/0174-c-with-variable-argument-fails-typecheck/expect.md", "rfcs/0000-any-dynamic-operations.md"]
+docs = ["crates/typr-core/src/processes/type_checking", "cases/0174-c-with-variable-argument-fails-typecheck/expect.md", "rfcs/0042-any-dynamic-operations.md"]
 proposed_by = "human:Fabrice"
 +++
 
