@@ -1,0 +1,3 @@
+type Shape <- .Circle(num) | .Square(num);
+let mk <- fn(r1: num): Shape { .Circle(r1) };
+print(paste0("same=", identical(mk(1.0), .Circle(1.0))));

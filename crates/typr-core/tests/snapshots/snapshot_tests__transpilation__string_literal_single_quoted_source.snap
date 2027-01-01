@@ -1,6 +1,5 @@
 ---
 source: crates/typr-core/tests/snapshot_tests.rs
-assertion_line: 95
 expression: r
 ---
-"a \"b\" c" |> as.Character()
+"a \"b\" c" |> typr_as_Character()

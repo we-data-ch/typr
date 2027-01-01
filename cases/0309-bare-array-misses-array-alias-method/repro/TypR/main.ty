@@ -1,0 +1,7 @@
+type Coords <- [2, int];
+let sum_up <- fn(a: Coords): int { 7 };
+let c1: Coords <- [1, 2];
+print(paste0("literal=", sum_up([5, 6])));
+print(paste0("rev=", sum_up(rev(c1))));
+let c2 <- if (1 > 0) { [3, 4] } else { c1 };
+print(paste0("branch=", sum_up(c2)));

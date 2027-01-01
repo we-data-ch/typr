@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "direct=al"
+[[rule]]
+file = "@run"
+must_contain = "field=bo"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"hello\""

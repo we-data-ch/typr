@@ -1,0 +1,5 @@
+type Shape <- .Circle(num) | .Square(num);
+let radius <- "outer radius";
+let shp: Shape <- .Circle(2.0);
+let res <- match shp { .Circle(radius) => radius, .Square(side) => side };
+print(paste0("radius=", radius));

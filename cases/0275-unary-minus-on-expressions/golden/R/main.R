@@ -7,7 +7,7 @@
   {
     struct(
       list(
-        1 |> as.Number(),
+        1 |> typr_as_Number(),
         -{
           x1 + x2
         },
@@ -17,28 +17,28 @@
       ),
       'Tuple'
     ) |>
-      as.Tuple0()
+      typr_as_Tuple0()
   } |>
-    as.Tuple0()
+    typr_as_Tuple0()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method sq numeric
 `sq.numeric` <- (function(x) {
   {
     x * x
   } |>
-    as.Number()
+    typr_as_Number()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-`n` <- 2L |> as.Integer()
+`n` <- 2L |> typr_as_Integer()
 
 `v` <- c(
-  10L |> as.Integer(),
-  20L |> as.Integer(),
-  30L |> as.Integer(),
-  40L |> as.Integer()
+  10L |> typr_as_Integer(),
+  20L |> typr_as_Integer(),
+  30L |> typr_as_Integer(),
+  40L |> typr_as_Integer()
 ) |>
   identity()
 
@@ -47,19 +47,23 @@
   {
     -x
   } |>
-    as.Number()
+    typr_as_Number()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-print(quadratic(2 |> as.Number(), 3 |> as.Number()))
-print(minus(4 |> as.Number()))
-print(`*`(-n, 3L |> as.Integer()))
-print(`-`(3L |> as.Integer(), -n))
-print(-(sq(3 |> as.Number())))
-print(seq(-n, 2L |> as.Integer(), 1L |> as.Integer()))
+print(quadratic(2 |> typr_as_Number(), 3 |> typr_as_Number()))
+print(minus(4 |> typr_as_Number()))
+print(`*`(-n, 3L |> typr_as_Integer()))
+print(`-`(3L |> typr_as_Integer(), -n))
+print(-(sq(3 |> typr_as_Number())))
+print(seq(-n, 2L |> typr_as_Integer(), 1L |> typr_as_Integer()))
 print(v[[length(v) + 1L - n]])
 print(v[
   -({
-    seq(1L |> as.Integer(), 3L |> as.Integer(), 1L |> as.Integer())
+    seq(
+      1L |> typr_as_Integer(),
+      3L |> typr_as_Integer(),
+      1L |> typr_as_Integer()
+    )
   })
 ])

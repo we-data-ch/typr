@@ -1,0 +1,4 @@
+let join2 <- fn(a: int, b: int): char { "got int" };
+let join2 <- fn(a: int, b: char): char { "got char" };
+print(paste0("first=", join2(1, 2)));
+print(paste0("second=", join2(1, "x")));

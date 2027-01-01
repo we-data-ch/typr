@@ -1,0 +1,8 @@
+title = "`max` sur des dates part en récursion infinie"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

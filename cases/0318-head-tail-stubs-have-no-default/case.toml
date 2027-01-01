@@ -1,0 +1,8 @@
+title = "`head` et `tail` n'ont pas de méthode `.default`"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

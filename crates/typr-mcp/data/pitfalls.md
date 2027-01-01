@@ -33,6 +33,27 @@ Use `==` for equality testing. A single `=` is only valid in named fields, top-l
 
 A single-letter PascalCase alias (e.g., `type A <- int;`) is not parseable. Use at least 2 characters (e.g., `type Ab <- int;`).
 
+## TypR classes must not leak into R representation
+
+TypR attaches S3 classes to its values so it can dispatch its own methods. Those
+classes are an implementation detail of TypR's type system — they must never
+distort how a value represents or compares itself on the R side. At a native R
+boundary TypR strips its own classes before the call and restores the static
+TypR type on typed results, so `expect_equal()`, a user wrapper around
+`identical()`, and `unique()` all see equivalent values as equal even when they
+were built through different paths. R-owned classes (`factor`, `data.frame`, …)
+are preserved.
+
+## Lowercase names are not types
+
+A lowercase identifier is never read as a type outside a module prefix. Keywords
+must match a whole word: `Anyway` is not `Any`. Write type names in PascalCase.
+
+## Consecutive types need an operator
+
+Two types in a row with no operator between them is a syntax error. Insert the
+missing operator (or a separator) rather than relying on adjacency.
+
 ## Alias a type as soon as it's used in a function's first parameter
 
 An inline structural type (`list{...}` or `:{...}`) that appears as a function's **first**

@@ -1,0 +1,8 @@
+title = "Un champ `T | null` qui vaut `null` disparaît du record"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

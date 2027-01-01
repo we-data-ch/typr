@@ -1,0 +1,3 @@
+type Box <- list { v: int | null, w: int };
+let bx <- Box:{ v: null, w: 42 };
+print(paste0("w=", bx$w));

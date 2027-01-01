@@ -8,9 +8,9 @@ Pt <- function(x, .spread = NULL) {
     explicit[["x"]] <- x
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Pt(x)
+  typr_as_Pt(x)
 }
-as.Pt <- function(x) {
+typr_as_Pt <- function(x) {
   if (!inherits(x, "Pt")) {
     class(x) <- c("Pt", "list")
   }
@@ -18,6 +18,7 @@ as.Pt <- function(x) {
   x <- validate(x)
   x
 }
+as.Pt <- typr_as_Pt
 validate_Pt <- function(x) {
   required_fields <- c("x")
   missing_fields <- setdiff(required_fields, names(x))
@@ -55,27 +56,27 @@ validate_Pt <- function(x) {
 f <- function(x, ...) UseMethod("f")
 M <- new.env(parent = emptyenv())
 local({
-  `my.v` <- 2L |> as.Integer()
+  `my.v` <- 2L |> typr_as_Integer()
 
   #' @method as pt
   `as.pt` <- (function(p) {
     {
       p[['x']]
     } |>
-      as.Integer()
+      typr_as_Integer()
   }) |>
-    as.Generic()
+    typr_as_Generic()
 
-  `_u` <- 7L |> as.Integer()
+  `_u` <- 7L |> typr_as_Integer()
 
   #' @method f Pt
   `f.Pt` <- (function(p) {
     {
-      p[['x']] + 1L |> as.Integer()
+      p[['x']] + 1L |> typr_as_Integer()
     } |>
-      as.Integer()
+      typr_as_Integer()
   }) |>
-    as.Generic()
+    typr_as_Generic()
 
   M$my.v <- my.v
   M$as.pt <- as.pt
@@ -86,6 +87,6 @@ local({
 M$f <- f
 f.Pt <- M$f.Pt
 print(M$my.v)
-print(M$as.pt(Pt(x = 5L |> as.Integer())))
+print(M$as.pt(Pt(x = 5L |> typr_as_Integer())))
 print(M$`_u`)
-print(M$f(Pt(x = 1L |> as.Integer())))
+print(M$f(Pt(x = 1L |> typr_as_Integer())))

@@ -21,3 +21,7 @@ Not recorded in the session notes of 2026-11-05.
 ## Consequences
 
 `Var::display_type` adds the `.Class` suffix only if the name is a known **method binding**. `name<Type>(...)` forces `name.Type` and **bypasses** `UseMethod`, after checking that a method exists.
+
+## Revisions
+
+- 2027-01-01: Reopened with the maintainer's agreement, after a study of the generated R. The class suffix is derived from the first parameter's static type, which is structural, while UseMethod is nominal: calls the checker accepts find no method (cases 0307-0313), and distinct overloads share one R name (cases 0300-0303). Direction to specify in an RFC: resolve a call statically when the receiver type is known, and keep UseMethod for open dispatch. Until that RFC is accepted and implemented, the decision above describes the current behaviour.

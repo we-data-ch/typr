@@ -121,6 +121,9 @@ Tools exposed today (see `crates/typr-mcp`):
 |---|---|
 | `check` | Type-checks TypR source, returns `{ok, diagnostics[{code, message}]}` with stable `T0xx`/`S0xx` codes |
 | `build` | Same as `check`, plus the transpiled R code (`r_code`) — produced even when there are type errors |
+| `schema` | Exports the source's typed data declarations as versioned JSON, with refinements and `#! gen` warnings |
+| `explain` | Explains a diagnostic code and gives a minimal broken/fixed example |
+| `docs_search` | Finds the relevant page on the online TypR documentation site |
 | `tutor_lessons` / `tutor_lesson` / `tutor_check` / `tutor_hint` | The TypR tutor's lessons, graded by the compiler — the same course as `typr tutor` |
 
 The server also offers a `tutor` **prompt**: pick it in your client (in Claude Code,
@@ -128,9 +131,11 @@ The server also offers a `tutor` **prompt**: pick it in your client (in Claude C
 grades your attempts without writing them for you, and points you to the documentation
 pages each lesson opens onto.
 
-The read-only resource `typr://release-notes` lists what changed in the release the server
-was built from (new behaviour and fixes since the previous release), so a client can explain
-why code that worked on an older TypR now behaves differently.
+Read-only resources provide the lexicon, operators, standard-library signatures, known
+pitfalls, escape hatches, the R/TypR cheatsheet, the documentation index, and release notes.
+They let an agent look up an unfamiliar token or idiom in the same MCP session instead of
+guessing. `typr://release-notes` also lists what changed since the previous release, so a
+client can explain why code that worked on an older TypR now behaves differently.
 
 Point a client at the `typr` binary with the `mcp` argument. After `cargo install typr`,
 `typr` is on `PATH`, so a client config (e.g. Claude Desktop's/Claude Code's `mcpServers`

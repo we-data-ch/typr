@@ -7,20 +7,22 @@
   {
     nrow(d)
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method via data.frame
 `via.data.frame` <- (function(d) {
   {
     rows(typr_refine_length_range(d, 0, TRUE, Inf, FALSE, "TypR/main.ty:2"))
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 print(via(
-  data.frame(a = c(4.5 |> as.Number(), 5.5 |> as.Number()) |> identity()) |>
-    as.Generic()
+  data.frame(
+    a = c(4.5 |> typr_as_Number(), 5.5 |> typr_as_Number()) |> identity()
+  ) |>
+    typr_as_Generic()
 ))

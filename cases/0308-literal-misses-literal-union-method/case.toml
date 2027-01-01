@@ -1,0 +1,8 @@
+title = "Un littéral ne trouve pas la méthode écrite pour une union de littéraux"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

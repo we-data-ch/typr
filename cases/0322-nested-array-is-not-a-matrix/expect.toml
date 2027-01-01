@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_not_contain = "NULL"
+[[rule]]
+file = "@run"
+must_not_contain = "typed_vec(0)"

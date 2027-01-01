@@ -1,0 +1,3 @@
+@extern(r = "base::str2lang") str2lang: (x: char) -> Any;
+@extern(r = "base::eval") evalr: (x: Any) -> Any;
+print(evalr(str2lang("format(max(as.Date('2020-01-01'), as.Date('2021-02-03')))")));

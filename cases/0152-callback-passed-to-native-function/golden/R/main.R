@@ -3,9 +3,9 @@
 #' @include types.R
 
 Coords <- function(x) {
-  as.Coords(x)
+  typr_as_Coords(x)
 }
-as.Coords <- function(x) {
+typr_as_Coords <- function(x) {
   if (!inherits(x, "Coords")) {
     class(x) <- c("Coords", "Array17", "Array0", class(x))
   }
@@ -13,6 +13,7 @@ as.Coords <- function(x) {
   x <- validate(x)
   x
 }
+as.Coords <- typr_as_Coords
 validate_Coords <- function(x) {
   if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x))))) {
     stop("Validation failed for type Coords: expected an integer vector")
@@ -29,21 +30,23 @@ validate_Coords <- function(x) {
 #' @method move Coords
 `move.Coords` <- (function(c) {
   {
-    c + c(1L |> as.Integer(), 0L |> as.Integer()) |> identity()
+    c + c(1L |> typr_as_Integer(), 0L |> typr_as_Integer()) |> identity()
   } |>
-    as.Coords()
+    typr_as_Coords()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 `cs` <- struct(
   list(
-    c(0L |> as.Integer(), 0L |> as.Integer()) |> identity(),
-    c(1L |> as.Integer(), 1L |> as.Integer()) |> identity()
+    c(0L |> typr_as_Integer(), 0L |> typr_as_Integer()) |> identity(),
+    c(1L |> typr_as_Integer(), 1L |> typr_as_Integer()) |> identity()
   ),
   'Tuple'
 ) |>
-  as.Tuple0()
+  typr_as_Tuple0()
 
-`r` <- base::lapply(erase(to_native(cs)), function(x) erase(move(as.Coords(x))))
+`r` <- base::lapply(erase(to_native(cs)), function(x) {
+  erase(move(typr_as_Coords(x)))
+})
 
 print(length(r))

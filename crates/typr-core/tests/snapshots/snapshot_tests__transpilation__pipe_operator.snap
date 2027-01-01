@@ -7,14 +7,15 @@ Point <- function(x, y, .spread = NULL) {
   if (!missing(x)) explicit[["x"]] <- x
   if (!missing(y)) explicit[["y"]] <- y
   x <- typr_spread_record(explicit, .spread)
-  as.Point(x)
+  typr_as_Point(x)
 }
-as.Point <- function(x) {
+typr_as_Point <- function(x) {
   if (!inherits(x, "Point")) class(x) <- c("Point", "list")
   x <- validate_Point(x)
   x <- validate(x)
   x
 }
+as.Point <- typr_as_Point
 validate_Point <- function(x) {
   required_fields <- c("x", "y")
   missing_fields <- setdiff(required_fields, names(x))
@@ -32,10 +33,10 @@ validate_Point <- function(x) {
 
 `incr.Point` <- (function(p) {
 Point(x = {
-p$x + 1L |> as.Integer()
+p$x + 1L |> typr_as_Integer()
 }, y = {
-p$y + 1L |> as.Integer()
+p$y + 1L |> typr_as_Integer()
 })
-}) |> as.Generic()
+}) |> typr_as_Generic()
 
-incr(Point(x = 5L |> as.Integer(), y = 12L |> as.Integer()))
+incr(Point(x = 5L |> typr_as_Integer(), y = 12L |> typr_as_Integer()))

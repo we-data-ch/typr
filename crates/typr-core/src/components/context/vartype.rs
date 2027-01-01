@@ -519,10 +519,10 @@ impl VarType {
         let res = match t {
             // `Lovable@A` is transpiled as its bound; the id is type-checker only.
             Type::Bounded(_, bound, _) => return self.get_type_anotation(bound),
-            Type::Boolean(_, _) => "as.Boolean".to_string(),
-            Type::Integer(_, _) => "as.Integer".to_string(),
-            Type::Number(_, _) => "as.Number".to_string(),
-            Type::Char(_, _) => "as.Character".to_string(),
+            Type::Boolean(_, _) => "typr_as_Boolean".to_string(),
+            Type::Integer(_, _) => "typr_as_Integer".to_string(),
+            Type::Number(_, _) => "typr_as_Number".to_string(),
+            Type::Char(_, _) => "typr_as_Character".to_string(),
             // `Any` is an untyped R value: tagging it would be a lie, and
             // the alias fallback below used to match it against any alias
             // whose target is `Any` (`opaque State<T> <- Any` -> `as.State`),
@@ -547,7 +547,7 @@ impl VarType {
             // method for `@`" after going through exactly this cast).
             // `identity()` is the real base-R passthrough.
             Type::Alias(name, _, _, _) if self.resolves_to_foreign(name) => "identity".to_string(),
-            Type::Alias(name, _, _, _) => format!("as.{}", name),
+            Type::Alias(name, _, _, _) => format!("typr_as_{}", name),
             // An unresolved generic (e.g. the function's own type `(T) -> T`
             // for a generic `id`) has no fixed runtime shape to validate
             // against, so `get_type_anotations()` (the definition emitter,
@@ -563,14 +563,14 @@ impl VarType {
             // function declared at project top level.
             // An `I@Id` is a generic variable too, but `extract_generics` does not report it.
             _ if t.has_generic() || crate::processes::type_checking::signature_normalization::has_bounded(t) => {
-                "as.Generic".to_string()
+                "typr_as_Generic".to_string()
             }
             _ => self
                 .aliases
                 .iter()
                 .find(|(_, typ)| typ == t)
-                .map(|(var, _)| format!("as.{}", var.get_name()))
-                .unwrap_or("as.Generic".to_string()),
+                .map(|(var, _)| format!("typr_as_{}", var.get_name()))
+                .unwrap_or("typr_as_Generic".to_string()),
         };
         format!("{}()", res)
     }

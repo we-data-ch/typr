@@ -1,0 +1,4 @@
+type Date <- list { day: int };
+@extern(r = "base::str2lang") str2lang: (x: char) -> Any;
+@extern(r = "base::eval") evalr: (x: Any) -> Any;
+print(evalr(str2lang("format(as.Date('2026-01-01'))")));

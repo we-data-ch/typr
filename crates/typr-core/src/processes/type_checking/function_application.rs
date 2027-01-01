@@ -2164,6 +2164,23 @@ fn build_function_lang(h: &HelpData, new_values: Vec<Lang>, fun_typ: &FunctionTy
     }
 }
 
+/// The parameter types, as declared, of the signature a call to `var` with
+/// `arguments` resolves to. The matching is the checker's own.
+pub fn chosen_parameters(context: &Context, var: &Var, arguments: &[Lang]) -> Option<Vec<Type>> {
+    let (parameters, types, _, context) = get_expanded_parameters_with_their_types(context, arguments);
+    let declared = var.get_functions_from_name(&context);
+    let (signatures, _) = instantiate_signatures(&declared, &types, &context);
+    let chosen = match_call(&signatures, FILTERS, &types, &parameters, var, &context)?.signature;
+    if declared.iter().any(|d| d.get_param_types() == chosen.get_param_types()) {
+        return Some(chosen.get_param_types());
+    }
+    // The signature was instantiated: find the declaration it comes from.
+    declared.iter().find_map(|signature| {
+        let (one, _) = instantiate_signatures(std::slice::from_ref(signature), &types, &context);
+        match_call(&one, FILTERS, &types, &parameters, var, &context).map(|_| signature.get_param_types())
+    })
+}
+
 pub fn apply_from_expression(context: &Context, fn_var_name: &Lang, values: &[Lang], h: &HelpData) -> TypeContext {
     // Collect errors from parameters but return Any type
     let (_expanded_parameters, _types, param_errors, _) = get_expanded_parameters_with_their_types(context, values);
@@ -2433,9 +2450,9 @@ mod tests {
         assert_eq!(
             res.iter().cloned().collect::<Vec<_>>(),
             vec![
-                "`f3.Union0` <- (function(a) {\n\"hello\" |> as.Character()\n} |> as.Character()) |> as.Function0()\n"
+                "`f3.Union0` <- (function(a) {\n\"hello\" |> typr_as_Character()\n} |> typr_as_Character()) |> typr_as_Function0()\n"
                     .to_string(),
-                "f3(\"h1\" |> as.Character())".to_string(),
+                "f3(\"h1\" |> typr_as_Character())".to_string(),
             ]
         );
     }
@@ -3296,7 +3313,7 @@ mod tests {
     #[test]
     fn test_forced_dispatch_with_matching_implementation_type_checks() {
         let src = "type Personne <- list{ name: char };\n\
-                   type Animal <- list{ name: char };\n\
+                   type Animal <- list{ name: char, legs: int };\n\
                    let greet <- fn(x: Personne, y: Personne): Personne { x };\n\
                    let greet <- fn(x: Animal, y: Animal): Animal { x };\n\
                    let p1 <- Personne:{ name = \"a\" };\n\

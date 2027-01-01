@@ -11,9 +11,9 @@ Tab <- function(col.y, colx, .spread = NULL) {
     explicit[["colx"]] <- colx
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Tab(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))
+  typr_as_Tab(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))
 }
-as.Tab <- function(x) {
+typr_as_Tab <- function(x) {
   if (!inherits(x, "Tab")) {
     class(x) <- c("Tab", "data.frame", "list")
   }
@@ -21,6 +21,7 @@ as.Tab <- function(x) {
   x <- validate(x)
   x
 }
+as.Tab <- typr_as_Tab
 validate_Tab <- function(x) {
   if (!is.data.frame(x)) {
     typr_fail(
@@ -91,8 +92,9 @@ validate_Tab <- function(x) {
   x
 }
 `t` <- Tab(
-  colx = c(1L |> as.Integer(), 2L |> as.Integer()) |> identity(),
-  col.y = c("a" |> as.Character(), "b" |> as.Character()) |> identity()
+  colx = c(1L |> typr_as_Integer(), 2L |> typr_as_Integer()) |> identity(),
+  col.y = c("a" |> typr_as_Character(), "b" |> typr_as_Character()) |>
+    identity()
 )
 
 `a` <- t[['colx']] |> identity()

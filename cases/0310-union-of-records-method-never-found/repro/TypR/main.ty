@@ -1,0 +1,6 @@
+type Cat <- list { meow: int };
+type Dog <- list { bark: int };
+type Pet <- Cat | Dog;
+let noise <- fn(a: Pet): char { "some noise" };
+let felix <- Cat:{ meow: 1 };
+print(paste0("noise=", noise(felix)));

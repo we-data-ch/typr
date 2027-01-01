@@ -397,7 +397,7 @@ Boolean <- function(x) {
   struct(x, c("Boolean", "logical", "Any", "Generic"), typed_dim = dim)
 }
 
-as.Generic <- function(x) x |> struct(c('Generic', 'Any'))
+typr_as_Generic <- function(x) x |> struct(c('Generic', 'Any'))
 
 # Opérateur de coalescence nulle utilitaire
 `%||%` <- function(a, b) if (!is.null(a)) a else b

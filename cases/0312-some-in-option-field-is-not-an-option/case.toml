@@ -1,0 +1,8 @@
+title = "`.Some` dans un champ `Option<int>` n'est pas reconnu comme `Option`"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

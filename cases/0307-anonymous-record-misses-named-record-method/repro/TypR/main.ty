@@ -1,0 +1,6 @@
+type Named <- list { name: char };
+type Holder <- list { inner: Named };
+let hello <- fn(a: Named): char { a$name };
+print(paste0("direct=", hello(list(name = "al", age = 4))));
+let hh <- Holder:{ inner: list(name = "bo") };
+print(paste0("field=", hello(hh$inner)));

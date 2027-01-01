@@ -1,6 +1,7 @@
 #![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 pub mod closure_inference;
 pub mod constructor_call;
+pub mod definitions;
 pub mod dollar_access;
 pub mod dot_pipe_access;
 pub mod embedding;
@@ -543,10 +544,11 @@ fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
     // same file are visible from inside the module), with opaque
     // aliases made transparent — module-internal functions see through
     // them.
-    let internal_context = context
+    let mut internal_context = context
         .clone()
         .set_in_module_body()
         .mark_module_in_progress(module_name);
+    internal_context.scope_depth += 1;
     let typing_context = typing(&internal_context, &module_expr);
 
     // Collect opaque alias names declared in this module so we can
@@ -4157,12 +4159,12 @@ p"#;
             r_code
         );
         assert!(
-            r_code.contains("as.Point(x)"),
-            "Expected constructor to delegate to the annotator as.Point, got:\n{}",
+            r_code.contains("typr_as_Point(x)"),
+            "Expected constructor to delegate to the annotator typr_as_Point, got:\n{}",
             r_code
         );
         assert!(
-            r_code.contains("as.Point <- function(x)"),
+            r_code.contains("typr_as_Point <- function(x)"),
             "Expected annotator function for Point, got:\n{}",
             r_code
         );

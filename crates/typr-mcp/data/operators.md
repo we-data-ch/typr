@@ -46,8 +46,8 @@ Only infix operators have a precedence. `<-`, `->`, `=`, `...` and `;` never tak
 
 | Operator | Meaning |
 |---|---|
-| `::` | Module member access. A historical alias of `$`, which it parses to. |
-| `$` | Record field and module member access. |
+| `::` | Module member access. A historical alias of `$`; after `$` it also begins `$::{` record-field extension. |
+| `$` | Record field/module access, in-place field assignment, and the receiver prefix for `$:{` updates and `$::{` extensions. |
 | `.` | UFCS call `x.f(y)` ≡ `f(x, y)`, and positional tuple access `t.1` (1-based). |
 | `\|>` | Pipe: `x \|> f()` ≡ `f(x)`. |
 | `\(x) ...` | R 4.1's lambda shorthand. |
@@ -100,6 +100,31 @@ Only infix operators have a precedence. `<-`, `->`, `=`, `...` and `;` never tak
 
 <!-- END GENERATED operators -->
 
+The `/` operator returns `num` even when both operands are `int`, matching R.
+Use `num` for the result of an integer division; `int` does not satisfy the
+standard library's `Fractional` interface.
+
+---
+
+## Custom operators
+
+A function of two parameters whose backquoted name is made of symbols defines an operator. It is
+used without backquotes:
+
+```typr noplayground
+let `>>` <- fn(f: (A) -> B, g: (B) -> C): (A) -> C {
+  fn(x: A): C { g(f(x)) }
+};
+let h <- inc >> double;     # in R: `%>>%`(inc, double)
+```
+
+- The name has at least two characters among `< > = & | + * / ^ ~ ?`. `-` and `!` are excluded,
+  so `x>-1` keeps its meaning.
+- `=>`, `|>`, `//` and `/*` are reserved.
+- `` `>>` `` and `` `%>>%` `` are the same name.
+- All custom operators have the weakest precedence and associate to the left.
+- Two overloads on function types are refused (T077), so a project has only one `>=>`.
+
 ---
 
 ## UFCS — `.` and `|>`
@@ -115,7 +140,7 @@ mod$member         # record field / module access — "::" is a historical alias
 
 ### Comparison with R
 
-```typr
+```typr noplayground
 # --- setup ---
 let data <- [1, 2, 3, -4];
 
@@ -156,7 +181,7 @@ xs as! [Any, int];          # cast to an inline structural type (not an alias)
 
 ## Removed operators
 
-The following doubled operators were removed from the tokenizer: `++ -- ** // %% @@ .. $$ |>>`, as well as `@`/`@@`/`=` in infix position. None had typing/transpilation branches or a stdlib `` `op` `` signature to support them. A stray `//` (common C-style comment mistake) is now recognized by a dedicated parser and treated as a valid comment (see [Known Pitfalls](../concepts/known-pitfalls)).
+The following doubled operators have no built-in meaning: `-- // %% @@ .. $$`, and `++ ** |>>` unless you [define them](#custom-operators), as well as `@`/`@@`/`=` in infix position. None had typing/transpilation branches or a stdlib `` `op` `` signature to support them. A stray `//` (common C-style comment mistake) is now recognized by a dedicated parser and treated as a valid comment (see [Known Pitfalls](../concepts/known-pitfalls)).
 
 There is no exponentiation operator: `^` is the String kind sigil and nothing else. `@` is not a matrix product either — it only ever appears as the prefix of an annotation (`@pub`, `@export`) or of the Interface kind sigil, and in the `@{ ... }@` vectorized block.
 

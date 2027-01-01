@@ -14,14 +14,15 @@ Circle <- function(fill, id, position, radius, stroke, .spread = NULL) {
   if (!missing(radius)) explicit[["radius"]] <- radius
   if (!missing(stroke)) explicit[["stroke"]] <- stroke
   x <- typr_spread_record(explicit, .spread)
-  as.Circle(x)
+  typr_as_Circle(x)
 }
-as.Circle <- function(x) {
+typr_as_Circle <- function(x) {
   if (!inherits(x, "Circle")) class(x) <- c("Circle", "Position", "Object", "list")
   x <- validate_Circle(x)
   x <- validate(x)
   x
 }
+as.Circle <- typr_as_Circle
 validate_Circle <- function(x) {
   required_fields <- c("fill", "id", "position", "radius", "stroke")
   missing_fields <- setdiff(required_fields, names(x))
@@ -49,8 +50,8 @@ validate_Circle <- function(x) {
 
 #' @method new_circle character
 `new_circle.character` <- (function(id, r) {
-Circle(id = id, position = c(0L |> as.Integer(), 0L |> as.Integer()), radius = r, stroke = "#000000" |> as.Character(), fill = "#ffffff" |> as.Character())
-}) |> as.Generic()
+Circle(id = id, position = c(0L |> typr_as_Integer(), 0L |> typr_as_Integer()), radius = r, stroke = "#000000" |> typr_as_Character(), fill = "#ffffff" |> typr_as_Character())
+}) |> typr_as_Generic()
 
 
 circle$Circle <- Circle

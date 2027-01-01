@@ -5,24 +5,24 @@
 #' @method f1 integer
 `f1.integer` <- (function(x) {
   {
-    x + 1L |> as.Integer()
+    x + 1L |> typr_as_Integer()
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method f2 integer
 `f2.integer` <- (function(y) {
   {
-    y * 2L |> as.Integer()
+    y * 2L |> typr_as_Integer()
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-`fs` <- typed_vec(f1, f2, dim = c(2)) |> as.Array0()
+`fs` <- typed_vec(f1, f2, dim = c(2)) |> typr_as_Array0()
 
-`r` <- typr_call_each(fs, 10L |> as.Integer()) |> identity()
+`r` <- typr_call_each(fs, 10L |> typr_as_Integer()) |> identity()
 
 print(r)
 #' @method add integer
@@ -30,46 +30,51 @@ print(r)
   {
     x + y
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Function0()
+  typr_as_Function0()
 
 #' @method mul integer
 `mul.integer` <- (function(x, y) {
   {
     x * y
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Function0()
+  typr_as_Function0()
 
-`ops` <- typed_vec(add, mul, dim = c(2)) |> as.Array1()
+`ops` <- typed_vec(add, mul, dim = c(2)) |> typr_as_Array1()
 
-print(typr_call_each(ops, 10L |> as.Integer(), 3L |> as.Integer()))
+print(typr_call_each(ops, 10L |> typr_as_Integer(), 3L |> typr_as_Integer()))
 # the array argument is passed whole
 #' @method total integer
 `total.integer` <- (function(v) {
   {
     sum(v)
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method first integer
 `first.integer` <- (function(v) {
   {
-    v[[1L |> as.Integer()]]
+    v[[1L |> typr_as_Integer()]]
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-`stats` <- typed_vec(total, first, dim = c(2)) |> as.Array3()
+`stats` <- typed_vec(total, first, dim = c(2)) |> typr_as_Array3()
 
 print(typr_call_each(
   stats,
-  c(1L |> as.Integer(), 2L |> as.Integer(), 3L |> as.Integer()) |> identity()
+  c(
+    1L |> typr_as_Integer(),
+    2L |> typr_as_Integer(),
+    3L |> typr_as_Integer()
+  ) |>
+    identity()
 ))
 # through a parameter
 #' @method app integer
@@ -79,21 +84,21 @@ print(typr_call_each(
   } |>
     identity()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-print(app(5L |> as.Integer(), fs))
+print(app(5L |> typr_as_Integer(), fs))
 # the argument is evaluated once
 #' @method noisy integer
 `noisy.integer` <- (function(x) {
   {
-    print("evaluated" |> as.Character())
+    print("evaluated" |> typr_as_Character())
     x
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-print(typr_call_each(fs, noisy(20L |> as.Integer())))
+print(typr_call_each(fs, noisy(20L |> typr_as_Integer())))
 # composite results
 Point <- function(x, y, .spread = NULL) {
   explicit <- list()
@@ -104,9 +109,9 @@ Point <- function(x, y, .spread = NULL) {
     explicit[["y"]] <- y
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Point(x)
+  typr_as_Point(x)
 }
-as.Point <- function(x) {
+typr_as_Point <- function(x) {
   if (!inherits(x, "Point")) {
     class(x) <- c("Point", "list")
   }
@@ -114,6 +119,7 @@ as.Point <- function(x) {
   x <- validate(x)
   x
 }
+as.Point <- typr_as_Point
 validate_Point <- function(x) {
   required_fields <- c("x", "y")
   missing_fields <- setdiff(required_fields, names(x))
@@ -170,19 +176,19 @@ validate_Point <- function(x) {
 
 #' @method on_x integer
 `on_x.integer` <- (function(n) {
-  Point(x = n, y = 0L |> as.Integer())
+  Point(x = n, y = 0L |> typr_as_Integer())
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method on_y integer
 `on_y.integer` <- (function(n) {
-  Point(x = 0L |> as.Integer(), y = n)
+  Point(x = 0L |> typr_as_Integer(), y = n)
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-`axes` <- typed_vec(on_x, on_y, dim = c(2)) |> as.Array5()
+`axes` <- typed_vec(on_x, on_y, dim = c(2)) |> typr_as_Array5()
 
-`points` <- typr_call_each(axes, 7L |> as.Integer()) |> as.Generic()
+`points` <- typr_call_each(axes, 7L |> typr_as_Integer()) |> typr_as_Generic()
 
 print(map(
   points,
@@ -190,7 +196,7 @@ print(map(
     {
       p$x
     } |>
-      as.Integer()
+      typr_as_Integer()
   }) |>
-    as.Generic()
+    typr_as_Generic()
 ))

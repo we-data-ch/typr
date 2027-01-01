@@ -195,7 +195,7 @@ mod transpilation {
     #[test]
     fn tuple_literal_carries_alias_class_for_dispatch() {
         // A function with a tuple-typed parameter is emitted as an S3 method
-        // `f.TupleN`, so the tuple literal must be annotated with `as.TupleN()`
+        // `f.TupleN`, so the tuple literal must be annotated with `typr_as_TupleN()`
         // (not just the bare 'Tuple' class) for UseMethod dispatch to find it.
         let r = transpile_all(&[
             "let f <- fn(a: list{int, bool}): bool { a[2] };",
@@ -236,7 +236,7 @@ mod generated_files {
         ]);
         let integer_line = result
             .lines()
-            .find(|l| l.starts_with("as.Integer <-"))
+            .find(|l| l.starts_with("typr_as_Integer <-"))
             .expect("Integer constructor not found in c_types output");
         assert!(
             integer_line.contains("'Incrementable'"),

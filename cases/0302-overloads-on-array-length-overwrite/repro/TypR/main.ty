@@ -1,0 +1,4 @@
+let size_of <- fn(a: [2, int]): char { "got two" };
+let size_of <- fn(a: [3, int]): char { "got three" };
+print(paste0("first=", size_of([1, 2])));
+print(paste0("second=", size_of([1, 2, 3])));

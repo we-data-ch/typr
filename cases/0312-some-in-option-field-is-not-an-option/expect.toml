@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "val=42"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"unwrap\""

@@ -1,0 +1,4 @@
+@extern(r = "base::str2lang") str2lang: (x: char) -> Any;
+@extern(r = "base::eval") evalr: (x: Any) -> Any;
+print(evalr(str2lang("base::nlevels(factor(c('a', 'b')))")));
+print(evalr(str2lang("base::floor(get('pi'))")));

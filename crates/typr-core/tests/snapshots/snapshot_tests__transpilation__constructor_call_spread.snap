@@ -7,14 +7,15 @@ Person <- function(age, name, .spread = NULL) {
   if (!missing(age)) explicit[["age"]] <- age
   if (!missing(name)) explicit[["name"]] <- name
   x <- typr_spread_record(explicit, .spread)
-  as.Person(x)
+  typr_as_Person(x)
 }
-as.Person <- function(x) {
+typr_as_Person <- function(x) {
   if (!inherits(x, "Person")) class(x) <- c("Person", "list")
   x <- validate_Person(x)
   x <- validate(x)
   x
 }
+as.Person <- typr_as_Person
 validate_Person <- function(x) {
   required_fields <- c("age", "name")
   missing_fields <- setdiff(required_fields, names(x))
@@ -30,6 +31,6 @@ validate_Person <- function(x) {
   x
 }
 
-`bob` <- Person(name = "Bob" |> as.Character(), age = 12L |> as.Integer())
+`bob` <- Person(name = "Bob" |> typr_as_Character(), age = 12L |> typr_as_Integer())
 
-Person(name = "Alice" |> as.Character(), age = bob$age)
+Person(name = "Alice" |> typr_as_Character(), age = bob$age)

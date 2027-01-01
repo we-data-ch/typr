@@ -1,0 +1,4 @@
+let kind <- fn(a: int): char { "got scalar" };
+let kind <- fn(a: [3, int]): char { "got vector" };
+print(paste0("first=", kind(1)));
+print(paste0("second=", kind([1, 2, 3])));

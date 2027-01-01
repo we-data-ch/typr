@@ -56,7 +56,7 @@ The parser explicitly rejects casing mistakes:
 
 ### Hidden names
 
-A leading dot makes a name *hidden*, as in R: `.cache`, `.helper`, or a record field `.secret`.
+A leading dot makes a name *hidden*, as in R: `.cache`, `.helper`.
 It is emitted unchanged, so R's `ls()` hides it, and so does a package's default
 `exportPattern("^[^\\.]")`. A hidden name is private by definition: `@pub` or `@export` on it is
 an error (`S020`). `@testable` is still allowed.
@@ -67,13 +67,13 @@ right after the `.` operator: `x..helper()` would read as the `..` spread token,
 (`S019`). Write `x.__helper()` or `x |> .helper()` instead.
 
 ```typr
-type Account <- list{ owner: char, .balance: num };
+type Account <- list{ owner: char, balance: num };
 
-let .fee <- fn(a: Account): num { a.__balance * 0.01 };
+let __fee <- fn(a: Account): num { a.balance * 0.01 };
 
-let acc <- Account:{ owner = "ada", .balance = 250.0 };
+let acc <- Account:{ owner = "ada", balance = 250.0 };
 acc.__fee();
-acc |> .fee();
+acc |> __fee();
 ```
 
 ```typr compile_fail
@@ -138,7 +138,7 @@ in this list is not a keyword: it is an ordinary identifier. See
 | `import` | Imports a module as a whole: `import Math;`, `import Math as M;`. |
 | `use` | Four grammars in one keyword: `use M::f;`, `use M::{f, g as h};`, `use M::*;` and the legacy R adapter `use("dplyr", c("filter"));`. |
 | `extern` | Opens a raw R body whose signature TypR checks: `extern (x: int) -> int r#"..."#`. |
-| `embed` | Named type embedding on a record field: `list { embed coords: Position }`. A soft keyword — a field genuinely named `embed` still parses. |
+| `embed` | Named type embedding on a record field: `list { embed coords: Position }`. A soft keyword — a field genuinely named `embed` still parses. Also opens the `embed State<T>::*;` method-lifting directive. |
 
 ### Block heads
 
@@ -156,6 +156,7 @@ in this list is not a keyword: it is an ordinary identifier. See
 | `@pub` | Makes a module member visible outside its `module`. |
 | `@testable` | Exposes a private member as `M$.test_<name>` under `typr build --test` only. |
 | `@extern` | Declares an R function that already exists: `@extern stats::sd: (x: [Any, num]) -> num;`. |
+| `@target` | Selects the compilation target for the annotated declaration or module. |
 | `@importFrom` | Hoists a roxygen2 `@importFrom`: `@importFrom dplyr filter select;`. |
 
 ### Constants
@@ -176,10 +177,15 @@ in this list is not a keyword: it is an ordinary identifier. See
 | Type | Meaning |
 |---|---|
 | `int` | Integer. |
+| `integer` | R spelling of `int`. |
 | `num` | Floating-point number. |
+| `numeric` | R spelling of `num`. |
 | `char` | Character string. |
+| `character` | R spelling of `char`. |
 | `bool` | Boolean. |
+| `boolean` | R spelling of `bool`. |
 | `logic` | Accepted alias of `bool`. |
+| `logical` | R spelling of `bool`. |
 | `Any` | Top type — every value satisfies it. |
 | `Empty` | Bottom type — no value satisfies it. The return type of a side-effect-only function. |
 | `Self` | Inside an `interface`, the type that implements it. |
@@ -194,11 +200,16 @@ in this list is not a keyword: it is an ordinary identifier. See
 | `Record[...]` | Bracket record type: `Record[name: char]`, variadic `Record[Fs..., id: int]`. |
 | `UnknownFunction` | The type given to an R function TypR knows nothing about. |
 | `dataframe[...]{...}` | Data frame with typed columns: `dataframe[#N]{ name: char }`. |
-| `data.frame` | R's own data-frame name, accepted as a type. |
-| `data__frame` | The `__` spelling of `data.frame` — `__` becomes `.` in the emitted R. |
+| `data_frame` | R-style spelling of `dataframe`. |
 | `list { ... }` | Record literal type: `list { x: int, y: int }`. |
 | `tuple { ... }` | Tuple literal type: `tuple { int, char }`. |
 | `df[...]{...}` | Short spelling of `dataframe`. |
+
+### Type modifiers
+
+| Modifier | Meaning |
+|---|---|
+| `exact` | Closed record or data-frame type: `exact list { a: int }` admits no extra fields. |
 
 ### Built-in constructors
 

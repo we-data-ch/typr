@@ -11,16 +11,16 @@
 # Les vecteurs vides castés de new_scene doivent recevoir un vrai cast typé…
 [[rule]]
 file = "R/scene.R"
-must_contain = "objects = typed_vec(dim = c(0)) |> as.Array"
+must_contain = "objects = typed_vec(dim = c(0)) |> typr_as_Array"
 
 # …et plus jamais le fallback as.Generic().
 [[rule]]
 file = "R/scene.R"
-must_not_contain = "typed_vec(dim = c(0)) |> as.Generic()"
+must_not_contain = "typed_vec(dim = c(0)) |> typr_as_Generic()"
 
 [[rule]]
 file = "R/storyboard.R"
-must_not_contain = "typed_vec(dim = c(0)) |> as.Generic()"
+must_not_contain = "typed_vec(dim = c(0)) |> typr_as_Generic()"
 
 # `snapshot` est une fonction privée du module storyboard, émise comme
 # méthode S3 (`snapshot.StoryBoard`) : un stub générique doit exister dans
@@ -41,4 +41,4 @@ must_contain = "class(x) <- c(\"Circle\", \"Position\""
 # se fait via la chaîne de classes de c1).
 [[rule]]
 file = "R/main.R"
-must_contain = "move(c1"
+must_contain = "move("

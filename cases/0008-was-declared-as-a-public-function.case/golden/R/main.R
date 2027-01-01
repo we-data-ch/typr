@@ -17,12 +17,16 @@ new_scene <- scene$new_scene
 add <- scene$add
 render <- scene$render
 StoryBoard <- storyboard$StoryBoard
-`c1` <- new_circle("c1" |> as.Character(), 4L |> as.Integer())
+`c1` <- new_circle("c1" |> typr_as_Character(), 4L |> typr_as_Integer())
 
 `scene` <- new_scene()
 
 #@case: move is not working because Circle is not recognized as a subtype of Position, why?
 render(add(
   scene,
-  move(c1, c(10L |> as.Integer(), 10L |> as.Integer()), 1000L |> as.Integer())
+  move(
+    c1,
+    c(10L |> typr_as_Integer(), 10L |> typr_as_Integer()),
+    1000L |> typr_as_Integer()
+  )
 ))

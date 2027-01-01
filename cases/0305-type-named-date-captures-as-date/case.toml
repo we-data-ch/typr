@@ -1,0 +1,8 @@
+title = "Un type nommé `Date` capture `as.Date` pour le R du même package"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

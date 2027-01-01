@@ -9,6 +9,6 @@
   } |>
     identity()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-print(from_int(base::nchar(erase(to_native(g("abc" |> as.Character()))))))
+print(from_int(base::nchar(erase(to_native(g("abc" |> typr_as_Character()))))))

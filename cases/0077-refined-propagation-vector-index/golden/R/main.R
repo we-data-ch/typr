@@ -4,22 +4,34 @@
 
 # Index/comparison/length results carry their length: a proven `[3, int]` needs no check.
 `a` <- c(
-  1L |> as.Integer(),
-  2L |> as.Integer(),
-  3L |> as.Integer(),
-  4L |> as.Integer(),
-  5L |> as.Integer()
+  1L |> typr_as_Integer(),
+  2L |> typr_as_Integer(),
+  3L |> typr_as_Integer(),
+  4L |> typr_as_Integer(),
+  5L |> typr_as_Integer()
 ) |>
   identity() |>
   identity()
 
-`head3` <- a[seq(1L |> as.Integer(), 3L |> as.Integer(), 1L |> as.Integer())] |>
+`head3` <- a[seq(
+  1L |> typr_as_Integer(),
+  3L |> typr_as_Integer(),
+  1L |> typr_as_Integer()
+)] |>
   identity()
 
-`mid` <- a[seq(2L |> as.Integer(), 4L |> as.Integer(), 1L |> as.Integer())] |>
+`mid` <- a[seq(
+  2L |> typr_as_Integer(),
+  4L |> typr_as_Integer(),
+  1L |> typr_as_Integer()
+)] |>
   identity()
 
-`big` <- typr_refine_length(a[a > 2L |> as.Integer()], 3L, "TypR/main.ty:5") |>
+`big` <- typr_refine_length(
+  a[a > 2L |> typr_as_Integer()],
+  3L,
+  "TypR/main.ty:5"
+) |>
   identity()
 
-`n` <- length(a) |> as.Integer()
+`n` <- length(a) |> typr_as_Integer()

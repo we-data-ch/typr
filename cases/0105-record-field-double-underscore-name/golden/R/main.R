@@ -11,9 +11,9 @@ Qq <- function(a.b, c, .spread = NULL) {
     explicit[["c"]] <- c
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Qq(x)
+  typr_as_Qq(x)
 }
-as.Qq <- function(x) {
+typr_as_Qq <- function(x) {
   if (!inherits(x, "Qq")) {
     class(x) <- c("Qq", "list")
   }
@@ -21,6 +21,7 @@ as.Qq <- function(x) {
   x <- validate(x)
   x
 }
+as.Qq <- typr_as_Qq
 validate_Qq <- function(x) {
   required_fields <- c("a.b", "c")
   missing_fields <- setdiff(required_fields, names(x))
@@ -75,22 +76,23 @@ validate_Qq <- function(x) {
   x
 }
 
-`r` <- list(a.b = 1L |> as.Integer(), c = 2L |> as.Integer()) |> as.Record0()
+`r` <- list(a.b = 1L |> typr_as_Integer(), c = 2L |> typr_as_Integer()) |>
+  typr_as_Record0()
 
-`q` <- Qq(a.b = 2L |> as.Integer(), c = 3L |> as.Integer())
+`q` <- Qq(a.b = 2L |> typr_as_Integer(), c = 3L |> typr_as_Integer())
 
-`q2` <- Qq(c = 4L |> as.Integer(), a.b = q$a.b)
+`q2` <- Qq(c = 4L |> typr_as_Integer(), a.b = q$a.b)
 
-`s` <- spread(r, list(d = 1L |> as.Integer()))
+`s` <- spread(r, list(d = 1L |> typr_as_Integer()))
 
 #' @method get_ab Qq
 `get_ab.Qq` <- (function(x) {
   {
     x[['a.b']]
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 print(r[['a.b']])
 print(r$a.b)
@@ -98,9 +100,10 @@ print(`+`(q[['a.b']], q$a.b))
 print(q2[['a.b']])
 print(s[['a.b']])
 print(get_ab(q))
-`d` <- list(a.b = 8L |> as.Integer(), `_u` = 1L |> as.Integer()) |> as.Record2()
+`d` <- list(a.b = 8L |> typr_as_Integer(), `_u` = 1L |> typr_as_Integer()) |>
+  typr_as_Record2()
 
-d$a.b <- 3L |> as.Integer()
+d$a.b <- 3L |> typr_as_Integer()
 print(`+`(d[['a.b']], d[['_u']]))
 `m` <- {
   match_val__ <- d
@@ -108,7 +111,7 @@ print(`+`(d[['a.b']], d[['_u']]))
     v <- match_val__[["a.b"]]
     v
   } else {
-    0L |> as.Integer()
+    0L |> typr_as_Integer()
   }
 }
 

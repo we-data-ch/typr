@@ -169,6 +169,12 @@ pub enum TypeError {
     OpenClosureNote(String, HelpData),
     /// An open closure cannot be exported: `(name, parameter, position)`.
     OpenClosureExported(String, String, HelpData),
+    /// Two definitions of one name with the same parameter types, aliases
+    /// expanded — `(name, written_types, earlier_written_types, position)`.
+    DuplicateDefinition(String, Vec<Type>, Vec<Type>, HelpData),
+    /// An exported overload R cannot tell from another one —
+    /// `(name, earlier_types, types, position)`.
+    IndistinguishableExport(String, Vec<Type>, Vec<Type>, HelpData),
     /// An array literal of functions with different signatures —
     /// `(first_signature, other_signature, position)`. Shares its code with
     /// `WrongExpression`, which reports the other mixed array literals.
@@ -334,6 +340,9 @@ impl TypeError {
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
             TypeError::FunctionArrayMismatch(_, _, _, _, h) => Some(h.clone()),
             TypeError::OpenClosureNote(_, h) | TypeError::OpenClosureExported(_, _, h) => Some(h.clone()),
+            TypeError::DuplicateDefinition(_, _, _, h) | TypeError::IndistinguishableExport(_, _, _, h) => {
+                Some(h.clone())
+            }
             TypeError::MixedFunctionSignatures(_, _, h) => Some(h.clone()),
             TypeError::InvalidRefinement(_, h) => Some(h.clone()),
             TypeError::UnsatisfiableRefinement(_, h) => Some(h.clone()),
@@ -420,6 +429,8 @@ impl TypeError {
             TypeError::FunctionArrayMismatch(..) => "T088",
             TypeError::OpenClosureNote(..) => "T089",
             TypeError::OpenClosureExported(..) => "T090",
+            TypeError::DuplicateDefinition(..) => "T091",
+            TypeError::IndistinguishableExport(..) => "T092",
         }
     }
 
@@ -680,6 +691,10 @@ impl TypeError {
             TypeError::MixedFunctionSignatures(first, other, _) => mixed_signatures_text(first, other),
             TypeError::OpenClosureNote(message, _) => message.clone(),
             TypeError::OpenClosureExported(name, parameter, _) => open_closure_exported_text(name, parameter),
+            TypeError::DuplicateDefinition(name, types, earlier, _) => duplicate_definition_text(name, types, earlier),
+            TypeError::IndistinguishableExport(name, earlier, types, _) => {
+                indistinguishable_export_text(name, earlier, types)
+            }
             TypeError::InvalidRefinement(msg, _) | TypeError::UnsatisfiableRefinement(msg, _) => msg.clone(),
             TypeError::ConflictingBound(id, b1, b2, _) => {
                 format!(
@@ -1407,6 +1422,26 @@ impl ErrorMsg for TypeError {
                     .pos_text("Here")
                     .build()
             }
+            TypeError::DuplicateDefinition(name, types, earlier, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, name.len());
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(duplicate_definition_text(&name, &types, &earlier))
+                    .pos_text("Defined again here")
+                    .help("declare `opaque Name <- ...;` to make a distinct type")
+                    .build()
+            }
+            TypeError::IndistinguishableExport(name, earlier, types, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, name.len());
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(indistinguishable_export_text(&name, &earlier, &types))
+                    .pos_text("R cannot tell them apart")
+                    .help(format!(
+                        "`{name}` is exported, so R chooses the method. Rename one of the two"
+                    ))
+                    .build()
+            }
             TypeError::OpenClosureExported(name, parameter, help_data) => {
                 let (file_data, pos) = safe_file_pos(&help_data, name.len());
                 SingleBuilder::new(file_data.0, file_data.1)
@@ -1717,4 +1752,25 @@ mod code_tests {
             assert!(code.starts_with('T'), "TypeError code must start with 'T': {code}");
         }
     }
+}
+
+fn type_list(types: &[Type]) -> String {
+    types.iter().map(|t| t.pretty()).collect::<Vec<_>>().join(", ")
+}
+
+fn duplicate_definition_text(name: &str, types: &[Type], earlier: &[Type]) -> String {
+    let (new, old) = (type_list(types), type_list(earlier));
+    let mut text = format!("`{name}` is already defined for `{old}`.");
+    if new != old {
+        text.push_str(&format!(" `{new}` and `{old}` are the same types."));
+    }
+    text
+}
+
+fn indistinguishable_export_text(name: &str, earlier: &[Type], types: &[Type]) -> String {
+    format!(
+        "R cannot tell `{name}({})` from `{name}({})`.",
+        type_list(earlier),
+        type_list(types)
+    )
 }

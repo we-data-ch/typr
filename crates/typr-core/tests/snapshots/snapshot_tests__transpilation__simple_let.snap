@@ -1,6 +1,5 @@
 ---
 source: crates/typr-core/tests/snapshot_tests.rs
-assertion_line: 101
 expression: r
 ---
-`x` <- 5L |> as.Integer()
+`x` <- 5L |> typr_as_Integer()

@@ -1,0 +1,8 @@
+title = "Une variable liée par `match` écrase la variable extérieure de même nom"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

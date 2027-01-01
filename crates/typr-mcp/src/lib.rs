@@ -10,9 +10,9 @@
 //!
 //! It also serves read-only **resources**, kept in-process the same way
 //! `STD_R` is: a vendored snapshot (`data/*.md`, `include_str!`'d below), not
-//! a live fetch from the docs site. **These snapshots must be refreshed by
-//! hand** (`cp` from `typr.github.io/docs/...`) whenever the source page
-//! changes — there is no CI check tying the two repos together yet.
+//! a live fetch from the docs site. These snapshots must be refreshed by hand
+//! from `typr.github.io/docs/...` whenever the source page changes; a full
+//! checkout test catches drift when both repositories are present.
 //!
 //! `typr://lexicon` and `typr://operators` are the generated reference
 //! tables published at `typr.github.io/docs/reference/{lexicon,operators}.md`
@@ -1404,6 +1404,25 @@ mod tests {
             super::WORKFLOW_MD.contains(rfc[start..end].trim_end()),
             "crates/typr-mcp/data/workflow.md is out of sync with the \"What an agent does\" section of rfcs/0037-project-ledger.md"
         );
+    }
+
+    #[test]
+    fn documentation_snapshots_match_the_site_when_checked_out() {
+        let site = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../typr.github.io/docs");
+        let snapshots = [
+            ("reference/lexicon.md", super::LEXICON_MD),
+            ("reference/operators.md", super::OPERATORS_MD),
+            ("concepts/known-pitfalls.md", super::PITFALLS_MD),
+            ("reference/escape-hatches.md", super::ESCAPE_HATCHES_MD),
+            ("reference/cheatsheet.md", super::CHEATSHEET_MD),
+        ];
+        for (relative, embedded) in snapshots {
+            let path = site.join(relative);
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                return;
+            };
+            assert_eq!(embedded, source, "MCP snapshot is stale: {}", path.display());
+        }
     }
 
     #[test]

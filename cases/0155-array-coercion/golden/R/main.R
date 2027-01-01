@@ -9,9 +9,9 @@ Batch <- function(xs, .spread = NULL) {
     explicit[["xs"]] <- xs
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Batch(x)
+  typr_as_Batch(x)
 }
-as.Batch <- function(x) {
+typr_as_Batch <- function(x) {
   if (!inherits(x, "Batch")) {
     class(x) <- c("Batch", "list")
   }
@@ -19,6 +19,7 @@ as.Batch <- function(x) {
   x <- validate(x)
   x
 }
+as.Batch <- typr_as_Batch
 validate_Batch <- function(x) {
   required_fields <- c("xs")
   missing_fields <- setdiff(required_fields, names(x))
@@ -62,5 +63,5 @@ coerce_Batch <- function(x) {
   if (!is.null(x[["xs"]]) && !is.na(x[["xs"]][1])) {
     x[["xs"]] <- typr_coerce_each(x[["xs"]], typr_coerce_int, "Batch", "xs")
   }
-  as.Batch(x)
+  typr_as_Batch(x)
 }

@@ -1,10 +1,9 @@
 ---
 source: crates/typr-core/tests/snapshot_tests.rs
-assertion_line: 209
 expression: r
 ---
 
 
-`a` <- state(1L |> as.Integer())
+`a` <- state(1L |> typr_as_Integer())
 
 `b` <- a

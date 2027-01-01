@@ -1,0 +1,4 @@
+let or_null <- fn(a: int | null): char { "null ok" };
+let or_na <- fn(a: int | na): char { "na ok" };
+print(paste0("first=", or_null(null)));
+print(paste0("second=", or_na(na)));
