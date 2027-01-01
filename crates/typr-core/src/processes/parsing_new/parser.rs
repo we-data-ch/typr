@@ -1,6 +1,4 @@
-use crate::{
-    components::language::syntax::syntax_kind::SyntaxKind, processes::lexing::input::Input,
-};
+use crate::{components::language::syntax::syntax_kind::SyntaxKind, processes::lexing::input::Input};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -35,6 +33,10 @@ impl<'src> Parser<'src> {
 
     pub fn at(&self, kind: SyntaxKind) -> bool {
         self.current() == kind
+    }
+
+    pub fn at_contextual_kw(&self, kind: SyntaxKind) -> bool {
+        self.input.contextual_kinds.get(self.pos) == Some(&kind)
     }
 
     pub fn bump(&mut self) {
@@ -107,5 +109,24 @@ impl CompletedMarker {
             },
         );
         Marker { pos: self.pos }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::processes::lexing::lexed_str::LexedStr;
+
+    #[test]
+    fn a_contextual_keyword_is_also_a_name() {
+        let input = Input::new(&LexedStr::new("type foo"));
+        let mut p = Parser::new(&input);
+
+        assert!(p.at(SyntaxKind::IDENT));
+        assert!(p.at_contextual_kw(SyntaxKind::TYPE_KW));
+
+        p.bump();
+        assert!(p.at(SyntaxKind::IDENT));
+        assert!(!p.at_contextual_kw(SyntaxKind::TYPE_KW));
     }
 }

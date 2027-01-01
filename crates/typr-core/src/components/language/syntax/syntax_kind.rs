@@ -30,6 +30,12 @@ pub enum SyntaxKind {
     RETURN_KW,
     BREAK_KW,
     NEXT_KW,
+    MATCH_KW,
+    EXTERN_KW,
+    R_KW,
+    DATA_FRAME_KW,
+    EXACT_KW,
+    LENGTH_KW,
 
     // Record identifiers
     RECORD_KW,
@@ -46,17 +52,21 @@ pub enum SyntaxKind {
 
     // Types keywords
     DATAFRAME_KW,
-    ARRAY_KW,
-    VEC_KW,
     NUM_KW,
     INT_KW,
     BOOL_KW,
     TUPLE_KW,
+    CHAR_KW,
+    VEC_KW,
+    ARRAY_KW,
+    UNKNOWN_FUNCTION,
+    RECORD_TYPE_KW,
+    TUPLE_TYPE_KW,
 
     // Dynamic tokens
     IDENT,
-    NUMBER,
     STRING,
+    NUMBER,
 
     // Value keywords
     TRUE_KW,
@@ -151,53 +161,102 @@ pub enum SyntaxKind {
 impl SyntaxKind {
     pub fn from_keyword(text: &str) -> Option<Self> {
         match text {
-            "let" => Some(Self::LET_KW),
-            "fn" => Some(Self::FN_KW),
-            "function" => Some(Self::FUNCTION_KW),
-            "type_constructor" => Some(Self::TYPE_CONSTRUCTOR_KW),
-            "recursive" => Some(Self::RECURSIVE_KW),
-            "type" => Some(Self::TYPE_KW),
-            "opaque" => Some(Self::OPAQUE_KW),
-            "module" => Some(Self::MODULE_KW),
-            "mod" => Some(Self::MOD_KW),
-            "import" => Some(Self::IMPORT_KW),
-            "as" => Some(Self::AS_KW),
-            "use" => Some(Self::USE_KW),
-            "test" => Some(Self::TEST_KW),
-            "library" => Some(Self::LIBRARY_KW),
-            "embed" => Some(Self::EMBED_KW),
-            "interface" => Some(Self::INTERFACE_KW),
-            "class" => Some(Self::CLASS_KW),
-            "JS" => Some(Self::JS_KW),
-            "return" => Some(Self::RETURN_KW),
-            "break" => Some(Self::BREAK_KW),
-            "next" => Some(Self::NEXT_KW),
-            "record" => Some(Self::RECORD_KW),
-            "object" => Some(Self::OBJECT_KW),
-            "list" => Some(Self::LIST_KW),
-            "any" => Some(Self::ANY_KW),
-            "self" => Some(Self::SELF_KW),
-            "empty" => Some(Self::EMPTY_KW),
-            "if" => Some(Self::IF_KW),
-            "else" => Some(Self::ELSE_KW),
-            "dataframe" | "df" => Some(Self::DATAFRAME_KW),
-            "array" => Some(Self::ARRAY_KW),
-            "vec" => Some(Self::VEC_KW),
-            "num" => Some(Self::NUM_KW),
-            "int" => Some(Self::INT_KW),
-            "bool" => Some(Self::BOOL_KW),
-            "tuple" => Some(Self::TUPLE_KW),
-            "true" => Some(Self::TRUE_KW),
-            "false" => Some(Self::FALSE_KW),
-            "null" => Some(Self::NULL_KW),
-            "NA" => Some(Self::NA_KW),
-            "for" => Some(Self::FOR_KW),
-            "while" => Some(Self::WHILE_KW),
-            "loop" => Some(Self::LOOP_KW),
+            "NA" | "na" => Some(Self::NA_KW),
             "and" => Some(Self::AND2),
-            "or" => Some(Self::OR2),
+            "break" => Some(Self::BREAK_KW),
+            "else" => Some(Self::ELSE_KW),
+            "false" | "FALSE" => Some(Self::FALSE_KW),
+            "fn" => Some(Self::FN_KW),
+            "for" => Some(Self::FOR_KW),
+            "function" => Some(Self::FUNCTION_KW),
+            "if" => Some(Self::IF_KW),
             "in" => Some(Self::IN_OP),
+            "let" => Some(Self::LET_KW),
+            "null" | "NULL" => Some(Self::NULL_KW),
+            "or" => Some(Self::OR2),
+            "true" | "TRUE" => Some(Self::TRUE_KW),
+            "while" => Some(Self::WHILE_KW),
             _ => None,
+        }
+    }
+
+    pub fn from_contextual_keyword(text: &str) -> Option<Self> {
+        match text {
+            "Any" => Some(Self::ANY_KW),
+            "Array" => Some(Self::ARRAY_KW),
+            "Class" => Some(Self::CLASS_KW),
+            "Empty" => Some(Self::EMPTY_KW),
+            "JS" => Some(Self::JS_KW),
+            "R" => Some(Self::R_KW),
+            "Self" => Some(Self::SELF_KW),
+            "Test" => Some(Self::TEST_KW),
+            "UnknownFunction" => Some(Self::UNKNOWN_FUNCTION),
+            "Vec" => Some(Self::VEC_KW),
+            "as" => Some(Self::AS_KW),
+            "bool" | "boolean" | "logic" | "logical" => Some(Self::BOOL_KW),
+            "char" | "character" => Some(Self::CHAR_KW),
+            "data_frame" => Some(Self::DATA_FRAME_KW),
+            "df" | "dataframe" => Some(Self::DATAFRAME_KW),
+            "embed" => Some(Self::EMBED_KW),
+            "exact" => Some(Self::EXACT_KW),
+            "extern" => Some(Self::EXTERN_KW),
+            "import" => Some(Self::IMPORT_KW),
+            "int" | "integer" => Some(Self::INT_KW),
+            "interface" => Some(Self::INTERFACE_KW),
+            "length" => Some(Self::LENGTH_KW),
+            "library" => Some(Self::LIBRARY_KW),
+            "list" => Some(Self::LIST_KW),
+            "loop" => Some(Self::LOOP_KW),
+            "match" => Some(Self::MATCH_KW),
+            "mod" => Some(Self::MOD_KW),
+            "module" => Some(Self::MODULE_KW),
+            "next" => Some(Self::NEXT_KW),
+            "num" | "numeric" => Some(Self::NUM_KW),
+            "object" => Some(Self::OBJECT_KW),
+            "opaque" => Some(Self::OPAQUE_KW),
+            "record" => Some(Self::RECORD_KW),
+            "Record" => Some(Self::RECORD_TYPE_KW),
+            "recursive" => Some(Self::RECURSIVE_KW),
+            "return" => Some(Self::RETURN_KW),
+            "tuple" => Some(Self::TUPLE_KW),
+            "Tuple" => Some(Self::TUPLE_TYPE_KW),
+            "type" => Some(Self::TYPE_KW),
+            "typeconstructor" => Some(Self::TYPE_CONSTRUCTOR_KW),
+            "use" => Some(Self::USE_KW),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contextual_keywords_have_the_right_kind() {
+        let cases = [
+            ("type", SyntaxKind::TYPE_KW),
+            ("exact", SyntaxKind::EXACT_KW),
+            ("length", SyntaxKind::LENGTH_KW),
+            // Synonyms share a kind.
+            ("int", SyntaxKind::INT_KW),
+            ("integer", SyntaxKind::INT_KW),
+            ("num", SyntaxKind::NUM_KW),
+            ("numeric", SyntaxKind::NUM_KW),
+            ("bool", SyntaxKind::BOOL_KW),
+            ("logical", SyntaxKind::BOOL_KW),
+            ("df", SyntaxKind::DATAFRAME_KW),
+            ("dataframe", SyntaxKind::DATAFRAME_KW),
+            // `record{..}` and `Record[..]` take different brackets.
+            ("record", SyntaxKind::RECORD_KW),
+            ("Record", SyntaxKind::RECORD_TYPE_KW),
+            ("tuple", SyntaxKind::TUPLE_KW),
+            ("Tuple", SyntaxKind::TUPLE_TYPE_KW),
+            // Builds a value, unlike the type `dataframe`.
+            ("data_frame", SyntaxKind::DATA_FRAME_KW),
+        ];
+        for (text, kind) in cases {
+            assert_eq!(SyntaxKind::from_contextual_keyword(text), Some(kind), "{text}");
         }
     }
 }

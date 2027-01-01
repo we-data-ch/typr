@@ -664,6 +664,8 @@ impl SyntaxManifest {
 
 #[cfg(test)]
 mod tests {
+    use crate::components::language::syntax::syntax_kind::SyntaxKind;
+
     use super::*;
     use std::collections::HashSet;
 
@@ -857,6 +859,32 @@ mod tests {
         // today, so a generator emitting them would mis-color real code.
         assert_eq!(reserved, vec!["~", "&", "!"]);
         assert_eq!(manifest.sigils.iter().filter(|s| !s.reserved).count(), 6);
+    }
+
+    /// Manifest words the new lexer deliberately does not treat as keywords.
+    const NOT_A_KEYWORD: &[(&str, &str)] = &[
+        ("c", "Parsed as a call; the conversion to `Lang` makes it a vector."),
+        (
+            "seq",
+            "Parsed as indexing; the conversion to `Lang` makes it a sequence.",
+        ),
+        ("as!", "The lexer makes it a token of its own."),
+    ];
+
+    /// The rowan parser's counterpart of `every_parser_tag_is_in_the_manifest`.
+    #[test]
+    fn every_manifest_word_is_a_keyword() {
+        let manifest = SyntaxManifest::new();
+        let missing: Vec<&str> = manifest
+            .all_lexemes()
+            .into_iter()
+            .filter(|w| is_word_like(w) && !w.starts_with('@'))
+            .filter(|w| !NOT_A_KEYWORD.iter().any(|(word, _)| word == w))
+            .filter(|w| SyntaxKind::from_keyword(w).is_none())
+            .filter(|w| SyntaxKind::from_contextual_keyword(w).is_none())
+            .collect();
+
+        assert!(missing.is_empty(), "in the manifest but not a keyword: {missing:?}");
     }
 
     #[test]

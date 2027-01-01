@@ -140,4 +140,20 @@ mod tests {
 
         println!("{:#?}", typed_node);
     }
+
+    #[test]
+    fn a_contextual_keyword_can_be_called() {
+        let lexed = LexedStr::new("list(1)");
+        let input = Input::new(&lexed);
+        let mut parser = Parser::new(&input);
+
+        let root = parser.start();
+        parse_expr(&mut parser);
+        root.complete(&mut parser, SyntaxKind::SOURCE_FILE);
+        let tree = SyntaxNode::new_root(build_tree(&lexed, parser.events));
+
+        let call = tree.first_child().expect("an expression");
+        assert_eq!(call.kind(), SyntaxKind::CALL_EXPR);
+        assert_eq!(call.text().to_string(), "list(1)");
+    }
 }

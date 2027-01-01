@@ -61,3 +61,32 @@ impl<'src> LexedStr<'src> {
         self.len() == 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contextual_keywords_are_names() {
+        for text in ["list", "int", "type", "df", "recursive"] {
+            assert_eq!(LexedStr::new(text).kind(0), SyntaxKind::IDENT, "{text}");
+        }
+    }
+
+    #[test]
+    fn literals_are_keywords_in_both_spellings() {
+        let cases = [
+            ("true", SyntaxKind::TRUE_KW),
+            ("TRUE", SyntaxKind::TRUE_KW),
+            ("false", SyntaxKind::FALSE_KW),
+            ("FALSE", SyntaxKind::FALSE_KW),
+            ("null", SyntaxKind::NULL_KW),
+            ("NULL", SyntaxKind::NULL_KW),
+            ("na", SyntaxKind::NA_KW),
+            ("NA", SyntaxKind::NA_KW),
+        ];
+        for (text, kind) in cases {
+            assert_eq!(LexedStr::new(text).kind(0), kind, "{text}");
+        }
+    }
+}
