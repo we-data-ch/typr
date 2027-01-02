@@ -561,6 +561,15 @@ impl SyntaxManifest {
                 matches("\\|(?!>)", "\\|\\>@!"),
             ),
             Rule::new(
+                "operators.missing-type",
+                "keyword.operator.type-union.typr",
+                symbols(&["?", "~"]),
+            )
+            .with_note(
+                "Postfix missing-value suffixes: `T?` is `T | null`, `T~` is `T | na` and \
+                 `T~?` is `T | na | null`.",
+            ),
+            Rule::new(
                 "operators.custom",
                 "keyword.operator.custom.typr",
                 matches("%[^%\\s]*%", "\\%[^%\\s]*\\%"),

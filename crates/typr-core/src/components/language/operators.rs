@@ -176,6 +176,20 @@ impl Op {
                 help_data: left.get_help_data(),
             };
         }
+        // `p$xs[1]` is `(p$xs)[1]`: the parser has already indexed the member.
+        if let (
+            Op::Dollar(_) | Op::Dot(_),
+            Lang::ArrayIndexing {
+                identifier, indexing, ..
+            },
+        ) = (&self, &right)
+        {
+            return Lang::ArrayIndexing {
+                help_data: left.get_help_data(),
+                indexing: indexing.clone(),
+                identifier: Box::new(self.clone().combine(left, (**identifier).clone())),
+            };
+        }
         Lang::Operator {
             operator: self,
             rhs: Box::new(left.clone()),

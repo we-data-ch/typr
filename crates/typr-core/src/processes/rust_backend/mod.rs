@@ -1006,11 +1006,18 @@ impl Emitter {
                     return "todo!()".into();
                 }
                 let t = self.place(target);
-                // The parser wraps an index in a one-element vector literal: `v[2]` is `v[[2]]`.
-                let inner = match &index.kind {
-                    ExprKind::Vector(items) if items.len() == 1 => &items[0],
-                    _ => &**index,
-                };
+                // The parser wraps an index in a vector literal: `v[2]` holds `[2]`, `v[[2]]` holds `[[2]]`.
+                let mut inner = &**index;
+                while let ExprKind::Vector(items) = &inner.kind {
+                    let [item] = items.as_slice() else { break };
+                    inner = item;
+                }
+                if let ExprKind::Vector(items) = &inner.kind {
+                    return items.iter().fold(t, |place, item| {
+                        let i = self.expr(item, &IrType::Int);
+                        format!("{place}.at({i})")
+                    });
+                }
                 if matches!(e.ty, IrType::Vector(_)) {
                     let is = self.expr(inner, &IrType::Vector(Box::new(IrType::Int)));
                     format!("{t}.select(&{is})")

@@ -92,7 +92,11 @@ fn build_success(
     TypeContext::new(return_type, new_expr, context.clone()).with_errors(param_errors)
 }
 
-fn filter_by_first_param(signatures: &[FunctionType], first_arg_type: &Type, context: &Context) -> Vec<FunctionType> {
+pub(crate) fn filter_by_first_param(
+    signatures: &[FunctionType],
+    first_arg_type: &Type,
+    context: &Context,
+) -> Vec<FunctionType> {
     let reduced_arg = reduce_type(context, first_arg_type);
     // Reduce each candidate's first param exactly once — this used to be
     // recomputed a second time for every signature that fell through to the

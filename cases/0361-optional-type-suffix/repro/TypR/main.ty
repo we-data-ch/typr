@@ -1,0 +1,12 @@
+let from_null_suffix <- fn(x: num?): num? { x };
+let from_null_union <- fn(x: num | null): num? { x };
+let to_null_union <- fn(x: num?): num | null { x };
+let from_na_suffix <- fn(x: num~): num~ { x };
+let to_na_union <- fn(x: num~): num | na { x };
+let from_both <- fn(x: num~?): num | na | null { x };
+let from_array <- fn(xs: [#N, num~]): [#N, num~] { xs };
+let from_short_array <- fn(xs: [num~]): [num~] { xs };
+let absent <- from_null_suffix(null);
+let missing <- from_na_suffix(na);
+let both_null <- from_both(null);
+let both_na <- from_both(na);

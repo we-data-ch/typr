@@ -778,6 +778,8 @@ fn calls_or_reads(lang: &Lang, name: &Bound) -> bool {
             lhs,
             ..
         } => mentions(rhs, name) || mentions(lhs, name),
+        // The type of `a[1]` is only known once the type of `a` is.
+        Lang::ArrayIndexing { identifier, .. } => mentions(identifier, name),
         _ => false,
     };
     let mut found = here;

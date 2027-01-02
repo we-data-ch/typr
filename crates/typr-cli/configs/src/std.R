@@ -370,6 +370,12 @@ set_at.default <- function(a, i, val) {
   replace(a, i, val)
 }
 
+set_at.typed_vec <- function(a, i, val) {
+  if (i < 1 || i > length(a$data)) stop("subscript out of bounds")
+  a$data[i] <- list(val)
+  a
+}
+
 get.data <- function(a, name) {
   a$data[[1]]
 }

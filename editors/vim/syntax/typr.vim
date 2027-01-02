@@ -30,6 +30,7 @@ syn match   typrOperatorsSpread "\v\.\.\.|\.\."
 syn match   typrOperatorsVectorialBlock "\v\@\{|\}\@"
 syn match   typrOperatorsArithmetic "\v\%|\*|\+|\-|\/"
 syn match   typrOperatorsCustom "\v\%[^%\s]*\%"
+syn match   typrOperatorsMissingType "\v\?|\~"
 syn match   typrOperatorsTypeUnion "\v\|\>@!"
 syn match   typrOperatorsPipe "\v\|\>"
 syn match   typrOperatorsLogical "\v\&\&|\|\||\!|\&"
@@ -94,6 +95,7 @@ hi def link typrOperatorsComparison Operator
 hi def link typrOperatorsLogical Operator
 hi def link typrOperatorsPipe Operator
 hi def link typrOperatorsTypeUnion Operator
+hi def link typrOperatorsMissingType Operator
 hi def link typrOperatorsCustom Operator
 hi def link typrOperatorsArithmetic Operator
 hi def link typrOperatorsVectorialBlock Operator

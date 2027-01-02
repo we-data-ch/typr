@@ -1,0 +1,1 @@
+RFC 0055. `x[k]`, `x[ks]` and `x[k] <- v` call `[[`, `[` and `[[<-` of the program, on a record, through an interface and on an opaque type. The validator of `Stack` must not call the `[[` of the program: it reads fields with `.subset2()`.

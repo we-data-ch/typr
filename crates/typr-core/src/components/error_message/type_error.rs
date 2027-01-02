@@ -177,6 +177,8 @@ pub enum TypeError {
     IndistinguishableExport(String, Vec<Type>, Vec<Type>, HelpData),
     /// A condition of type `bool | na`.
     ConditionMayBeNa(HelpData),
+    /// `x[i] <- v` where nothing says how to write in `x` (rfcs/0055).
+    IndexedWriteRefused(HelpData),
     /// A recursive type no value can be built for (`type Bad <- .Succ(Bad)`).
     EndlessRecursiveType(String, HelpData),
     /// An array literal of functions with different signatures —
@@ -302,7 +304,9 @@ impl TypeError {
             TypeError::PrivateVariable(var, _) => Some(var.get_help_data()),
             TypeError::GenericPatternMatch(t1, _) => Some(t1.get_help_data()),
             TypeError::FieldNotFound((_, h), _) => Some(h.clone()),
-            TypeError::WrongExpression(h) | TypeError::ConditionMayBeNa(h) => Some(h.clone()),
+            TypeError::WrongExpression(h) | TypeError::ConditionMayBeNa(h) | TypeError::IndexedWriteRefused(h) => {
+                Some(h.clone())
+            }
             TypeError::WrongIndexing(t1, _) => Some(t1.get_help_data()),
             TypeError::AliasNotFound(typ) => Some(typ.get_help_data()),
             TypeError::AliasNotImported(_, _, h) => Some(h.clone()),
@@ -438,6 +442,7 @@ impl TypeError {
             TypeError::IndistinguishableExport(..) => "T092",
             TypeError::EndlessRecursiveType(..) => "T093",
             TypeError::ConditionMayBeNa(..) => "T094",
+            TypeError::IndexedWriteRefused(..) => "T095",
         }
     }
 
@@ -476,6 +481,7 @@ impl TypeError {
                 format!("Field '{}' not found on type {}", name, typ.pretty())
             }
             TypeError::ConditionMayBeNa(_) => "This condition may be `na`. Test it with `is_na()` first.".to_string(),
+            TypeError::IndexedWriteRefused(_) => "This indexed value can't be assigned".to_string(),
             TypeError::WrongExpression(_) => "This expression doesn't type-check".to_string(),
             TypeError::WrongIndexing(t1, t2) => {
                 format!("Cannot index {} with {}", t1.pretty(), t2.pretty())
@@ -1010,6 +1016,15 @@ impl ErrorMsg for TypeError {
                     .pos_text2(format!("Type {} defined here", typ.pretty()))
                     .build()
             }
+            TypeError::IndexedWriteRefused(help_data) => {
+                let ((file_name, text), pos) = node_file_pos(&help_data);
+                SingleBuilder::new(file_name, text)
+                    .pos(pos)
+                    .text("This indexed value can't be assigned")
+                    .pos_text("Can't be written by index")
+                    .help("Only one element of an array can be assigned (`x[i] <- v`). A type of yours accepts it once it defines `[[<-`: (Self, K, V) -> Self.")
+                    .build()
+            }
             TypeError::ConditionMayBeNa(help_data) => {
                 let ((file_name, text), pos) = node_file_pos(&help_data);
                 SingleBuilder::new(file_name, text)
@@ -1037,7 +1052,7 @@ impl ErrorMsg for TypeError {
                     .pos2(pos2)
                     .text("Wrong indexing".to_string())
                     .pos_text1(format!("{} Can't be indexed", t1.pretty2()))
-                    .pos_text2(format!("Has a bigger dimension {}", t2.pretty2()))
+                    .pos_text2(format!("{} is not a valid index here", t2.pretty2()))
                     .build()
             }
             TypeError::InterfaceReturnOnly(typ) => {

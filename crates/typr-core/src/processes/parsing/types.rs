@@ -1416,12 +1416,29 @@ pub fn single_type(s: Span) -> IResult<Span, Type> {
     .parse(s)
 }
 
+/// Parses a single type and its postfix missing-value suffixes:
+/// `T~` is `T | na`, `T?` is `T | null` and `T~?` is `T | na | null`.
+/// `T~?` is the only accepted order, so each type has one short spelling.
 fn single_type_token(s: Span) -> IResult<Span, TypeToken> {
-    let res = single_type.parse(s);
-    match res {
-        Ok((s, typ)) => Ok((s, typ.into())),
-        Err(r) => Err(r),
-    }
+    let (s, (typ, na, null)) = (
+        single_type,
+        opt(terminated(tag("~"), multispace0)),
+        opt(terminated(tag("?"), multispace0)),
+    )
+        .parse(s)?;
+    let union_with = |typ: Type, missing: Type| {
+        let help_data = typ.get_help_data();
+        Type::Operator(TypeOperator::Union, Box::new(typ), Box::new(missing), help_data)
+    };
+    let typ = match na {
+        Some(mark) => union_with(typ, Type::NA(mark.into())),
+        None => typ,
+    };
+    let typ = match null {
+        Some(mark) => union_with(typ, Type::Null(mark.into())),
+        None => typ,
+    };
+    Ok((s, typ.into()))
 }
 
 #[cfg(test)]
@@ -1493,6 +1510,37 @@ mod tests {
             ltype("@A".into()).unwrap().1,
             Type::KindedGen(Kind::Interface, ..)
         ));
+    }
+
+    #[test]
+    fn test_missing_value_suffixes_expand_to_unions() {
+        for (source, expanded_source) in [
+            ("num?", "num | null"),
+            ("num~", "num | na"),
+            ("num~?", "num | na | null"),
+            ("[#N, num~]", "[#N, num | na]"),
+            ("[#N, num~]?", "[#N, num | na] | null"),
+            ("num~ | char", "num | na | char"),
+            ("(num~) -> num?", "(num | na) -> num | null"),
+        ] {
+            let optional = ltype(source.into()).unwrap().1;
+            let expanded = ltype(expanded_source.into()).unwrap().1;
+            assert_eq!(optional, expanded, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_missing_value_suffixes_have_one_order() {
+        for source in ["num?~", "num??", "num~~"] {
+            let rest = ltype(source.into()).unwrap().0;
+            assert!(!rest.fragment().is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn test_optional_parameter_marker_is_not_a_type_suffix() {
+        let typ = ltype("(value?: num) -> num".into()).unwrap().1;
+        assert!(matches!(typ, Type::Function(args, _, _) if args[0].get_default().is_some()));
     }
 
     #[test]

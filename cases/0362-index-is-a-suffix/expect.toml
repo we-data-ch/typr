@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_contain = "[1] 12"
+[[rule]]
+file = "@run"
+must_contain = "[1] 21"
+[[rule]]
+file = "@run"
+must_contain = "[1] 23"
+[[rule]]
+file = "@run"
+must_contain = "[1] 32"
+[[rule]]
+file = "@run"
+must_contain = "[1] -22"
+[[rule]]
+file = "@run"
+must_contain = "43"
+[[rule]]
+file = "@run"
+must_contain = "5101"
+[[rule]]
+file = "@run"
+must_not_contain = "error"

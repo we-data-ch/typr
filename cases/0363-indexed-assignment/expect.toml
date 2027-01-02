@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = "51 20 73"
+[[rule]]
+file = "@run"
+must_contain = "1 92  3"
+[[rule]]
+file = "@run"
+must_contain = "77"
+[[rule]]
+file = "@run"
+must_contain = "88"
+[[rule]]
+file = "@run"
+must_not_contain = "is not a comparison"

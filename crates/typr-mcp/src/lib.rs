@@ -1238,7 +1238,9 @@ const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR
      gotchas, the sanctioned ways to drop out of the type system, and a side-by-side \
      R/TypR comparison (including refined types such as `int & (> 0)` and data \
      validation) — read these to write idiomatic TypR instead of R with type \
-     annotations bolted on. When writing TypR, prefer typed TypR and functions from \
+     annotations bolted on. When writing TypR, prefer the concise `T?` for \
+     `T | null`, `T~` for `T | na` and `T~?` for `T | na | null`, and use `[T]` for an arbitrary-length array; write `[#N, T]` \
+     when a symbolic length must be named or related across a signature. Prefer typed TypR and functions from \
      `typr://stdlib`; before reaching for `R { ... }`, look for a typed stdlib or \
      TypR equivalent. Do not wrap a whole function body in `R { ... }`: keep a typed \
      signature, write the body in TypR when possible, and use `R { ... }`/`extern` \
@@ -1433,6 +1435,9 @@ mod tests {
         };
         assert!(text.contains("Never write the state"));
         assert!(SERVER_INSTRUCTIONS.contains("typr://workflow"));
+        assert!(SERVER_INSTRUCTIONS.contains("`T?` for `T | null`"));
+        assert!(SERVER_INSTRUCTIONS.contains("`T~` for `T | na`"));
+        assert!(SERVER_INSTRUCTIONS.contains("`[#N, T]`"));
         assert_eq!(syntax_resources().len(), 9);
     }
 

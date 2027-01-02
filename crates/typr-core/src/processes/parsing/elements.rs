@@ -691,6 +691,34 @@ fn variable2_impl(s: Span) -> IResult<Span, Lang> {
     }
 }
 
+/// `f(x)[1]`, `[1, 2][2]`, `m[1][2]`: the indices glued to an expression. A
+/// space or a new line before `[` starts another expression (`[f(x) [1]]`,
+/// a forgotten `;`), and the parsers have already skipped it.
+fn index_suffixes<'a>(start: &Span<'a>, mut rest: Span<'a>, mut lang: Lang) -> (Span<'a>, Lang) {
+    let indexable = matches!(
+        lang,
+        Lang::FunctionApp { .. }
+            | Lang::ArrayIndexing { .. }
+            | Lang::Array { .. }
+            | Lang::Vector { .. }
+            | Lang::Scope { .. }
+    );
+    let glued = |s: &Span| {
+        let consumed = s.location_offset() - start.location_offset();
+        !start.fragment()[..consumed].ends_with(char::is_whitespace)
+    };
+    while indexable && rest.fragment().starts_with('[') && glued(&rest) {
+        let Ok((s, indexing)) = array(rest.clone()) else { break };
+        rest = s;
+        lang = Lang::ArrayIndexing {
+            help_data: lang.get_help_data(),
+            identifier: Box::new(lang),
+            indexing: Box::new(indexing),
+        };
+    }
+    (rest, lang)
+}
+
 fn array_indexing(s: Span) -> IResult<Span, Lang> {
     let (rest, mut lang) = array_indexing_impl(s)?;
     lang.set_help_data_end(rest.location_offset());
@@ -766,7 +794,7 @@ fn function_application_impl(s: Span) -> IResult<Span, Lang> {
     }
 }
 
-fn array(s: Span) -> IResult<Span, Lang> {
+pub fn array(s: Span) -> IResult<Span, Lang> {
     let (rest, mut lang) = array_impl(s)?;
     lang.set_help_data_end(rest.location_offset());
     Ok((rest, lang))
@@ -1816,6 +1844,7 @@ fn not_exp(s: Span) -> IResult<Span, Lang> {
 }
 
 fn not_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let start = s.clone();
     let res = (
         tag("!"),
         alt((
@@ -1844,13 +1873,16 @@ fn not_exp_impl(s: Span) -> IResult<Span, Lang> {
     )
         .parse(s);
     match res {
-        Ok((s, (not_op, lang))) => Ok((
-            s,
-            Lang::Not {
-                value: Box::new(lang),
-                help_data: not_op.into(),
-            },
-        )),
+        Ok((s, (not_op, lang))) => {
+            let (s, lang) = index_suffixes(&start, s, lang);
+            Ok((
+                s,
+                Lang::Not {
+                    value: Box::new(lang),
+                    help_data: not_op.into(),
+                },
+            ))
+        }
         Err(r) => Err(r),
     }
 }
@@ -1867,6 +1899,7 @@ fn neg_exp(s: Span) -> IResult<Span, Lang> {
 /// are left to `number`/`integer`, tried first.
 fn neg_exp_impl(s: Span) -> IResult<Span, Lang> {
     let (s, minus) = terminated(tag("-"), multispace0).parse(s)?;
+    let start = s.clone();
     let (s, first) = alt((
         neg_exp,
         array_variant,
@@ -1879,6 +1912,7 @@ fn neg_exp_impl(s: Span) -> IResult<Span, Lang> {
         integer,
     ))
     .parse(s)?;
+    let (s, first) = index_suffixes(&start, s, first);
     let (s, accesses) = many0(pair(
         verify(element_operator_token, |t| {
             matches!(t, LangToken::Operator(Op::Dollar(_) | Op::Dot(_)))
@@ -1992,7 +2026,8 @@ fn next_exp_impl(s: Span) -> IResult<Span, Vec<Lang>> {
 
 // main
 pub fn single_element(s: Span) -> IResult<Span, Lang> {
-    let (rest, mut lang) = single_element_impl(s)?;
+    let (rest, lang) = single_element_impl(s.clone())?;
+    let (rest, mut lang) = index_suffixes(&s, rest, lang);
     lang.set_help_data_end(rest.location_offset());
     Ok((rest, lang))
 }

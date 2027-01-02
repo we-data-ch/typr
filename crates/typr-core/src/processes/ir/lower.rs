@@ -20,6 +20,7 @@ use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::Type;
 use crate::processes::transpiling::refinement_checks::format_loc;
 use crate::processes::type_checking::function_application::split_function_array;
+use crate::processes::type_checking::indexing::Index;
 use crate::processes::type_checking::type_recorder::{with_recording, SpanKey, TypeTable};
 use crate::processes::type_checking::typing;
 use ExprKind as K;
@@ -203,6 +204,45 @@ impl Lowerer<'_> {
         self.mk(l, ExprKind::Unsupported { what: what.to_string() })
     }
 
+    /// `v[i] <- x` on an array variable: `v = set_at(v, i, x)`, as on `r`.
+    fn element_write(&self, l: &Lang, target: &Lang, value: &Lang) -> Expr {
+        let written = match target {
+            Lang::ArrayIndexing {
+                identifier, indexing, ..
+            } => Index::of(indexing).map(|index| (&**identifier, index.members)),
+            _ => None,
+        };
+        let Some((array @ Lang::Variable { name, .. }, [position])) =
+            written.as_ref().map(|(array, members)| (*array, members.as_slice()))
+        else {
+            return self.unsupported(l, "this assignment to an indexed value");
+        };
+        let from_the_end =
+            matches!(position, Lang::Integer { value, .. } if *value < 0) || matches!(position, Lang::Neg { .. });
+        if from_the_end || !matches!(self.ty(array), IrType::Vector(_)) {
+            return self.unsupported(l, "this assignment to an indexed value");
+        }
+        let args = vec![self.expr(array), self.expr(position), self.expr(value)];
+        let func = Expr::new(
+            ExprKind::Var("set_at".to_string()),
+            IrType::Function(args.iter().map(|a| a.ty.clone()).collect(), Box::new(self.ty(array))),
+        );
+        let call = Expr::new(
+            ExprKind::Call {
+                func: Box::new(func),
+                args,
+            },
+            self.ty(array),
+        );
+        self.mk(
+            l,
+            ExprKind::Assign {
+                name: name.clone(),
+                value: Box::new(call),
+            },
+        )
+    }
+
     fn boxed(&self, l: &Lang) -> Box<Expr> {
         Box::new(self.expr(l))
     }
@@ -289,6 +329,9 @@ impl Lowerer<'_> {
                     value: self.boxed(expression),
                 },
             ),
+            Lang::Assign {
+                identifier, expression, ..
+            } if matches!(&**identifier, Lang::ArrayIndexing { .. }) => self.element_write(l, identifier, expression),
             Lang::Assign {
                 identifier, expression, ..
             } => self.mk(

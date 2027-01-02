@@ -1,0 +1,18 @@
+[[rule]]
+file = "@run"
+must_contain = "101"
+[[rule]]
+file = "@run"
+must_contain = "102"
+[[rule]]
+file = "@run"
+must_contain = "150"
+[[rule]]
+file = "@run"
+must_contain = "[1] 2 3"
+[[rule]]
+file = "@run"
+must_contain = "777"
+[[rule]]
+file = "@run"
+must_not_contain = "failed"

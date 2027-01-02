@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "int(1) is not a valid index here"
+[[rule]]
+file = "@run"
+must_contain = "int(-1) is not a valid index here"
+[[rule]]
+file = "@run"
+must_contain = "This indexed value can't be assigned"
+[[rule]]
+file = "@run"
+must_contain = "true"

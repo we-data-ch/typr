@@ -31,6 +31,7 @@ use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::function_application::arrange_named_arguments;
 use crate::processes::type_checking::function_application::array_of_functions;
 use crate::processes::type_checking::function_application::chosen_parameters;
+use crate::processes::type_checking::indexing::{self, Index};
 use crate::processes::type_checking::missing_values;
 use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::type_comparison::reduce_type;
@@ -1224,6 +1225,11 @@ impl Lang {
                         Lang::Variable { name, .. } => r_name_string(name),
                         _ => unreachable!(),
                     };
+                    // R's own read, where the program redefines `[[`.
+                    if indexing::defines(cont, &typing(cont, &e1).value, indexing::ELEMENT) {
+                        let (receiver, _) = e1.to_r(cont);
+                        return (format!(".subset2({receiver}, '{field}')"), cont.clone());
+                    }
                     Translatable::from(cont.clone())
                         .to_r(&e1)
                         .add(&format!("[['{}']]", field))
@@ -1923,53 +1929,53 @@ impl Lang {
         else {
             unreachable!("to_r_array_indexing: called on a non-matching expression")
         };
+        let receiver_type = typing(cont, exp).value;
+        let Some(index) = Index::of(val) else {
+            unreachable!("to_r_array_indexing: an index is always a list of members")
+        };
+        // A record or data frame: the same R as `x$name`, which no method of
+        // `[[` can intercept.
+        if let Some(field) = indexing::as_field(cont, exp, &receiver_type, &index) {
+            return field.to_r(cont);
+        }
         let (exp_str, _) = exp.to_r(cont);
-        // v[-n] → v[[length(v) + (1 - n)]] (count from end)
-        let negative_idx = val.get_members_if_array().and_then(|members| {
-            if members.len() == 1 {
-                if let Lang::Integer { value: i, .. } = &members[0] {
-                    if *i < 0 {
-                        Some(*i)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        let res = if let Some(neg) = negative_idx {
-            let offset = 1 + neg; // e.g. -1 → 0, -2 → -1
-            if offset == 0 {
-                format!("{}[[length({})]]", exp_str, exp_str)
-            } else if offset < 0 {
-                format!("{}[[length({}) - {}L]]", exp_str, exp_str, -offset)
-            } else {
-                format!("{}[[length({}) + {}L]]", exp_str, exp_str, offset)
-            }
-        } else if let Some(offset) = val.get_members_if_array().and_then(|members| match members.as_slice() {
-            // `v[-i]` counts from the end too, like `v[-1]`.
+        // `f(x) |> g()[[1]]` would index the last call only.
+        let simple = matches!(
+            &**exp,
+            Lang::Variable { .. } | Lang::Operator { .. } | Lang::ArrayIndexing { .. } | Lang::Scope { .. }
+        );
+        let exp_str = if simple { exp_str } else { format!("({exp_str})") };
+        let members: Vec<String> = index.members.iter().map(|m| m.to_simple_r(cont).0).collect();
+        if let Some(operator) = indexing::user_operator(cont, &receiver_type, &index) {
+            let members = members.join(", ");
+            let res = match operator {
+                indexing::SELECTION => format!("{exp_str}[{members}]"),
+                _ => format!("{exp_str}[[{members}]]"),
+            };
+            return (res, cont.clone());
+        }
+        let is_array = matches!(reduce_type(cont, &receiver_type), Type::Vec(..) | Type::Refined(..));
+        // `v[-i]` counts from the end: `v[[length(v) + 1L - i]]`.
+        let from_the_end = match index.members.as_slice() {
+            [Lang::Integer { value, .. }] if *value == -1 => Some(String::new()),
+            [Lang::Integer { value, .. }] if *value < 0 => Some(format!(" - {}L", -value - 1)),
             [Lang::Neg { value, .. }] if matches!(reduce_type(cont, &typing(cont, value).value), Type::Integer(..)) => {
-                Some(value.to_r(cont).0)
+                Some(format!(" + 1L - {}", value.to_r(cont).0))
             }
             _ => None,
-        }) {
-            format!("{}[[length({}) + 1L - {}]]", exp_str, exp_str, offset)
-        } else {
-            let (val_str, _) = val.to_simple_r(cont);
+        };
+        let res = match (from_the_end, members.as_slice()) {
+            (Some(offset), _) if simple => format!("{exp_str}[[length({exp_str}){offset}]]"),
+            // The array is computed once.
+            (Some(offset), _) => format!("(function(x) x[[length(x){offset}]])({exp_str})"),
             // `v[1:3]` / `v[mask]` select a sub-vector: single bracket
             // (`v[[1:3]]` would index recursively in R).
-            let selects_subvector = matches!(reduce_type(cont, &typing(cont, exp).value), Type::Vec(..))
-                && matches!(val.get_members_if_array().as_deref(), Some([m])
-                    if !matches!(m, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. })
-                        && matches!(reduce_type(cont, &typing(cont, m).value), Type::Vec(..)));
-            if selects_subvector {
-                format!("{}[{}]", exp_str, val_str)
-            } else {
-                format!("{}[[{}]]", exp_str, val_str)
+            (None, [member]) if is_array && !index.double && index.is_vector(cont) => {
+                format!("{exp_str}[{member}]")
             }
+            // An array of arrays is not an R matrix: one `[[` per dimension.
+            (None, members) if is_array => members.iter().fold(exp_str, |place, m| format!("{place}[[{m}]]")),
+            (None, members) => format!("{exp_str}[[{}]]", members.join(", ")),
         };
         (res, cont.clone())
     }
@@ -2347,6 +2353,9 @@ impl Lang {
         else {
             unreachable!("to_r_assign: called on a non-matching expression")
         };
+        if let Some(indexing::Write::As(assign) | indexing::Write::Element(assign)) = indexing::write(cont, var, exp) {
+            return assign.to_r(cont);
+        }
         Translatable::from(cont.clone()).to_r(var).add(" <- ").to_r(exp).into()
     }
 
