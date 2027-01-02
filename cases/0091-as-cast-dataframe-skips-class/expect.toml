@@ -1,7 +1,5 @@
-# the cast must go through as.Sales (sets the S3 class) so UFCS dispatch on Sales works
+# the cast must set the S3 class so UFCS dispatch on Sales works: `typr_as_Sales`
+# is the internal name of `as.Sales`
 [[rule]]
 file = "R/main.R"
-must_contain = "as.Sales(raw)"
-[[rule]]
-file = "R/main.R"
-must_not_contain = "validate_Sales(raw)"
+must_contain = "typr_as_Sales()"

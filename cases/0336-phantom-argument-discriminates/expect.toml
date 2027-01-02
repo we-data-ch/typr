@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "No signature of function 'show_patient'"
+[[rule]]
+file = "@run"
+must_not_contain = "not yet implemented"

@@ -1,0 +1,4 @@
+opaque PatientId <- int;
+let show <- fn(pid: PatientId): char { "pid" };
+let pid <- 42 as! PatientId;
+print(show(pid));

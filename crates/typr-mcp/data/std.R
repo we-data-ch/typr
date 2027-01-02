@@ -306,8 +306,13 @@ cat.default <- function(...) {
 # project. Argument order below mirrors each `.ty` signature (see
 # configs/std/default.ty / file.ty / system.ty), which already matches base
 # R's own argument order in every case.
-nchar.default      <- function(a, ...) base::nchar(a, ...)
-sd.default         <- function(a, ...) base::sd(a, ...)
+# `nchar` is an internal generic: on a value that still has a class it would
+# dispatch back to `nchar.default`, forever.
+nchar.default      <- function(a, ...) base::nchar(unclass(a), ...)
+sd.default         <- function(a, ...) stats::sd(a, ...)
+# `stats` has a `median.default` for its own generic only. `stats::median(a)`
+# would dispatch back here.
+median.default     <- function(a, ...) utils::getS3method("median", "default", envir = asNamespace("stats"))(a, ...)
 substr.default     <- function(a, b, e, ...) base::substr(a, b, e)
 sub.default        <- function(a, b, c, ...) base::sub(a, b, c, ...)
 gsub.default       <- function(a, b, c, ...) base::gsub(a, b, c, ...)
@@ -416,7 +421,11 @@ print.Number    <- function(x, ...) { cat(unclass(x), fill = TRUE); invisible(x)
 # into `NA` with a warning, which would break that invariant, so the arithmetic
 # of `Integer` is checked here. An `NA` in the result that was in neither operand
 # can only come from an overflow. Other warnings (recycling...) are re-signalled.
+#
+# `/` always gives a `num`: the `Integer` class of the operands must not stay on
+# the quotient, or it would be dispatched and validated as an `int`.
 Ops.Integer <- function(e1, e2) {
+  if (.Generic == "/") return(struct(unclass(e1) / unclass(e2), c("Number", "numeric", "Any")))
   if (!(.Generic %in% c("+", "-", "*"))) return(NextMethod())
   warns <- list()
   r <- withCallingHandlers(
@@ -502,13 +511,16 @@ apply.typed_vec <- function(X, FUN, ...) {
 
 vec_apply <- function(f, ...) {
   args <- list(...)
+  # An operator (`+`) finds its methods from where it is called.
+  caller <- parent.frame()
   
   # Normalisation en typed_vec
   args <- lapply(args, function(x) {
     if (!inherits(x, "typed_vec")) typed_vec(x) else x
   })
 
-  lengths <- vapply(args, length, integer(1))
+  # lambda wrapper: see `to_native.typed_vec`, `length.typed_vec` is not found otherwise
+  lengths <- vapply(args, function(x) length(x), integer(1))
   n <- max(lengths)
 
   if (any(lengths == 0)) {
@@ -527,7 +539,7 @@ vec_apply <- function(f, ...) {
   results <- vector("list", n)
   for (i in seq_len(n)) {
     elements <- lapply(recycled, `[[`, i)
-    results[[i]] <- do.call(f, elements)
+    results[[i]] <- do.call(f, elements, envir = caller)
   }
 
   # Si tous les résultats sont des typed_vec, on les combine
@@ -556,7 +568,7 @@ vec_apply_fun <- function(fun_vec, ...) {
     if (!inherits(x, "typed_vec")) typed_vec(x) else x
   })
 
-  lengths <- c(length(fun_vec), vapply(args, length, integer(1)))
+  lengths <- c(length(fun_vec), vapply(args, function(x) length(x), integer(1)))
   n <- max(lengths)
 
   if (any(lengths == 0)) return(typed_vec(dim = 0))

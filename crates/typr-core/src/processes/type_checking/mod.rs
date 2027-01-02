@@ -341,7 +341,14 @@ fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
     // <- Meters;` when `Meters` lives in an unimported module) would
     // otherwise register silently — `Meters` reduces to `Any` wherever
     // it's later used, with no diagnostic at all. Surface it here.
-    errors.extend(let_expression::collect_undefined_aliases(context, typ));
+    // The type may mention itself (`type Tree <- .Leaf | .Node(list{l: Tree})`).
+    errors.extend(let_expression::collect_undefined_aliases(&new_context, typ));
+    if !recursion_has_base_case(&effective_var.get_name(), typ) {
+        errors.push(TypRError::Type(TypeError::EndlessRecursiveType(
+            effective_var.get_name(),
+            h.clone(),
+        )));
+    }
 
     errors.extend(validate_named_constructors(context, typ));
     errors.extend(type_arithmetic::validate_operator_kinds(context, typ));
@@ -396,6 +403,35 @@ fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
     };
 
     TypeContext::new(builder::unknown_function_type(), final_lang, final_context).with_errors(errors)
+}
+
+/// Can a value of `typ`, declared under `name`, be built in a finite number of
+/// steps? `type Nat <- .Zero | .Succ(Nat)` has `.Zero`; `type Bad <- .Succ(Bad)`
+/// and `type Bad <- Bad` have nothing to start from.
+fn recursion_has_base_case(name: &str, typ: &Type) -> bool {
+    /// `name` outside of a tag, a record, an array or a function: expanding the
+    /// type would give the type itself.
+    fn is_bare(name: &str, typ: &Type) -> bool {
+        match typ {
+            Type::Alias(other, _, _, _) => other == name,
+            Type::Operator(_, a, b, _) => is_bare(name, a) || is_bare(name, b),
+            Type::Refined(inner, _, _) | Type::Exact(inner, _) => is_bare(name, inner),
+            _ => false,
+        }
+    }
+    fn can_build(name: &str, typ: &Type) -> bool {
+        match typ {
+            Type::Alias(other, _, _, _) => other != name,
+            Type::Operator(TypeOperator::Union, a, b, _) => can_build(name, a) || can_build(name, b),
+            Type::Operator(_, a, b, _) => can_build(name, a) && can_build(name, b),
+            Type::Tag(_, inner, _) | Type::Refined(inner, _, _) | Type::Exact(inner, _) => can_build(name, inner),
+            Type::Record(fields, _) => fields.iter().all(|f| can_build(name, &f.get_type())),
+            Type::Tuple(types, _) => types.iter().all(|t| can_build(name, t)),
+            // An array may be empty, and a function or a method is not run.
+            _ => true,
+        }
+    }
+    !is_bare(name, typ) && can_build(name, typ)
 }
 
 #[inline(never)]
@@ -852,9 +888,15 @@ pub fn match_types_to_generic(ctx: &Context, type1: &Type, type2: &Type) -> Opti
     }
     // Fall back to reduced types (handles cases where aliases must be expanded
     // to discover compatibility, e.g. opaque aliases vs primitives).
-    let type1 = reduce_type(ctx, type1);
-    let type2 = reduce_type(ctx, type2);
-    get_gen_type(&type1, &type2).and_then(collect)
+    let reduced1 = reduce_type(ctx, type1);
+    let reduced2 = reduce_type(ctx, type2);
+    get_gen_type(&reduced1, &reduced2).and_then(collect).or_else(|| {
+        // A union without generics binds nothing: unification only looks for the
+        // first member with the same tag, and stops at a payload that names the
+        // union itself (`.Node(list{l: Tree, r: Tree})`).
+        let closed_union = matches!(reduced2, Type::Operator(TypeOperator::Union, ..)) && !reduced2.has_generic();
+        (closed_union && type1.is_subtype_raw(type2, ctx)).then(Vec::new)
+    })
 }
 
 /// Do these element types agree well enough to share one element type?
@@ -984,8 +1026,8 @@ pub enum LiteralVerdict {
 /// literal cannot tell: it only describes the first element.
 ///
 /// `None` when this has nothing to add: not an array literal, a scalar element
-/// type (homogeneity already covers it), an element with an error of its own,
-/// or one that needs a runtime check.
+/// type without refinement (homogeneity already covers it), an element with an
+/// error of its own, or one that needs a runtime check.
 pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> Option<LiteralVerdict> {
     use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, Coercion};
 
@@ -995,8 +1037,11 @@ pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> 
     let Type::Vec(kind, _, elem, _) = annotation.reduce(context) else {
         return None;
     };
+    // `[Positive]`: whether an element fits depends on its value, and the
+    // elements of one literal differ in that.
+    let refined = matches!(*elem, Type::Refined(..));
     let is_open_or_scalar = matches!(
-        elem.unrefined(),
+        *elem,
         Type::Any(_)
             | Type::Generic(..)
             | Type::Empty(_)
@@ -1041,14 +1086,19 @@ pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> 
             }
         }
     }
-    decided.then(|| {
-        LiteralVerdict::Fits(Type::vec(
-            kind,
-            builder::integer_type(exprs.len() as i32),
-            (*elem).clone(),
-            exp.get_help_data(),
-        ))
-    })
+    let element = match decided {
+        true => (*elem).clone(),
+        // `[clamp(1), 0 - 2]`: the second element may not be positive. The type
+        // of the first one would hide it, so only the base type is claimed.
+        false if refined => elem.unrefined().clone(),
+        false => return None,
+    };
+    Some(LiteralVerdict::Fits(Type::vec(
+        kind,
+        builder::integer_type(exprs.len() as i32),
+        element,
+        exp.get_help_data(),
+    )))
 }
 
 trait WithLang2 {

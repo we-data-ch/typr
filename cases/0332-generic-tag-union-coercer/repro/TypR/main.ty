@@ -1,0 +1,5 @@
+type Result<T> <- .Ok(T) | .Err(char);
+let is_ok <- fn(res: Result<int>): bool { match res { .Ok(val) => true, .Err(msg) => false } };
+let make <- fn(val: int): Result<int> { .Ok(val) };
+print(is_ok(make(3)));
+print(is_ok(.Ok(3)));

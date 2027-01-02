@@ -6,16 +6,19 @@ use crate::components::language::var::Var;
 use crate::components::language::Lang;
 use crate::components::r#type::alias_type::Alias;
 use crate::components::r#type::type_category::TypeCategory;
+use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
 use crate::processes::parsing::type_token::TypeToken;
 use crate::processes::type_checking::closure_inference::is_operator_interface;
+use crate::processes::type_checking::flatten_operator_union;
 use crate::utils::builder;
 use countmap::CountMap;
 use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::ops::Add;
 use std::sync::Arc;
@@ -27,6 +30,12 @@ use std::fs::File;
 use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
+
+/// `Union0`, `Union1`…: the name the compiler gives to a union written in place.
+pub fn is_generated_union(name: &str) -> bool {
+    name.strip_prefix("Union")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 pub fn same_var_type(element1: &(Var, Type), element2: &(Var, Type)) -> bool {
     (element1.0.get_name() == element2.0.get_name()) && (element1.0.get_type() == element2.0.get_type())
@@ -402,10 +411,79 @@ impl VarType {
         if is_operator_interface(&first) {
             return Some(names.next().unwrap_or(first));
         }
+        if is_generated_union(&first) {
+            return Some(
+                names
+                    .find(|name| !is_generated_union(name))
+                    .or_else(|| self.generic_tag_union(t))
+                    .unwrap_or(first),
+            );
+        }
         Some(first)
     }
 
+    /// The generic union `t` is an instance of: `.Ok(int) | .Err(char)` is a
+    /// `Result<T>`, the class its values carry whatever `T` is.
+    fn generic_tag_union(&self, t: &Type) -> Option<String> {
+        let tags = |typ: &Type| -> Option<BTreeSet<String>> {
+            flatten_operator_union(typ)
+                .into_iter()
+                .map(|member| match member {
+                    Type::Tag(name, _, _) => Some(name),
+                    _ => None,
+                })
+                .collect()
+        };
+        let wanted = tags(t)?;
+        self.aliases
+            .iter()
+            .filter(|(_, typ)| typ.has_generic() && matches!(typ, Type::Operator(TypeOperator::Union, ..)))
+            .find(|(_, typ)| tags(typ).as_ref() == Some(&wanted))
+            .map(|(var, _)| var.get_name())
+    }
+
+    /// The type whose R class `t` dispatches on, when that is not `t` itself: a
+    /// refinement adds nothing to the class of its base, and a union of literals
+    /// of one primitive (`"a" | "b"`) holds plain values of this primitive.
+    fn dispatch_base(&self, t: &Type) -> Option<Type> {
+        match t {
+            Type::Refined(base, _, _) => Some(self.dispatch_base(base).unwrap_or_else(|| (**base).clone())),
+            Type::Operator(TypeOperator::Union, _, _, _) => {
+                let classes: Vec<Type> = flatten_operator_union(t)
+                    .into_iter()
+                    .map(|member| match member {
+                        Type::Integer(_, _) => Some(builder::integer_type_default()),
+                        Type::Number(_, _) => Some(builder::number_type()),
+                        Type::Char(_, _) => Some(builder::character_type_default()),
+                        Type::Boolean(_, _) => Some(builder::boolean_type()),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?;
+                let first = classes.first()?;
+                classes.iter().all(|class| class == first).then(|| first.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The declared name of an opaque type: its values carry it as their class,
+    /// whatever the type arguments (`State<int>` is a `State`). Foreign values
+    /// keep the class R gave them.
+    fn opaque_class(&self, t: &Type) -> Option<String> {
+        let Type::Alias(name, _, _, _) = t else {
+            return None;
+        };
+        (!self.resolves_to_foreign(name) && self.aliases.iter().any(|(v, _)| v.get_name() == *name && v.is_opaque()))
+            .then(|| name.clone())
+    }
+
     pub fn get_class(&self, t: &Type) -> String {
+        if let Some(base) = self.dispatch_base(t) {
+            return self.get_class(&base);
+        }
+        if let Some(name) = self.opaque_class(t) {
+            return format!("'{name}'");
+        }
         let res = match t {
             // `Lovable@A` is transpiled as its bound; the id is type-checker only.
             Type::Bounded(_, bound, _) => return self.get_class(bound),
@@ -591,6 +669,12 @@ impl VarType {
     }
 
     pub fn get_class_unquoted(&self, t: &Type) -> String {
+        if let Some(base) = self.dispatch_base(t) {
+            return self.get_class_unquoted(&base);
+        }
+        if let Some(name) = self.opaque_class(t) {
+            return name;
+        }
         match t {
             // `Lovable@A` is transpiled as its bound; the id is type-checker only.
             Type::Bounded(_, bound, _) => self.get_class_unquoted(bound),

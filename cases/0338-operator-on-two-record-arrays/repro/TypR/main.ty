@@ -1,0 +1,6 @@
+type Interval <- list { lo: num, hi: num };
+let `+` <- fn(left: Interval, right: Interval): Interval { Interval:{ lo = left$lo + right$lo, hi = left$hi + right$hi } };
+let ivs <- [Interval:{ lo = 0.0, hi = 1.0 }, Interval:{ lo = 1.0, hi = 2.0 }];
+let sums <- ivs + ivs;
+print(length(sums) + 70);
+print(sums[2]$hi + 90.0);

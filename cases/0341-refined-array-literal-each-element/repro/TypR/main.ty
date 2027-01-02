@@ -1,0 +1,5 @@
+type Positive <- int & (> 0);
+let clamp <- fn(val: int): Positive { if (val > 0) { val } else { 1 } };
+let good: [Positive] <- [1, 2];
+let both: [Positive] <- [clamp(1), clamp(2)];
+let pos: [Positive] <- [clamp(1), 0 - 2];

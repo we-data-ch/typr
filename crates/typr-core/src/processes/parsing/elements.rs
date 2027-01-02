@@ -1271,18 +1271,45 @@ fn branch_block(s: Span) -> IResult<Span, Lang> {
     .parse(s)
 }
 
-fn if_exp_impl(s: Span) -> IResult<Span, Lang> {
-    let res = (
-        terminated(tag("if"), multispace0),
+fn if_condition(s: Span) -> IResult<Span, Lang> {
+    delimited(
         terminated(tag("("), multispace0),
         parse_elements,
         terminated(tag(")"), multispace0),
+    )
+    .parse(s)
+}
+
+/// `if x > 0 { ... }`: reported as such, then parsed as if the parentheses were
+/// there, instead of dropping the whole statement as an unknown element.
+fn if_without_parentheses(s: Span) -> IResult<Span, Span> {
+    let (rest, keyword) = tag("if").parse(s)?;
+    let (rest, _) = multispace1.parse(rest)?;
+    let (_, _) = (not(char('(')), is_not("{};\n"), char('{')).parse(rest.clone())?;
+    push_parse_error_once(SyntaxError::IfWithoutParentheses(keyword.clone().into()));
+    Ok((rest, keyword))
+}
+
+/// The condition of `if x > 0 {`: the text before the `{`, parsed on its own so
+/// that `x {` is not read as the start of something else.
+fn bare_condition(s: Span) -> IResult<Span, Lang> {
+    let (rest, text) = is_not("{};\n").parse(s)?;
+    let (_, condition) = parse_elements(text)?;
+    Ok((rest, condition))
+}
+
+fn if_exp_impl(s: Span) -> IResult<Span, Lang> {
+    let res = (
+        alt((
+            (terminated(tag("if"), multispace0), if_condition),
+            (if_without_parentheses, bare_condition),
+        )),
         branch_block,
         opt(alt((else_if_exp, else_exp))),
     )
         .parse(s);
     match res {
-        Ok((s, (_if, _op, cond, _cp, exp, els))) => Ok((
+        Ok((s, ((_if, cond), exp, els))) => Ok((
             s,
             Lang::If {
                 condition: Box::new(cond),

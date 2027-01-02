@@ -398,8 +398,17 @@ impl Checker<'_> {
     }
 
     fn check_union(&mut self, typ: &Type, target: &Target, out: &mut Vec<String>) {
+        // The aliases looked through count as being expanded: `type Node <-
+        // list{ next: Node | null }` would be unrolled forever otherwise.
+        let mut seen = self.expanding.clone();
         let mut members = Vec::new();
-        self.flatten_members(typ, &mut HashSet::new(), &mut members);
+        self.flatten_members(typ, &mut seen, &mut members);
+        let outer = std::mem::replace(&mut self.expanding, seen);
+        self.check_members(typ, members, target, out);
+        self.expanding = outer;
+    }
+
+    fn check_members(&mut self, typ: &Type, mut members: Vec<Type>, target: &Target, out: &mut Vec<String>) {
         let has_na = members.iter().any(|m| matches!(m, Type::NA(_)));
         let has_null = members.iter().any(|m| matches!(m, Type::Null(_)));
         members.retain(|m| !matches!(m, Type::NA(_) | Type::Null(_)));

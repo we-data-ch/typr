@@ -53,6 +53,8 @@ pub enum SyntaxError {
     },
     WrongCommentSyntax(HelpData),
     SingleEqualsComparison(HelpData),
+    /// `if x > 0 { ... }`: the condition needs its parentheses, as in R.
+    IfWithoutParentheses(HelpData),
     TupleDestructureArityMismatch {
         expected: usize,
         found: usize,
@@ -109,6 +111,7 @@ impl SyntaxError {
             SyntaxError::MutationTargetNotAssignable(h) => Some(h.clone()),
             SyntaxError::WrongCommentSyntax(h) => Some(h.clone()),
             SyntaxError::SingleEqualsComparison(h) => Some(h.clone()),
+            SyntaxError::IfWithoutParentheses(h) => Some(h.clone()),
             SyntaxError::TupleDestructureArityMismatch { help_data, .. } => Some(help_data.clone()),
             SyntaxError::DetachedBoundSuffix(h) => Some(h.clone()),
             SyntaxError::StructuralBoundSuffix(h) => Some(h.clone()),
@@ -168,6 +171,7 @@ impl SyntaxError {
             SyntaxError::AdjacentTypes(..) => "S025",
             SyntaxError::ClosureBodyNotExpression(..) => "S026",
             SyntaxError::ReservedLetterBinding { .. } => "S027",
+            SyntaxError::IfWithoutParentheses(..) => "S028",
             SyntaxError::WithNode(_, inner) => inner.code(),
         }
     }
@@ -227,6 +231,7 @@ impl SyntaxError {
                     .to_string()
             }
             SyntaxError::WrongCommentSyntax(_) => "TypR comments use `#`, not `//`".to_string(),
+            SyntaxError::IfWithoutParentheses(_) => "The condition of an `if` goes in parentheses".to_string(),
             SyntaxError::SingleEqualsComparison(_) => {
                 "`=` is not a comparison operator — did you mean `==`?".to_string()
             }
@@ -433,6 +438,16 @@ impl ErrorMsg for SyntaxError {
                     .text("TypR comments use `#`, not `//`")
                     .pos_text("Treated as a comment here")
                     .help("Replace `//` with `#` — the rest of the line was ignored as a comment")
+                    .build()
+            }
+            SyntaxError::IfWithoutParentheses(help_data) => {
+                let (file_name, text) = help_data.get_file_data().unwrap_or_else(default_file_data);
+                SingleBuilder::new(file_name, text)
+                    .kind("Syntax error")
+                    .pos((help_data.get_offset(), 2))
+                    .text("The condition of an `if` goes in parentheses")
+                    .pos_text("Here")
+                    .help("Write `if (condition) { ... }`, as in R")
                     .build()
             }
             SyntaxError::SingleEqualsComparison(help_data) => {

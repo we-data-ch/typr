@@ -23,10 +23,11 @@ From strongest (evaluated first) to weakest. Member access and the pipe bind **m
 
 | Rank | Operators | Role |
 |---|---|---|
-| 4 (strongest) | `as!` `in` `\|>` `::` `$` `.` | member access / UFCS, pipe, membership, validating cast |
+| 5 (strongest) | `as!` `in` `\|>` `::` `$` `.` | member access / UFCS, pipe, membership, validating cast |
+| 4 | `%op%` | `%op%` operators, `%%` and `%/%` included |
 | 3 | `*` `/` `%` | multiplicative |
 | 2 | `+` `-` | additive |
-| 1 (weakest) | `and` `or` `==` `!=` `<=` `>=` `<` `>` `&&` `\|\|` `&` `\|` `%op%` | comparison, logical, custom operators |
+| 1 (weakest) | `and` `or` `==` `!=` `<=` `>=` `<` `>` `&&` `\|\|` `&` `\|` | comparison, logical |
 
 Only infix operators have a precedence. `<-`, `->`, `=`, `...` and `;` never take part in a binary expression, so they appear in the tables below and not here.
 
@@ -122,7 +123,8 @@ let h <- inc >> double;     # in R: `%>>%`(inc, double)
   so `x>-1` keeps its meaning.
 - `=>`, `|>`, `//` and `/*` are reserved.
 - `` `>>` `` and `` `%>>%` `` are the same name.
-- All custom operators have the weakest precedence and associate to the left.
+- As in R, custom operators (`%%` and `%/%` included) bind tighter than `*` and `/`, and associate
+  to the left: `7 %% 2 + 2000` is `2001`.
 - Two overloads on function types are refused (T077), so a project has only one `>=>`.
 
 ---

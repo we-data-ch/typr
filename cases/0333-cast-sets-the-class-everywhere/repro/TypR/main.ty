@@ -1,0 +1,8 @@
+type Sale <- list { price: num, qty: num };
+let revenue <- fn(sale: Sale): num { sale$price * sale$qty };
+let raw: Any <- R { list(price = 1002, qty = 3) };
+let sale: Sale <- raw as! Sale;
+print(revenue(sale));
+let read_sale <- fn(rw: Any): Sale { rw as! Sale };
+print(revenue(read_sale(raw)) + 1.0);
+print(revenue(raw as! Sale) + 2.0);

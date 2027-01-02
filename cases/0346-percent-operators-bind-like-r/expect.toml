@@ -1,0 +1,24 @@
+[[rule]]
+file = "@run"
+must_contain = "2001"
+[[rule]]
+file = "@run"
+must_contain = "3006"
+[[rule]]
+file = "@run"
+must_contain = "3000"
+[[rule]]
+file = "@run"
+must_contain = "4001"
+[[rule]]
+file = "@run"
+must_contain = "5123"
+[[rule]]
+file = "@run"
+must_contain = "6004"
+[[rule]]
+file = "@run"
+must_contain = "TRUE"
+[[rule]]
+file = "@run"
+must_not_contain = "failed"

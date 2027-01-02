@@ -12,8 +12,8 @@
 }) |>
   typr_as_Generic()
 
-#' @method pos default
-`pos.default` <- (function(x) {
+#' @method pos integer
+`pos.integer` <- (function(x) {
   {
     x
   } |>

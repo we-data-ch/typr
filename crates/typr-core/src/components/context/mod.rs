@@ -17,12 +17,14 @@ use crate::components::language::Lang;
 use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::kind::Kind;
 use crate::components::r#type::refinement::{RefinementObligation, RefinementSet};
+use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::vector_type::ConstructorCategory;
 use crate::components::r#type::Type;
 use crate::processes::type_checking::closure_inference::{is_bounded_function, is_operator_interface, OpenClosure};
-use crate::processes::type_checking::definitions::Definition;
+use crate::processes::type_checking::definitions::{self, Definition};
 use crate::processes::type_checking::facets;
+use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::match_types_to_generic;
 use crate::processes::type_checking::signature_normalization;
 use crate::processes::type_checking::type_comparison::reduce_type;
@@ -45,6 +47,14 @@ fn is_anonymous_record_name(name: &str) -> bool {
     name.strip_prefix("Record")
         .map(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or(false)
+}
+
+/// Is `typ` a union whose members are all tags?
+fn is_tag_union(typ: &Type) -> bool {
+    matches!(typ, Type::Operator(TypeOperator::Union, _, _, _))
+        && flatten_operator_union(typ)
+            .iter()
+            .all(|member| matches!(member, Type::Tag(..)))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1048,9 +1058,15 @@ impl Context {
             // fixed runtime class — there's no monomorphization, so a static
             // `as.Animator` cast can't be generated. Without this, get_class
             // panics trying to render `%T` as an R class name.
-            .filter(|(_, typ)| !typ.has_generic())
+            // A generic union (`type Result<T> <- .Ok(T) | .Err(char)`) is the
+            // exception: its class does not depend on `T`.
+            .filter(|(_, typ)| !typ.has_generic() || is_tag_union(typ))
             .map(|(var, typ)| (typ, var.get_name()))
             .map(|(typ, name)| {
+                if typ.has_generic() {
+                    let public = self.public_coercer(&name);
+                    return format!("typr_as_{name} <- function(x) x |> struct(c('{name}', 'Any')){public}");
+                }
                 let name0 = if ["Integer", "Character", "Boolean", "Number"].iter().any(|x| name == *x) {
                     format!("'{}', ", name)
                 } else {
@@ -1193,6 +1209,39 @@ impl Context {
             })
             .cloned()
             .collect()
+    }
+
+    /// The `UseMethod` stub of `name`, as written in `generic_functions.R`.
+    ///
+    /// `UseMethod` needs a first argument. When the first parameter has a default
+    /// value, a call may leave it out: there is nothing to dispatch on, so the
+    /// stub dispatches on the class of the one definition that has this default.
+    /// The method still receives the call as written, and applies its default.
+    pub fn dispatch_stub(&self, name: &str) -> String {
+        let bare = name.replace('`', "");
+        let mut with_default = self
+            .typing_context
+            .variables()
+            .filter(|(var, typ)| var.get_name().replace('`', "") == bare && typ.is_function())
+            .filter_map(|(var, typ)| match typ {
+                Type::Function(params, _, _) if params.first().is_some_and(|p| p.has_default()) => {
+                    let types: Vec<Type> = params.iter().map(|p| p.get_type()).collect();
+                    Some(match definitions::unique_name_for(self, &bare, &types) {
+                        Some(unique) => format!("`{unique}`(...)"),
+                        None => format!(
+                            "UseMethod('{bare}', structure(0, class = '{}'))",
+                            self.get_class_unquoted(&var.get_type())
+                        ),
+                    })
+                }
+                _ => None,
+            });
+        match (with_default.next(), with_default.next()) {
+            (Some(call), None) => {
+                format!("{name} <- function(x, ...) if (missing(x)) {call} else UseMethod('{bare}', x)")
+            }
+            _ => format!("{name} <- function(x, ...) UseMethod('{bare}', x)"),
+        }
     }
 
     /// Will `generic_functions.R` carry a `UseMethod` stub for `name`?

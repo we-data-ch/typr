@@ -1,0 +1,8 @@
+title = "`+` on two arrays of records is the lifted `+` of the record"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "perso"
+checked = false
+test = false

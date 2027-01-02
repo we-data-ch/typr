@@ -1,0 +1,2 @@
+type Bad <- .Succ(Bad);
+type Loop <- Loop;

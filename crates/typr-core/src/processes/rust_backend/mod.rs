@@ -1505,8 +1505,9 @@ impl Emitter {
         let (vec_l, vec_r) = (matches!(lt, IrType::Vector(_)), matches!(rt, IrType::Vector(_)));
         let (le, re) = (elem_of(&lt), elem_of(&rt));
         let numeric = |t: &IrType| matches!(t, IrType::Int | IrType::Num);
-        // `int` and `num` mix: the integer is widened, as R does.
-        let operand_ty = if numeric(&le) && numeric(&re) && le != re {
+        // `int` and `num` mix: the integer is widened, as R does. So are both
+        // operands of `/`: `7 / 2` is `3.5`, not Rust's `3`.
+        let operand_ty = if numeric(&le) && numeric(&re) && (le != re || op == BinOp::Div) {
             IrType::Num
         } else {
             le.clone()

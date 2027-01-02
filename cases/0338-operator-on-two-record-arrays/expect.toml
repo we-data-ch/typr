@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "72"
+[[rule]]
+file = "@run"
+must_contain = "94"
+[[rule]]
+file = "@run"
+must_not_contain = "failed"

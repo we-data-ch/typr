@@ -1,0 +1,8 @@
+type Predictor<A, B> <- interface { predict: (Self, A) -> B };
+type Line <- list { slope: num, icpt: num };
+type Const <- list { val: num };
+let predict <- fn(mod: Line, xval: num): num { mod$slope * xval + mod$icpt };
+let predict <- fn(mod: Const, xval: num): num { mod$val };
+let evaluate <- fn(mod: Predictor<num, num>, xval: num): num { predict(mod, xval) };
+print(evaluate(Line:{ slope: 2.0, icpt: 1001.0 }, 3.0));
+print(evaluate(Const:{ val: 2009.0 }, 3.0));

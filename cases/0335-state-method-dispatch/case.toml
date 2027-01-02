@@ -1,0 +1,8 @@
+title = "A function on State<int> is a method of State"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "perso"
+checked = false
+test = false

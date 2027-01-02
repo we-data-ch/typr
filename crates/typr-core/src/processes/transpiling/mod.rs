@@ -4,6 +4,7 @@ pub mod translatable;
 pub mod validators;
 
 use crate::components::context::config::Environment;
+use crate::components::context::vartype::is_generated_union;
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
 use crate::components::language::argument_value::ArgumentValue;
@@ -27,6 +28,7 @@ use crate::processes::type_checking::closure_inference;
 use crate::processes::type_checking::definitions;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
+use crate::processes::type_checking::function_application::arrange_named_arguments;
 use crate::processes::type_checking::function_application::array_of_functions;
 use crate::processes::type_checking::function_application::chosen_parameters;
 use crate::processes::type_checking::resolve_module_member_type;
@@ -440,6 +442,47 @@ fn retag_fn(typ: &Type, cont: &Context) -> Option<String> {
     (name != "identity" && name != "typr_as_Generic").then(|| name.to_string())
 }
 
+/// The `typr_as_T()` that `as! T` applies after validation. `validate_T` only
+/// checks: a value that comes from R has no TypR class yet, and S3 would find no
+/// method for it. `None` when `T` dispatches on the class R already gives.
+fn cast_label(type_name: &str, cont: &Context) -> Option<String> {
+    let alias = Type::Alias(type_name.to_string(), vec![], false, HelpData::default());
+    let labelled = match reduce_type(cont, &alias) {
+        Type::Record(_, _) | Type::Alias(_, _, _, _) | Type::Vec(VecType::DataFrame, _, _, _) => true,
+        ref typ @ Type::Vec(ref vec_type, _, _, _) => !vec_type.is_vector() && cont.atomic_array_elem(typ).is_none(),
+        typ => facets::record_facet(cont, &typ).is_some(),
+    };
+    let annotation = cont.get_type_anotation(&alias);
+    (labelled && annotation != "identity()").then_some(annotation)
+}
+
+/// The classes R gives to the bare values of a union that holds primitives
+/// (`int | null`). No value carries the class of the union itself.
+fn bare_member_classes(typ: &Type, cont: &Context) -> Vec<&'static str> {
+    let reduced = reduce_type(cont, typ);
+    if !matches!(reduced, Type::Operator(TypeOperator::Union, _, _, _)) {
+        return Vec::new();
+    }
+    let mut classes: Vec<&'static str> = flatten_operator_union(&reduced)
+        .iter()
+        .filter_map(|member| match member {
+            Type::Refined(base, _, _) => Some((**base).clone()),
+            other => Some(other.clone()),
+        })
+        .filter_map(|member| match member {
+            Type::Integer(_, _) => Some("integer"),
+            Type::Number(_, _) => Some("numeric"),
+            Type::Char(_, _) => Some("character"),
+            Type::Boolean(_, _) | Type::NA(_) => Some("logical"),
+            Type::Null(_) => Some("NULL"),
+            _ => None,
+        })
+        .collect();
+    classes.sort_unstable();
+    classes.dedup();
+    classes
+}
+
 /// Rule 2: the R function returns a value typed by a type variable of its signature that this call
 /// site instantiates with a tagged type (an alias): put the tag, and so the validator, back.
 fn retag_native_result(call: String, declared: &Type, instantiated: &Type, cont: &Context) -> String {
@@ -662,9 +705,11 @@ fn array_supertype_class_str(name: &str, typ: &Type, cont: &Context) -> String {
 /// `tag_name`. Used by the `Lang::Tag` literal to enrich its runtime class
 /// with the union name (canonical representation, see
 /// `validation_variant_d_union.md` §2). Returns `None` for standalone tags
-/// (no declared union).
+/// (no declared union). A union the program names is preferred to the
+/// `Union0` the compiler makes for an unnamed one: methods are registered
+/// under the declared name.
 fn find_union_for_tag(tag_name: &str, cont: &Context) -> Option<String> {
-    cont.aliases().find_map(|(var, typ)| {
+    let mut names = cont.aliases().filter_map(|(var, typ)| {
         let is_union = matches!(
             typ,
             Type::Operator(crate::components::r#type::type_operator::TypeOperator::Union, _, _, _)
@@ -675,12 +720,13 @@ fn find_union_for_tag(tag_name: &str, cont: &Context) -> Option<String> {
         let declares_tag = flatten_operator_union(typ)
             .iter()
             .any(|m| matches!(m, Type::Tag(n, _, _) if n == tag_name));
-        if declares_tag {
-            Some(var.get_name())
-        } else {
-            None
-        }
-    })
+        declares_tag.then(|| var.get_name())
+    });
+    let first = names.next()?;
+    if !is_generated_union(&first) {
+        return Some(first);
+    }
+    Some(names.find(|name| !is_generated_union(name)).unwrap_or(first))
 }
 
 /// Build the structural body-validation block for a tag's payload, shared by
@@ -1412,6 +1458,8 @@ impl Lang {
                 return ControlFlow::Break(retyped.to_r(cont));
             }
             let var = Var::try_from(exp.clone()).unwrap();
+            let arranged = arrange_named_arguments(cont, &var, vals).and_then(Result::ok);
+            let vals = arranged.as_ref().map_or(vals, |a| &a.values);
 
             // `fs(10)` on an array of functions (rfcs/0000-call-array-of-functions.md).
             if cont.get_functions_from_name(&var.get_name()).is_empty() {
@@ -1464,6 +1512,29 @@ impl Lang {
             };
             let new_vals = match &fn_t_opt {
                 Some(fn_t) => name_function_arguments(&cont1, vals, new_vals, &fn_t.get_param_types()),
+                None => new_vals,
+            };
+            // A parameter left out keeps the default of its definition; the ones
+            // after it are then passed by name.
+            let first_is_given = arranged.as_ref().is_none_or(|a| a.given[0].1);
+            let new_vals = match &arranged {
+                Some(a) => {
+                    let gap = a.given.iter().position(|(_, given)| !given).unwrap_or(a.given.len());
+                    new_vals
+                        .into_iter()
+                        .zip(a.given.iter())
+                        .enumerate()
+                        .filter(|(_, (_, (_, given)))| *given)
+                        .map(|(i, (value, (name, _)))| match i < gap {
+                            true => value,
+                            false => Lang::KeyValue {
+                                key: name.clone(),
+                                help_data: value.get_help_data(),
+                                value: Box::new(value),
+                            },
+                        })
+                        .collect()
+                }
                 None => new_vals,
             };
             let cont1_fallback = cont1.clone();
@@ -1535,7 +1606,7 @@ impl Lang {
                             Type::Any(_) => format!("{}.default", new_name),
                             ty => format!("{}.{}", new_name, cont1.get_class_unquoted(&ty)),
                         };
-                        let cast = matches!(var.get_type(), Type::Empty(_))
+                        let cast = (first_is_given && matches!(var.get_type(), Type::Empty(_)))
                             .then(|| dispatch_cast(&var, vals, &cont1))
                             .flatten();
                         let forced_name = chosen_definition(&cont1, &var, vals).unwrap_or(forced_name);
@@ -2014,6 +2085,21 @@ impl Lang {
                                 );
                             }
                         }
+                        if unique_name.is_none() {
+                            let bare = new_name.trim_matches('`');
+                            if let Some(base) = bare.strip_suffix(&format!(".{}", suffix)) {
+                                for class in bare_member_classes(&related_type, cont) {
+                                    if class == suffix || definitions::has_method(cont, base, class) {
+                                        continue;
+                                    }
+                                    let tag = match cont.get_environment() {
+                                        Environment::Project => format!("#' @method {} {}\n", base, class),
+                                        _ => "".to_string(),
+                                    };
+                                    code = format!("{}\n{}`{}.{}` <- {}", code, tag, base, class, new_name);
+                                }
+                            }
+                        }
                         (code, new_name.clone())
                     }
                 }
@@ -2021,7 +2107,14 @@ impl Lang {
             .unwrap_or((format!("{} <- {}", new_name, body_str), new_name));
         let code = if !ttype.is_empty() {
             let type_annotation = new_cont.get_type_anotation(ttype);
-            format!("{} |> {}\n", r_code, type_annotation)
+            // `as! T` already applies it.
+            let already_applied = matches!(body.as_ref(), Lang::ValidatingCast { literal_type: None, type_name, .. }
+                if cast_label(type_name, cont).as_ref() == Some(&type_annotation));
+            if already_applied {
+                format!("{}\n", r_code)
+            } else {
+                format!("{} |> {}\n", r_code, type_annotation)
+            }
         } else {
             r_code + "\n"
         };
@@ -3596,7 +3689,14 @@ impl Lang {
             // `Context::get_type_anotations`) registered for it at
             // typing time, instead of a named `validate_<name>`.
             Some(t) => (format!("{} |> {}", expr_r, cont.get_type_anotation(t)), cont.clone()),
-            None => (format!("validate_{}({})", type_name, expr_r), cont.clone()),
+            None => {
+                let validated = format!("validate_{}({})", type_name, expr_r);
+                let code = match cast_label(type_name, cont) {
+                    Some(label) => format!("{validated} |> {label}"),
+                    None => validated,
+                };
+                (code, cont.clone())
+            }
         }
     }
 }

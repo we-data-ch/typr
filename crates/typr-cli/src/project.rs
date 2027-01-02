@@ -428,13 +428,7 @@ pub fn debug_file(path: &Path, opts: DebugOptions) {
                 .iter()
                 .map(|(var, _)| var.get_name())
                 .filter(|x| !x.contains("<-"))
-                .map(|fn_name| {
-                    format!(
-                        "{} <- function(x, ...) UseMethod('{}', x)",
-                        fn_name,
-                        fn_name.replace('`', "")
-                    )
-                })
+                .map(|fn_name| final_context.dispatch_stub(&fn_name))
                 .collect::<Vec<_>>()
                 .join("\n");
 
@@ -617,12 +611,7 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
                 ""
             }
             .to_string();
-            format!(
-                "{}{} <- function(x, ...) UseMethod('{}', x)",
-                export,
-                fn_name,
-                fn_name.replace("`", "")
-            )
+            format!("{}{}", export, context.dispatch_stub(&fn_name))
         })
         .collect::<Vec<_>>()
         .join("\n");

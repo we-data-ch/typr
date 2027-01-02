@@ -82,6 +82,14 @@ fn colliding<'a>(context: &'a Context, name: &str, scope: usize) -> Vec<&'a Defi
         .collect()
 }
 
+/// Whether a definition of `name` is emitted as the method `name.class`.
+pub fn has_method(context: &Context, name: &str, class: &str) -> bool {
+    context
+        .definitions
+        .iter()
+        .any(|d| d.name == name && classes(context, d).first().is_some_and(|c| c == class))
+}
+
 /// Whether calls to `name` must name the definition they chose.
 pub fn has_collision(context: &Context, name: &str) -> bool {
     context

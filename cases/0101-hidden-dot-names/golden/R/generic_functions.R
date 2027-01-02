@@ -31,6 +31,8 @@ compare <- function(x, ...) UseMethod('compare', x)
 #' @export
 contains <- function(x, ...) UseMethod('contains', x)
 #' @export
+cor <- function(x, ...) UseMethod('cor', x)
+#' @export
 cvec <- function(x, ...) UseMethod('cvec', x)
 #' @export
 derive <- function(x, ...) UseMethod('derive', x)
@@ -95,6 +97,8 @@ map <- function(x, ...) UseMethod('map', x)
 #' @export
 max <- function(x, ...) UseMethod('max', x)
 #' @export
+median <- function(x, ...) UseMethod('median', x)
+#' @export
 merge <- function(x, ...) UseMethod('merge', x)
 #' @export
 min <- function(x, ...) UseMethod('min', x)
@@ -133,6 +137,8 @@ rowSums <- function(x, ...) UseMethod('rowSums', x)
 #' @export
 rownames <- function(x, ...) UseMethod('rownames', x)
 #' @export
+sd <- function(x, ...) UseMethod('sd', x)
+#' @export
 seq <- function(x, ...) UseMethod('seq', x)
 #' @export
 set <- function(x, ...) UseMethod('set', x)
@@ -169,6 +175,8 @@ unwrap_or <- function(x, ...) UseMethod('unwrap_or', x)
 #' @export
 update <- function(x, ...) UseMethod('update', x)
 #' @export
+var <- function(x, ...) UseMethod('var', x)
+#' @export
 version <- function(x, ...) UseMethod('version', x)
 
 # ---- Generated `.default` fallbacks (see r_name_lint.rs) ----
@@ -181,6 +189,9 @@ colSums.default <- function(...) base::colSums(...)
 # `colnames` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'colnames'").
 colnames.default <- function(...) base::colnames(...)
+# `cor` is not S3-generic in `stats`: without this, the stub above
+# would strand it ("no applicable method for 'cor'").
+cor.default <- function(...) stats::cor(...)
 # `getOption` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'getOption'").
 getOption.default <- function(...) base::getOption(...)
@@ -202,3 +213,6 @@ rowSums.default <- function(...) base::rowSums(...)
 # `rownames` is not S3-generic in `base`: without this, the stub above
 # would strand it ("no applicable method for 'rownames'").
 rownames.default <- function(...) base::rownames(...)
+# `var` is not S3-generic in `stats`: without this, the stub above
+# would strand it ("no applicable method for 'var'").
+var.default <- function(...) stats::var(...)

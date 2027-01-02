@@ -175,6 +175,8 @@ pub enum TypeError {
     /// An exported overload R cannot tell from another one —
     /// `(name, earlier_types, types, position)`.
     IndistinguishableExport(String, Vec<Type>, Vec<Type>, HelpData),
+    /// A recursive type no value can be built for (`type Bad <- .Succ(Bad)`).
+    EndlessRecursiveType(String, HelpData),
     /// An array literal of functions with different signatures —
     /// `(first_signature, other_signature, position)`. Shares its code with
     /// `WrongExpression`, which reports the other mixed array literals.
@@ -340,6 +342,7 @@ impl TypeError {
             TypeError::UntypedFunctionArity(_, _, _, h) => Some(h.clone()),
             TypeError::FunctionArrayMismatch(_, _, _, _, h) => Some(h.clone()),
             TypeError::OpenClosureNote(_, h) | TypeError::OpenClosureExported(_, _, h) => Some(h.clone()),
+            TypeError::EndlessRecursiveType(_, h) => Some(h.clone()),
             TypeError::DuplicateDefinition(_, _, _, h) | TypeError::IndistinguishableExport(_, _, _, h) => {
                 Some(h.clone())
             }
@@ -431,6 +434,7 @@ impl TypeError {
             TypeError::OpenClosureExported(..) => "T090",
             TypeError::DuplicateDefinition(..) => "T091",
             TypeError::IndistinguishableExport(..) => "T092",
+            TypeError::EndlessRecursiveType(..) => "T093",
         }
     }
 
@@ -692,6 +696,7 @@ impl TypeError {
             TypeError::OpenClosureNote(message, _) => message.clone(),
             TypeError::OpenClosureExported(name, parameter, _) => open_closure_exported_text(name, parameter),
             TypeError::DuplicateDefinition(name, types, earlier, _) => duplicate_definition_text(name, types, earlier),
+            TypeError::EndlessRecursiveType(name, _) => endless_recursive_type_text(name),
             TypeError::IndistinguishableExport(name, earlier, types, _) => {
                 indistinguishable_export_text(name, earlier, types)
             }
@@ -1396,9 +1401,10 @@ impl ErrorMsg for TypeError {
                         args_pretty
                     ))
                     .help(format!(
-                        "'{}' exists but none of its signature(s) accepts these arguments:\n    {}",
+                        "'{}' exists but none of its signature(s) accepts these arguments:\n    {}{}",
                         name,
-                        signatures.join("\n    ")
+                        signatures.join("\n    "),
+                        mixed_numbers_hint(&name, &arg_types)
                     ))
                     .build()
             }
@@ -1429,6 +1435,17 @@ impl ErrorMsg for TypeError {
                     .text(duplicate_definition_text(&name, &types, &earlier))
                     .pos_text("Defined again here")
                     .help("declare `opaque Name <- ...;` to make a distinct type")
+                    .build()
+            }
+            TypeError::EndlessRecursiveType(name, help_data) => {
+                let (file_data, pos) = safe_file_pos(&help_data, name.len());
+                SingleBuilder::new(file_data.0, file_data.1)
+                    .pos(pos)
+                    .text(endless_recursive_type_text(&name))
+                    .pos_text("Defined here")
+                    .help(format!(
+                        "Add a variant that does not contain `{name}`, such as `.Leaf` or `null`"
+                    ))
                     .build()
             }
             TypeError::IndistinguishableExport(name, earlier, types, help_data) => {
@@ -1765,6 +1782,23 @@ fn duplicate_definition_text(name: &str, types: &[Type], earlier: &[Type]) -> St
         text.push_str(&format!(" `{new}` and `{old}` are the same types."));
     }
     text
+}
+
+/// `quantity * price` with an `int` and a `num`: R converts on its own, TypR
+/// asks for it.
+fn mixed_numbers_hint(name: &str, arguments: &[Type]) -> &'static str {
+    let mixed = matches!(
+        arguments,
+        [Type::Integer(..), Type::Number(..)] | [Type::Number(..), Type::Integer(..)]
+    );
+    match mixed && name.starts_with('`') {
+        true => "\n`int` and `num` do not mix: convert the `int` with `as_numeric(...)`",
+        false => "",
+    }
+}
+
+fn endless_recursive_type_text(name: &str) -> String {
+    format!("No value of type `{name}` can be built: every case contains another `{name}`.")
 }
 
 fn indistinguishable_export_text(name: &str, earlier: &[Type], types: &[Type]) -> String {

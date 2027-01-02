@@ -3,6 +3,7 @@ use crate::components::r#type::argument_type::ArgumentType;
 use crate::components::r#type::type_operator::TypeOperator;
 use crate::components::r#type::type_system::TypeSystem;
 use crate::components::r#type::Type;
+use crate::processes::type_checking::signature_normalization::rewrite;
 use crate::processes::type_checking::type_comparison;
 use crate::utils::builder;
 use std::collections::HashSet;
@@ -37,7 +38,12 @@ pub fn type_substitution(type_: &Type, substitutions: &[(Type, Type)]) -> Type {
     match type_ {
         // Generic type substitution
         Type::Generic(_, _) => {
-            if let Some((_, replacement)) = substitutions.iter().find(|(gen_name, _)| gen_name == type_) {
+            // The generic of that name first: `PartialEq` deems any two generics
+            // equal, so `Pair<A, B>` would give `A`'s type to `B`.
+            let exact = substitutions.iter().find(|(key, _)| same_generic_key(key, type_));
+            if let Some((_, replacement)) =
+                exact.or_else(|| substitutions.iter().find(|(gen_name, _)| gen_name == type_))
+            {
                 replacement.clone()
             } else {
                 type_.clone()
@@ -138,6 +144,24 @@ pub fn type_substitution(type_: &Type, substitutions: &[(Type, Type)]) -> Type {
                         arg_type.3,
                         arg_type.4.clone(),
                     )
+                })
+                .collect(),
+            h.clone(),
+        ),
+
+        // Interface methods. `Self` is the receiver, and a method may have
+        // generics of its own: only the generics named here are replaced.
+        Type::Interface(methods, h) => Type::Interface(
+            methods
+                .iter()
+                .map(|method| {
+                    let new_type = rewrite(&method.get_type(), &mut |t| {
+                        substitutions
+                            .iter()
+                            .find(|(key, _)| same_generic_key(key, t))
+                            .map(|(_, replacement)| replacement.clone())
+                    });
+                    method.clone().set_type(new_type)
                 })
                 .collect(),
             h.clone(),

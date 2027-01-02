@@ -12,8 +12,8 @@
 }) |>
   typr_as_Generic()
 
-#' @method nonneg numeric0
-`nonneg.numeric0` <- (function(x) {
+#' @method nonneg numeric
+`nonneg.numeric` <- (function(x) {
   {
     x
   } |>

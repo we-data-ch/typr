@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "welch"
+[[rule]]
+file = "@run"
+must_contain = "paired"
+[[rule]]
+file = "@run"
+must_contain = "student"
+[[rule]]
+file = "@run"
+must_not_contain = "failed"

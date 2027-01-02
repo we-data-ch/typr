@@ -1,0 +1,8 @@
+title = "`+` on record arrays of different lengths is rejected"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "perso"
+checked = false
+test = false

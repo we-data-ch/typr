@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "goes in parentheses"
+[[rule]]
+file = "@run"
+must_contain = "big"
+[[rule]]
+file = "@run"
+must_not_contain = "Unknown element"
+[[rule]]
+file = "@run"
+must_not_contain = "failed"
