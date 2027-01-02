@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "-3 NA -7"
+[[rule]]
+file = "@run"
+must_contain = "FALSE    NA  TRUE"
+[[rule]]
+file = "@run"
+must_not_contain = "No signature"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod"

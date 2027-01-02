@@ -1,0 +1,8 @@
+title = "Une fonction `@extern` passée en argument est typée `UnknownFunction`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

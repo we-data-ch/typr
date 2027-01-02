@@ -1,0 +1,2 @@
+let pick <- fn(d: num | na): num { if (d > 0.0) { 1.0 } else { 2.0 } };
+let lost <- fn(d: num | na): num { d * 2.0 };

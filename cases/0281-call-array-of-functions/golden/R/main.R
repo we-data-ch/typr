@@ -82,7 +82,7 @@ print(typr_call_each(
   {
     typr_call_each(gs, x)
   } |>
-    identity()
+    erase()
 }) |>
   typr_as_Generic()
 

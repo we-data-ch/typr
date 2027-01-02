@@ -32,7 +32,7 @@
   {
     x
   } |>
-    identity()
+    erase()
 }) |>
   typr_as_Generic()
 

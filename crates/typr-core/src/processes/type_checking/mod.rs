@@ -12,6 +12,7 @@ pub mod function_application;
 pub mod interface_satisfaction;
 pub mod let_expression;
 pub mod match_expression;
+pub mod missing_values;
 pub mod module_cache;
 pub mod narrowing;
 pub mod partial_application;
@@ -1187,6 +1188,8 @@ fn typing_container(
             .parse::<Type>()
             .unwrap()
             .set_help_data(h.clone())
+    } else if let Some(elem) = missing_values::element_with_na(context, &raw_types).filter(|_| generalize) {
+        Type::vec(VecType::S3, builder::integer_type(exprs.len() as i32), elem, h.clone())
     } else if are_homogenous_types(context, &raw_types) && (reduce || share_nominal_type(&raw_types)) {
         // `reduce` exists so a *mixed* nominal/anonymous-record literal
         // (`[Point:{...}, :{x=1,y=2}]`) still unifies once both sides reduce
@@ -1787,13 +1790,15 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
     // Reduce both sides first, then accept exact (reduced) equality, a
     // numeric int/num mix, or either side being a subtype of the other
     // (covers e.g. a record alias vs. its structural literal).
-    let reduced1 = reduce_type(context, &tc1.value);
-    let reduced2 = reduce_type(context, &tc2.value);
+    let (reduced1, na1) = missing_values::split_na(context, &tc1.value);
+    let (reduced2, na2) = missing_values::split_na(context, &tc2.value);
+    // A comparison with a missing value is itself missing.
+    let result = |typ: Type| if na1 || na2 { missing_values::with_na(typ) } else { typ };
     // R compares element-wise: `v > 2` is a vector of booleans as long
     // as `v`, and a vector may be compared to a scalar of its element
     // type (refined_types_plan.md, phase 7 — `v[v > 2]`).
     if let Some(shape) = vectorized_comparison(context, &reduced1, &reduced2) {
-        return TypeContext::new(shape, expr.clone(), context.clone()).with_errors(errors);
+        return TypeContext::new(result(shape), expr.clone(), context.clone()).with_errors(errors);
     }
     let both_numeric = matches!(reduced1, Type::Integer(_, _) | Type::Number(_, _))
         && matches!(reduced2, Type::Integer(_, _) | Type::Number(_, _));
@@ -1802,8 +1807,9 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
         || reduced1.is_subtype(&reduced2, context).0
         || reduced2.is_subtype(&reduced1, context).0;
 
-    if comparable {
-        TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
+    let is_na = |t: &Type| matches!(t, Type::NA(_));
+    if comparable || is_na(&reduced1) || is_na(&reduced2) {
+        TypeContext::new(result(builder::boolean_type()), expr.clone(), context.clone()).with_errors(errors)
     } else {
         errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
         TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
@@ -1812,6 +1818,17 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
 
 #[inline(never)]
 fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
+    if let Lang::Operator {
+        operator: op @ (Op::And2(_) | Op::Or2(_)),
+        rhs: left,
+        lhs: right,
+        ..
+    } = expr
+    {
+        if let Some(tc) = typing_short_circuit(context, expr, matches!(op, Op::And2(_)), left, right) {
+            return tc;
+        }
+    }
     let Lang::Operator {
         operator: op,
         rhs: e1,
@@ -1829,7 +1846,38 @@ fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
         arguments: vec![(**e1).clone(), (**e2).clone()],
         help_data: h.clone(),
     };
-    typing(context, &fun_app)
+    let tc = typing(context, &fun_app);
+    match op {
+        Op::Add(_) | Op::Minus(_) | Op::Mul(_) | Op::Div(_) | Op::Modulo(_) | Op::NotEq(_) => {
+            missing_values::retry_without_na(context, expr, op, h, tc)
+        }
+        Op::Custom(name, _) if name.contains("%/%") => missing_values::retry_without_na(context, expr, op, h, tc),
+        _ => tc,
+    }
+}
+
+/// `a && b`, `a || b` on two conditions. `b` is only evaluated when `a` is true
+/// (false for `||`), so it is typed knowing that: `!is_na(x) && x > 0`. `None`
+/// when the operands are not conditions.
+fn typing_short_circuit(
+    context: &Context,
+    expr: &Lang,
+    is_and: bool,
+    left: &Lang,
+    right: &Lang,
+) -> Option<TypeContext> {
+    let left_tc = typing(context, left);
+    let right_tc = typing(&narrowing::narrow(context, left, is_and), right);
+    let mut errors = left_tc.errors;
+    errors.extend(right_tc.errors);
+    for (operand, typ) in [(left, &left_tc.value), (right, &right_tc.value)] {
+        if missing_values::is_maybe_bool(context, typ) {
+            errors.push(missing_values::condition_error(context, operand, typ));
+        } else if !reduce_type(context, typ).is_boolean() {
+            return None;
+        }
+    }
+    Some(TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors))
 }
 
 #[inline(never)]
@@ -1943,7 +1991,7 @@ fn typing_if(context: &Context, expr: &Lang) -> TypeContext {
             .absorb_obligations(&false_tc.context);
         TypeContext::new(result_type, expr.clone(), context).with_errors(errors)
     } else {
-        errors.push(TypRError::Type(TypeError::WrongExpression(cond.get_help_data())));
+        errors.push(missing_values::condition_error(context, cond, &cond_tc.value));
         TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
     }
 }
@@ -2223,7 +2271,9 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
             let idx_tc = typing(context, member);
             let idx_type = reduce_type(context, &idx_tc.value);
             if let (Type::Vec(_, _, ie, _), Some(n)) = (&idx_type, idx_type.vec_length()) {
-                let len = match reduce_type(context, ie) {
+                // `NA` in a mask selects an `NA`.
+                let (index_elem, na) = missing_values::split_na(context, ie);
+                let len = match index_elem {
                     Type::Integer(..) if !matches!(member, Lang::Neg { .. }) => {
                         Some(literal_range_len(member).map_or_else(|| n.clone(), builder::integer_type))
                     }
@@ -2239,6 +2289,7 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
                     };
                     errors.extend(idx_tc.errors);
                     let typ2 = typ1.with_vec_length(len);
+                    let typ2 = if na { missing_values::with_na(typ2) } else { typ2 };
                     return TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors);
                 }
             }
@@ -2507,7 +2558,7 @@ fn typing_not(context: &Context, expr: &Lang) -> TypeContext {
         )
         .with_errors(errors),
         _ => {
-            errors.push(TypRError::Type(TypeError::WrongExpression(not_exp.get_help_data())));
+            errors.push(missing_values::condition_error(context, not_exp, &tc.value));
             TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
         }
     }
@@ -2526,6 +2577,11 @@ fn typing_neg(context: &Context, expr: &Lang) -> TypeContext {
             Type::Integer(..) => Some(builder::integer_type_default()),
             Type::Number(..) => Some(builder::number_type()),
             any @ Type::Any(_) => Some(any),
+            Type::Refined(base, _, _) => negated(context, &base),
+            union @ Type::Operator(TypeOperator::Union, ..) => Some(missing_values::with_na(negated(
+                context,
+                &missing_values::without_na(context, &union)?,
+            )?)),
             Type::Vec(kind, len, elem, h) => Some(Type::Vec(kind, len, Box::new(negated(context, &elem)?), h)),
             _ => None,
         }
@@ -2930,7 +2986,7 @@ fn typing_while_loop(context: &Context, expr: &Lang) -> TypeContext {
     let cond_tc = typing(context, condition);
     let mut errors = cond_tc.errors;
     if !reduce_type(context, &cond_tc.value).is_boolean() {
-        errors.push(TypRError::Type(TypeError::WrongExpression(condition.get_help_data())));
+        errors.push(missing_values::condition_error(context, condition, &cond_tc.value));
     }
     let body_tc = typing(&context.clone().set_in_loop(true), body);
     errors.extend(body_tc.errors);

@@ -1088,15 +1088,16 @@ to_native.State <- function(x, ...) to_native(get.State(x))
 # erase: removes TypR's own S3 tags and `typed_dim`, recursively in lists, and keeps every
 # other class (factor, data.frame, Date, R6, S4...). It only removes tags, it never changes the
 # shape: unwrapping Option / typed_vec stays the job of `to_native`.
-# `.typr_registry` is a registry: the base tags are declared here, the generated types.R appends
-# the project's own.
+# `.typr_tags` holds these tags: the base ones are declared here, the generated types.R appends
+# the project's own. It is not `.typr_registry`, the type registry of R/typr_registry.R, which is
+# loaded last in a package.
 # The registry lives in an environment: `load_module` evaluates each file in its own environment
 # and copies bindings across, so a plain vector extended by types.R would stay invisible to `erase`.
-.typr_registry <- new.env(parent = emptyenv())
-.typr_registry$tags <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
+.typr_tags <- new.env(parent = emptyenv())
+.typr_tags$names <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
                          "Tag", "Tuple", "Option", "Some", "None")
 .typr_register_tags <- function(tags) {
-  .typr_registry$tags <- union(.typr_registry$tags, tags)
+  .typr_tags$names <- union(.typr_tags$names, tags)
   invisible(NULL)
 }
 
@@ -1112,7 +1113,7 @@ erase <- function(x) {
     return(x)
   }
   attr(x, "typed_dim") <- NULL
-  cl <- cl[!(cl %in% .typr_registry$tags)]
+  cl <- cl[!(cl %in% .typr_tags$names)]
   # what is left may be the implicit class ("integer", "list"...): drop it
   if (length(cl) && all(cl %in% c(typeof(x), mode(x), "list", "numeric"))) cl <- NULL
   oldClass(x) <- cl

@@ -564,10 +564,50 @@ fn plan_r_names(context: &Context, generated_r: &str, root: &Path, strict_mode: 
     )
 }
 
+/// Plan what the package exports of `generic_functions.R`, and attach the
+/// methods of `main_r` to the generics of R they extend.
+fn plan_package_exports(
+    context: &Context,
+    auto_defaults: &str,
+    main_r: &str,
+) -> (crate::r_name_lint::StubExports, String) {
+    let names = |context: &Context| {
+        context
+            .get_all_generic_functions()
+            .iter()
+            .map(|(var, _)| var.get_name().replace('`', ""))
+            .collect::<BTreeSet<_>>()
+    };
+    let standard = names(&Context::default());
+    let stubs = names(context).into_iter().collect::<Vec<_>>();
+    let imported = stubs
+        .iter()
+        .filter(|name| {
+            !standard.contains(*name)
+                && !context.is_signature_fn(name)
+                && !context.definitions.iter().any(|d| d.name.replace('`', "") == **name)
+        })
+        .cloned()
+        .collect();
+    crate::r_name_lint::plan_exports(
+        &stubs,
+        &imported,
+        auto_defaults,
+        main_r,
+        &crate::r_name_cache::RNameCache::seed(),
+    )
+}
+
 /// `auto_defaults` is the R source planned by [`plan_r_names`]: the
 /// `<name>.default` fallbacks that keep a plain R function reachable after the
 /// `UseMethod` stub below shadows it. Empty when nothing needs one.
-pub fn write_header(context: Context, output_dir: &Path, environment: Environment, auto_defaults: &str) {
+pub fn write_header(
+    context: Context,
+    output_dir: &Path,
+    environment: Environment,
+    auto_defaults: &str,
+    exports: &crate::r_name_lint::StubExports,
+) {
     let type_anotations = context.get_type_anotations();
     let c_types_include = if environment.is_project() {
         "#' @include generic_functions.R\n"
@@ -605,12 +645,22 @@ pub fn write_header(context: Context, output_dir: &Path, environment: Environmen
         .filter(|x| !crate::r_name_lint::is_internal_generic_primitive(x))
         .map(|fn_name| {
             // A hidden `.name` stays out of the package's NAMESPACE.
-            let export = if environment.is_project() && !fn_name.starts_with('.') {
-                "#' @export\n"
-            } else {
-                ""
-            }
-            .to_string();
+            let bare = fn_name.replace('`', "");
+            let is_exported =
+                environment.is_project() && !fn_name.starts_with('.') && !exports.internal.contains(&bare);
+            let export = match (is_exported, exports.defaults.contains(&bare)) {
+                (true, true) => {
+                    // Written as roxygen2 does, so that it drops a duplicate.
+                    let generic = if fn_name.starts_with('`') {
+                        format!("\"{bare}\"")
+                    } else {
+                        bare
+                    };
+                    format!("#' @export\n#' @rawNamespace S3method({generic},default)\n")
+                }
+                (true, false) => "#' @export\n".to_string(),
+                _ => String::new(),
+            };
             format!("{}{}", export, context.dispatch_stub(&fn_name))
         })
         .collect::<Vec<_>>()
@@ -1957,7 +2007,14 @@ fn build_project_impl(
     }
 
     let step = Step::new("Writing R files");
-    write_header(type_checker.get_context(), &dir, Environment::Project, &auto_defaults);
+    let (exports, content) = plan_package_exports(&type_checker.get_context(), &auto_defaults, &content);
+    write_header(
+        type_checker.get_context(),
+        &dir,
+        Environment::Project,
+        &auto_defaults,
+        &exports,
+    );
     write_to_r_lang(content, &PathBuf::from("R"), "main.R", context.get_environment());
     write_typr_registry(
         &type_checker.get_context(),
@@ -2064,6 +2121,7 @@ pub fn build_file(path: &Path, test_mode: bool, checked_mode: bool, strict_mode:
         &dir,
         Environment::StandAlone,
         &auto_defaults,
+        &Default::default(),
     );
     write_to_r_lang(content, &dir, &r_file_name, context.get_environment());
     step.done();
@@ -2250,6 +2308,7 @@ fn run_file_impl(path: &Path, keep_files: bool, profile: bool, checked_mode: boo
         &work_dir,
         Environment::StandAlone,
         &auto_defaults,
+        &Default::default(),
     );
     write_to_r_lang(r_content, &work_dir, &r_file_name, context.get_environment());
     step.done();

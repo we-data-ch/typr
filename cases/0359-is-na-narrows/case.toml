@@ -1,0 +1,8 @@
+title = "`is_na(x)` retire `na` du type là où il est faux"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

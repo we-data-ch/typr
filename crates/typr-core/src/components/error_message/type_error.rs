@@ -175,6 +175,8 @@ pub enum TypeError {
     /// An exported overload R cannot tell from another one —
     /// `(name, earlier_types, types, position)`.
     IndistinguishableExport(String, Vec<Type>, Vec<Type>, HelpData),
+    /// A condition of type `bool | na`.
+    ConditionMayBeNa(HelpData),
     /// A recursive type no value can be built for (`type Bad <- .Succ(Bad)`).
     EndlessRecursiveType(String, HelpData),
     /// An array literal of functions with different signatures —
@@ -300,7 +302,7 @@ impl TypeError {
             TypeError::PrivateVariable(var, _) => Some(var.get_help_data()),
             TypeError::GenericPatternMatch(t1, _) => Some(t1.get_help_data()),
             TypeError::FieldNotFound((_, h), _) => Some(h.clone()),
-            TypeError::WrongExpression(h) => Some(h.clone()),
+            TypeError::WrongExpression(h) | TypeError::ConditionMayBeNa(h) => Some(h.clone()),
             TypeError::WrongIndexing(t1, _) => Some(t1.get_help_data()),
             TypeError::AliasNotFound(typ) => Some(typ.get_help_data()),
             TypeError::AliasNotImported(_, _, h) => Some(h.clone()),
@@ -435,6 +437,7 @@ impl TypeError {
             TypeError::DuplicateDefinition(..) => "T091",
             TypeError::IndistinguishableExport(..) => "T092",
             TypeError::EndlessRecursiveType(..) => "T093",
+            TypeError::ConditionMayBeNa(..) => "T094",
         }
     }
 
@@ -472,6 +475,7 @@ impl TypeError {
             TypeError::FieldNotFound((name, _), typ) => {
                 format!("Field '{}' not found on type {}", name, typ.pretty())
             }
+            TypeError::ConditionMayBeNa(_) => "This condition may be `na`. Test it with `is_na()` first.".to_string(),
             TypeError::WrongExpression(_) => "This expression doesn't type-check".to_string(),
             TypeError::WrongIndexing(t1, t2) => {
                 format!("Cannot index {} with {}", t1.pretty(), t2.pretty())
@@ -1004,6 +1008,15 @@ impl ErrorMsg for TypeError {
                     .text(format!("{} doesn't have a field '{}'", typ.pretty(), name))
                     .pos_text1(format!("Field '{}' doesn't exist", name))
                     .pos_text2(format!("Type {} defined here", typ.pretty()))
+                    .build()
+            }
+            TypeError::ConditionMayBeNa(help_data) => {
+                let ((file_name, text), pos) = node_file_pos(&help_data);
+                SingleBuilder::new(file_name, text)
+                    .pos(pos)
+                    .text("This condition may be `na`. Test it with `is_na()` first.")
+                    .pos_text("`bool | na`")
+                    .help("for example `if (!is_na(x) && x > 0) { ... }`")
                     .build()
             }
             TypeError::WrongExpression(help_data) => {

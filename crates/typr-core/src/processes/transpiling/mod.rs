@@ -31,6 +31,7 @@ use crate::processes::type_checking::flatten_operator_union;
 use crate::processes::type_checking::function_application::arrange_named_arguments;
 use crate::processes::type_checking::function_application::array_of_functions;
 use crate::processes::type_checking::function_application::chosen_parameters;
+use crate::processes::type_checking::missing_values;
 use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
@@ -457,9 +458,24 @@ fn cast_label(type_name: &str, cont: &Context) -> Option<String> {
 }
 
 /// The classes R gives to the bare values of a union that holds primitives
-/// (`int | null`). No value carries the class of the union itself.
+/// (`int | null`), or of an array of such a union with `na`. No value carries
+/// the class of the union itself.
 fn bare_member_classes(typ: &Type, cont: &Context) -> Vec<&'static str> {
     let reduced = reduce_type(cont, typ);
+    // `[(num | na)]` is a bare vector for R: its class is the one of `[num]`,
+    // or `logical` when it holds nothing but `NA`.
+    if let Type::Vec(kind, _, elem, _) = &reduced {
+        let members = flatten_operator_union(&reduce_type(cont, elem));
+        let has_na = members.iter().any(|m| matches!(m, Type::NA(_)));
+        let classes = bare_member_classes(elem, cont);
+        let is_bare =
+            has_na && classes.len() <= 2 && members.iter().all(|m| m.is_primitive() || matches!(m, Type::NA(_)));
+        return if is_bare && !matches!(kind, VecType::DataFrame) {
+            classes
+        } else {
+            Vec::new()
+        };
+    }
     if !matches!(reduced, Type::Operator(TypeOperator::Union, _, _, _)) {
         return Vec::new();
     }
@@ -481,6 +497,17 @@ fn bare_member_classes(typ: &Type, cont: &Context) -> Vec<&'static str> {
     classes.sort_unstable();
     classes.dedup();
     classes
+}
+
+/// Whether a function body is one `R { ... }` block and nothing else.
+fn is_r_block_body(body: &Lang) -> bool {
+    match body {
+        Lang::RBlock { .. } => true,
+        Lang::Scope { body, .. } | Lang::Lines { value: body, .. } => {
+            matches!(body.as_slice(), [only] if is_r_block_body(only))
+        }
+        _ => false,
+    }
 }
 
 /// Rule 2: the R function returns a value typed by a type variable of its signature that this call
@@ -1352,10 +1379,22 @@ impl Lang {
                 .unwrap_or(false),
             _ => false,
         };
+        let annotation = cont.get_type_anotation(&return_type);
         let output_conversion = if is_record_alias_return {
             "".to_string()
+        } else if annotation == "identity()" && matches!(reduce_type(cont, &return_type), Type::Vec(..)) {
+            // R keeps the class of a scalar operand on a vector of length 1:
+            // `xs * 2` would be a `Number` when `xs` has one element.
+            match cont.atomic_array_elem(&reduce_type(cont, &return_type)) {
+                Some(_) => "erase()".to_string(),
+                None => annotation,
+            }
+        } else if annotation == "identity()" && is_r_block_body(body) {
+            // `UseMethod()`, `missing()`, `parent.frame()`… need the frame of the
+            // function itself, not the one of a piped argument.
+            "".to_string()
         } else {
-            cont.get_type_anotation(&return_type)
+            annotation
         };
 
         let has_variadic = params.last().map(|p| p.is_variadic()).unwrap_or(false);
@@ -1423,6 +1462,16 @@ impl Lang {
         };
         //Here we only keep the variable name, the path and the type
         let var = Var::from_language(self.clone()).unwrap();
+        // An `@extern`/`@importFrom` function used as a value is the R function itself.
+        let r_function = match cont.get_functions_from_name(&var.get_name()).is_empty() {
+            true => None,
+            false => cont
+                .get_extern_r_name(&var.get_name())
+                .or_else(|| cont.get_import_from_r_name(&var.get_name())),
+        };
+        if let Some(r_function) = r_function {
+            return (r_function, cont.clone());
+        }
         let name = if var.contains("__") {
             var.replace("__", ".").get_name()
         } else {
@@ -1931,7 +1980,7 @@ impl Lang {
             variable: expr,
             r#type: ttype,
             expression: body,
-            is_public: _,
+            is_public,
             is_testable: _,
             is_export,
             help_data,
@@ -1959,6 +2008,21 @@ impl Lang {
         let new_name = match &unique_name {
             Some(name) => format_backtick(name.clone()),
             None => format_backtick(expr.clone().to_r(cont).0),
+        };
+
+        // `vec_cast__hms__character` is a whole S3 method name: no class is
+        // appended to it, so none can be split off.
+        let is_written_method = Var::try_from(expr).is_ok_and(|v| v.get_name().contains("__"));
+        // A public function is exported, and so is every S3 method it is emitted
+        // as: an exported generic without its methods cannot be called from
+        // outside the package.
+        let is_function = Function::try_from((**body).clone()).is_ok();
+        let is_exported = *is_export
+            || (*is_public && is_function && unique_name.is_none() && cont.get_environment() == Environment::Project);
+        let method_export = if is_exported && cont.get_environment() == Environment::Project {
+            "#' @export\n"
+        } else {
+            ""
         };
 
         let (r_code, _new_name2) = Function::try_from((**body).clone())
@@ -1989,12 +2053,14 @@ impl Lang {
                         let bare = new_name.replace("`", "");
                         let suffix = cont.get_class_unquoted(&related_type);
                         match bare.strip_suffix(&format!(".{}", suffix)) {
-                            Some(generic) if !generic.is_empty() => {
+                            Some(generic) if !generic.is_empty() && !is_written_method => {
                                 format!("#' @method {} {}\n", generic, suffix)
                             }
                             _ => {
                                 let words = bare.replace(".", " ");
-                                if words.split_whitespace().count() >= 2 {
+                                // roxygen2 takes two words; it finds the
+                                // generic of a longer name by itself.
+                                if words.split_whitespace().count() == 2 {
                                     format!("#' @method {}\n", words)
                                 } else {
                                     "".to_string()
@@ -2062,6 +2128,7 @@ impl Lang {
                             matches!(&related_type, Type::Alias(name, _, _, _) if cont.resolves_to_foreign_alias(name));
                         if suffix != "default"
                             && unique_name.is_none()
+                            && !is_written_method
                             && (is_foreign_dispatch
                                 || (facets::interface_facet(cont, &related_type).is_some()
                                     && facets::record_facet(cont, &related_type).is_none()))
@@ -2072,7 +2139,7 @@ impl Lang {
                             if let Some(base) = new_name.trim_matches('`').strip_suffix(&format!(".{}", suffix)) {
                                 let default_method = match cont.get_environment() {
                                     Environment::Project => {
-                                        format!("#' @method {} default\n", base)
+                                        format!("{}#' @method {} default\n", method_export, base)
                                     }
                                     _ => "".to_string(),
                                 };
@@ -2085,7 +2152,7 @@ impl Lang {
                                 );
                             }
                         }
-                        if unique_name.is_none() {
+                        if unique_name.is_none() && !is_written_method {
                             let bare = new_name.trim_matches('`');
                             if let Some(base) = bare.strip_suffix(&format!(".{}", suffix)) {
                                 for class in bare_member_classes(&related_type, cont) {
@@ -2093,7 +2160,9 @@ impl Lang {
                                         continue;
                                     }
                                     let tag = match cont.get_environment() {
-                                        Environment::Project => format!("#' @method {} {}\n", base, class),
+                                        Environment::Project => {
+                                            format!("{}#' @method {} {}\n", method_export, base, class)
+                                        }
                                         _ => "".to_string(),
                                     };
                                     code = format!("{}\n{}`{}.{}` <- {}", code, tag, base, class, new_name);
@@ -2119,7 +2188,7 @@ impl Lang {
             r_code + "\n"
         };
         // RFC-TR-032: @export prepends `#' @export` for R package API
-        let code = if *is_export {
+        let code = if is_exported {
             format!("#' @export\n{}", code)
         } else {
             code
@@ -2702,18 +2771,27 @@ impl Lang {
                 let annotator = format!(
                     "typr_as_{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}{public}", public = cont.public_coercer(&name)
                 );
+                // A vector that holds nothing but `NA` is `logical` for R.
+                let holds_na = missing_values::without_na(cont, typ).is_some();
+                let all_na = if holds_na { " || all(is.na(x))" } else { "" };
+                let (open, close) = if holds_na {
+                    ("!(", " || all(is.na(x)))")
+                } else {
+                    ("!", "")
+                };
+                let na_rm = if holds_na { ", na.rm = TRUE" } else { "" };
                 let elem_check = match cont.atomic_array_elem(typ) {
                     Some(Type::Integer(_, _)) => format!(
-                        "  if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x))))) stop(\"Validation failed for type {name}: expected an integer vector\")\n"
+                        "  if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x){na_rm})){all_na})) stop(\"Validation failed for type {name}: expected an integer vector\")\n"
                     ),
                     Some(Type::Char(_, _)) => format!(
-                        "  if (!is.character(x)) stop(\"Validation failed for type {name}: expected a character vector\")\n"
+                        "  if ({}is.character(x){}) stop(\"Validation failed for type {name}: expected a character vector\")\n", open, close
                     ),
                     Some(Type::Boolean(_, _)) => format!(
                         "  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected a logical vector\")\n"
                     ),
                     _ => format!(
-                        "  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected a numeric vector\")\n"
+                        "  if ({}is.numeric(x){}) stop(\"Validation failed for type {name}: expected a numeric vector\")\n", open, close
                     ),
                 };
                 let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
@@ -3119,7 +3197,31 @@ impl Lang {
 
         let body_content = runtime_langs
             .iter()
-            .map(|lang| lang.to_r(&inner_cont).0)
+            .map(|lang| match (*lang).clone() {
+                // A member of a module is exported through its module, below.
+                Lang::Let {
+                    variable,
+                    r#type,
+                    expression,
+                    is_testable,
+                    is_export,
+                    help_data,
+                    ..
+                } => {
+                    Lang::Let {
+                        variable,
+                        r#type,
+                        expression,
+                        is_public: false,
+                        is_testable,
+                        is_export,
+                        help_data,
+                    }
+                    .to_r(&inner_cont)
+                    .0
+                }
+                other => other.to_r(&inner_cont).0,
+            })
             .collect::<Vec<_>>()
             .join("\n");
 

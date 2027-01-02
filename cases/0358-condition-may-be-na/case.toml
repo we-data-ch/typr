@@ -1,0 +1,8 @@
+title = "Une comparaison qui peut valoir `na` n'est pas une condition"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

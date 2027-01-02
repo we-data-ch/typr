@@ -1,0 +1,7 @@
+let double_all <- fn(xs: [num | na]): [num | na] { xs * 2.0 };
+let free <- [1.0, na];
+let sized: [3, int | na] <- [na, 4, 5];
+print(double_all(free));
+print(sized + 1);
+print(double_all([na, na]));
+print(["a", na]);

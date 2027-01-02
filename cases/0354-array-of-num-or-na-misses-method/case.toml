@@ -1,0 +1,8 @@
+title = "Une méthode sur `[(num | na)]` n'est pas trouvée pour `c(1, 2)`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

@@ -475,7 +475,7 @@ impl TypRExecutor {
             .unwrap();
         let _ = file.write_all("source('std.R')\n".as_bytes());
         // The REPL writes no generic_functions.R of its own to plan against.
-        write_header(context, &dir, Environment::Repl, "");
+        write_header(context, &dir, Environment::Repl, "", &Default::default());
         write_to_r_lang(r_code.to_string(), &dir, r_file_name, Environment::Repl);
         println!("{}{}{}", colors::NUMBER, r_type, colors::RESET);
 

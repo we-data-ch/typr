@@ -587,7 +587,17 @@ impl VarType {
         let Type::Vec(_, _, elem, _) = resolve(t) else {
             return None;
         };
-        match resolve(&elem) {
+        // `[num | na]`: `NA` is a value of every R vector.
+        let elem = match resolve(&elem) {
+            Type::Operator(TypeOperator::Union, left, right, _) => match (resolve(&left), resolve(&right)) {
+                (present, Type::NA(_)) | (Type::NA(_), present) => present,
+                _ => return None,
+            },
+            other => other,
+        };
+        match elem {
+            // `[na, na]` is a logical vector for R.
+            Type::NA(_) => Some(builder::boolean_type()),
             e @ (Type::Integer(_, _) | Type::Number(_, _) | Type::Char(_, _) | Type::Boolean(_, _)) => Some(e),
             _ => None,
         }

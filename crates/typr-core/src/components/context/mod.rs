@@ -826,7 +826,7 @@ impl Context {
     }
 
     pub fn get_type_from_existing_variable(&self, var: Var) -> Type {
-        if let Type::UnknownFunction(_) = var.get_type() {
+        let typ = if let Type::UnknownFunction(_) = var.get_type() {
             var.get_type()
         } else {
             self.typing_context
@@ -836,6 +836,15 @@ impl Context {
                 // Return Any type instead of panicking if variable not found
                 .unwrap_or(&Type::Any(var.get_help_data()))
                 .clone()
+        };
+        if !typ.is_unknown_function() {
+            return typ;
+        }
+        // A declared signature says more than the untyped placeholder of the R
+        // function with the same name (`@extern base::round: ...`).
+        match self.get_functions_from_name(&var.get_name()).as_slice() {
+            [(_, declared)] => declared.clone(),
+            _ => typ,
         }
     }
 

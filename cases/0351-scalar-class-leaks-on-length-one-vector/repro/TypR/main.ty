@@ -1,0 +1,2 @@
+let twice <- fn(xs: [num]): [num] { xs * 2.0 };
+print(paste("attributes:", length(R { attributes(twice(1)) })));

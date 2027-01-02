@@ -1,0 +1,6 @@
+let double_all <- fn(xs: [num | na]): [num | na] { -(xs * 2.0 + 1.0) };
+let big <- fn(xs: [num | na]): [bool | na] { xs > 1.0 };
+let ints <- fn(a: int | na, b: int): int | na { a + b };
+print(double_all(R { c(1, NA, 3) }));
+print(big(R { c(1, NA, 3) }));
+print(ints(na, 2));

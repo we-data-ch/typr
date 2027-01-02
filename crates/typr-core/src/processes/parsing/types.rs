@@ -225,7 +225,7 @@ fn array_type_full(s: Span) -> IResult<Span, Type> {
 fn array_type_short(s: Span) -> IResult<Span, Type> {
     let res = (
         terminated(tag("["), multispace0),
-        single_type,
+        ltype,
         terminated(tag("]"), multispace0),
     )
         .parse(s);
@@ -268,7 +268,7 @@ fn named_array_type_full(s: Span) -> IResult<Span, Type> {
 fn named_array_type_short(s: Span) -> IResult<Span, Type> {
     let res = (
         terminated(tag("Array["), multispace0),
-        single_type,
+        ltype,
         terminated(tag("]"), multispace0),
     )
         .parse(s);
@@ -305,7 +305,7 @@ fn vector_type_full(s: Span) -> IResult<Span, Type> {
 fn vector_type_short(s: Span) -> IResult<Span, Type> {
     let res = (
         terminated(tag("Vec["), multispace0),
-        single_type,
+        ltype,
         terminated(tag("]"), multispace0),
     )
         .parse(s);

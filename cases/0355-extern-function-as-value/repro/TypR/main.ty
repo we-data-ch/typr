@@ -1,0 +1,3 @@
+@extern base::trimws: (char) -> char;
+let apply_to <- fn(x: char, k: (char) -> char): char { k(x) };
+print(paste0("<", apply_to(" a ", trimws), ">"));

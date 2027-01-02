@@ -1,0 +1,8 @@
+title = "`UseMethod()` dans le corps d'une `fn`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false
