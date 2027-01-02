@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "This condition may be `na`. Test it with `is_na()` first."
+[[rule]]
+file = "@run"
+must_contain = "(num | na)"
+[[rule]]
+file = "@run"
+must_not_contain = "HelpData"

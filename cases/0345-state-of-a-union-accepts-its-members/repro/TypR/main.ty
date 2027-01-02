@@ -1,0 +1,4 @@
+let put <- fn(cnt: State<int | char>): Empty { set(cnt, "x") };
+let ids: State<[int]> <- state([1, 2]);
+set(ids, [3, 4, 5]);
+print(length(get(ids)) + 1000);

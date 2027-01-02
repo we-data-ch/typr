@@ -103,6 +103,9 @@
       "include": "#operators.type-union"
     },
     {
+      "include": "#operators.missing-type"
+    },
+    {
       "include": "#operators.custom"
     },
     {
@@ -317,6 +320,15 @@
         {
           "match": "&&|\\|\\||!|&",
           "name": "keyword.operator.logical.typr"
+        }
+      ]
+    },
+    "operators.missing-type": {
+      "comment": "Postfix missing-value suffixes: `T?` is `T | null`, `T~` is `T | na` and `T~?` is `T | na | null`.",
+      "patterns": [
+        {
+          "match": "\\?|~",
+          "name": "keyword.operator.type-union.typr"
         }
       ]
     },

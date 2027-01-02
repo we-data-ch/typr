@@ -1,0 +1,8 @@
+title = "Une fonction nommée `as` écrase le coerceur interne `as.<Type>`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

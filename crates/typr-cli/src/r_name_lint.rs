@@ -16,7 +16,7 @@
 //! [`RNameCache`], so packages the user installs are covered as well as base R.
 
 use crate::r_name_cache::RNameCache;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const STD_R: &str = include_str!("../configs/src/std.R");
 
@@ -280,6 +280,158 @@ pub fn plan_generic_stubs(
         }
     }
     plan
+}
+
+/// R functions that dispatch on the class of an object from C code, through the
+/// `Math` group. The cache does not list them as S3 generics. The `Summary`
+/// group (`sum`, `max`…) is left out: R always passes `na.rm` to its methods,
+/// which a TypR function does not take.
+const GROUP_GENERICS: &[&str] = &[
+    "abs", "sign", "sqrt", "floor", "ceiling", "trunc", "round", "signif", "exp", "log", "cumsum", "cumprod", "cummax",
+    "cummin",
+];
+
+/// Classes that values made outside the package have: a method for one of them,
+/// registered on a generic of R, would change R for the whole session.
+const SHARED_CLASSES: &[&str] = &[
+    "default",
+    "integer",
+    "numeric",
+    "double",
+    "character",
+    "logical",
+    "complex",
+    "raw",
+    "NULL",
+    "list",
+    "function",
+    "matrix",
+    "array",
+    "data.frame",
+    "factor",
+    "Date",
+    "POSIXct",
+    "POSIXt",
+    "difftime",
+    "formula",
+    "environment",
+    "name",
+    "call",
+    "Any",
+    "Generic",
+];
+
+/// The package of R's own S3 generic called `name`, if there is one.
+fn r_generic_package<'a>(name: &str, cache: &'a RNameCache) -> Option<&'a str> {
+    let entry = cache.lookup(name)?;
+    (cache.is_seed_package(&entry.pkg) && (entry.s3_generic || GROUP_GENERICS.contains(&name)))
+        .then_some(entry.pkg.as_str())
+}
+
+/// What the package exports of the `UseMethod` stubs in `generic_functions.R`.
+#[derive(Debug, Clone, Default)]
+pub struct StubExports {
+    /// Stubs that stay inside the package: attaching it must not mask `sum`,
+    /// `head`, `factor`… for the code of its user.
+    pub internal: BTreeSet<String>,
+    /// Exported stubs with a `.default` of the prelude, or a generated one, to register.
+    pub defaults: BTreeSet<String>,
+}
+
+/// The generic and the class of the definition `line`, whose roxygen block is
+/// `block`: what its `@method` tag says, or `` `generic.class` <- … `` split after
+/// the longest stub name it starts with. A name that is an R function as a whole
+/// (`t.test`) is no method.
+fn split_method<'a>(
+    block: &[&'a str],
+    line: &'a str,
+    stubs: &BTreeSet<&str>,
+    cache: &RNameCache,
+) -> Option<(&'a str, &'a str)> {
+    let tag = block
+        .iter()
+        .find_map(|tag| tag.strip_prefix("#' @method ")?.split_once(' '));
+    if let Some((generic, class)) = tag {
+        return stubs.contains(generic).then_some((generic, class));
+    }
+    let name = line.split_once(" <- ")?.0.trim_matches('`');
+    if name.contains(char::is_whitespace) || cache.knows(name) {
+        return None;
+    }
+    name.match_indices('.')
+        .filter(|(i, _)| *i > 0 && i + 1 < name.len())
+        .map(|(i, _)| (&name[..i], &name[i + 1..]))
+        .filter(|(generic, _)| stubs.contains(generic))
+        .last()
+}
+
+/// Decide which stubs the package exports, and register the exported methods
+/// that belong to a generic of R on that generic: `S3method(seq, hms)` alone
+/// would attach `seq.hms` to the stub of the package, which `base::seq(x)`
+/// never looks at.
+///
+/// `stubs` are the names `generic_functions.R` defines. `imported` are those
+/// that are neither defined in `main_r` nor part of the standard library (the
+/// members of a module, mostly): they stay exported. The other ones are exported
+/// when `main_r` exports a method for them.
+pub fn plan_exports(
+    stubs: &[String],
+    imported: &BTreeSet<String>,
+    auto_defaults: &str,
+    main_r: &str,
+    cache: &RNameCache,
+) -> (StubExports, String) {
+    let stub_set: BTreeSet<&str> = stubs.iter().map(String::as_str).collect();
+    // For each generic of R with a method here: can the stub stay internal?
+    let mut extended: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut public: BTreeSet<&str> = BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    for line in main_r.lines() {
+        if line.starts_with("#'") {
+            block.push(line);
+            out.push(line.to_string());
+            continue;
+        }
+        let exported = block.contains(&"#' @export");
+        let method = split_method(&block, line, &stub_set, cache);
+        block.clear();
+        if let Some((generic, class)) = method {
+            if exported {
+                public.insert(generic);
+            }
+            if let Some(pkg) = r_generic_package(generic, cache) {
+                let own_class = !SHARED_CLASSES.contains(&class);
+                let only_own = extended.entry(generic).or_insert(true);
+                *only_own = *only_own && own_class;
+                if exported && own_class {
+                    out.push(format!("#' @rawNamespace S3method({pkg}::{generic}, \"{class}\")"));
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    let mut source = out.join("\n");
+    if main_r.ends_with('\n') {
+        source.push('\n');
+    }
+
+    let internal: BTreeSet<String> = stubs
+        .iter()
+        .filter(|name| {
+            let is_public = public.contains(name.as_str()) || imported.contains(*name);
+            // `seq__hms` is a method: its calls name it directly.
+            !is_public || name.contains("__") || extended.get(name.as_str()) == Some(&true)
+        })
+        .cloned()
+        .collect();
+    let defaults = stubs
+        .iter()
+        .filter(|name| !internal.contains(*name))
+        .filter(|name| emits_default(name, auto_defaults))
+        .cloned()
+        .collect();
+    (StubExports { internal, defaults }, source)
 }
 
 /// Lint record-constructor names (`type X <- list { ... }` targets) against
@@ -556,5 +708,60 @@ mod tests {
     fn record_constructor_with_ordinary_name_is_fine() {
         let findings = lint_record_constructor_names(&["Point".to_string()], &RNameCache::seed());
         assert!(findings.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    fn exports(stubs: &[&str], main_r: &str) -> (StubExports, String) {
+        let stubs: Vec<String> = stubs.iter().map(|s| s.to_string()).collect();
+        plan_exports(&stubs, &BTreeSet::new(), "", main_r, &RNameCache::seed())
+    }
+
+    #[test]
+    fn standard_and_private_stubs_stay_internal() {
+        let main_r = "#' @export\n#' @method ff integer\n`ff.integer` <- 1\n#' @method gg integer\n`gg.integer` <- 1\n";
+        let (plan, source) = exports(&["head", "ff", "gg"], main_r);
+        assert_eq!(plan.internal, ["gg", "head"].map(String::from).into());
+        assert_eq!(source, main_r);
+    }
+
+    #[test]
+    fn method_of_an_r_generic_is_registered_on_it() {
+        let (plan, source) = exports(&["seq", "summary"], "#' @export\n`seq.hms` <- 1\n");
+        assert!(plan.internal.contains("seq"));
+        assert!(
+            source.contains("#' @rawNamespace S3method(base::seq, \"hms\")\n`seq.hms`"),
+            "{source}"
+        );
+    }
+
+    /// `S3method(base::scale, numeric)` would change `scale()` for every caller.
+    #[test]
+    fn method_on_a_shared_class_keeps_its_own_generic() {
+        for class in ["numeric", "default", "data.frame"] {
+            let (plan, source) = exports(
+                &["scale"],
+                &format!("#' @export\n#' @method scale {class}\n`scale.{class}` <- 1\n"),
+            );
+            assert!(!plan.internal.contains("scale"), "{class}");
+            assert!(!source.contains("base::scale"), "{source}");
+        }
+    }
+
+    #[test]
+    fn exported_stub_registers_the_default_of_the_prelude() {
+        let (plan, source) = exports(&["sum"], "#' @export\n#' @method sum Point\n`sum.Point` <- 1\n");
+        assert!(plan.defaults.contains("sum") && !plan.internal.contains("sum"));
+        assert!(!source.contains("base::sum"), "{source}");
+    }
+
+    #[test]
+    fn whole_r_function_name_is_not_a_method() {
+        let (plan, source) = exports(&["t"], "#' @export\n`t.test` <- 1\n");
+        assert!(plan.internal.contains("t"));
+        assert!(!source.contains("rawNamespace"), "{source}");
     }
 }

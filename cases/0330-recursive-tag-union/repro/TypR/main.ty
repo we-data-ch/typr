@@ -1,0 +1,8 @@
+type Expr <- .Num(num) | .Add(list{ lhs: Expr, rhs: Expr });
+let evalu <- fn(ex: Expr): num {
+  match ex { .Num(val) => val, .Add(pair) => evalu(pair$lhs) + evalu(pair$rhs) }
+};
+print(evalu(.Add(:{ lhs: .Num(1001.0), rhs: .Add(:{lhs: .Num(2.0), rhs: .Num(3.0)}) })));
+type Peano <- .Zero | .Succ(Peano);
+let depth <- fn(pe: Peano): int { match pe { .Zero => 2000, .Succ(prev) => depth(prev) + 1 } };
+print(depth(.Succ(.Succ(.Zero))));

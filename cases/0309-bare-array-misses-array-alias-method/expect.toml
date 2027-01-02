@@ -1,0 +1,12 @@
+[[rule]]
+file = "@run"
+must_contain = "literal=7"
+[[rule]]
+file = "@run"
+must_contain = "rev=7"
+[[rule]]
+file = "@run"
+must_contain = "branch=7"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"sum_up\""

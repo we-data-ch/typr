@@ -69,6 +69,13 @@ pub fn reduce_type_helper(context: &Context, type_: &Type, memory: Vector<String
                 Some(var) => context
                     .get_matching_alias_signature(&var)
                     .map(|(aliased_type, generics)| {
+                        // An opaque type keeps its arguments: `Id<Patient>` is
+                        // not `Id<Treatment>`, whatever both are made of.
+                        if let Type::Alias(target, _, true, target_h) = &aliased_type {
+                            if target == name {
+                                return Type::Alias(name.clone(), concret_types.clone(), true, target_h.clone());
+                            }
+                        }
                         reduce_alias(aliased_type, &generics, concret_types, name, memory, context)
                     })
                     .unwrap_or_else(|| match name.as_str() {

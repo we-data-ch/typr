@@ -6,6 +6,7 @@ use crate::processes::type_checking::check_array_literal;
 use crate::processes::type_checking::closure_inference::{
     instantiate_function, open_parameters, typing_closure, OpenClosure,
 };
+use crate::processes::type_checking::definitions::register_definition;
 use crate::processes::type_checking::r#Type;
 use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, with_obligations, Coercion};
 use crate::processes::type_checking::type_arithmetic::refinement_error;
@@ -279,6 +280,10 @@ pub fn let_expression(
     } = exp.as_ref()
     {
         if let Ok(var) = Var::try_from(name) {
+            let (registered, error) =
+                register_definition(res.context, &var.get_name(), parameters, is_export, var.get_help_data());
+            res.context = registered;
+            res.errors.extend(error);
             let vectorizable = is_vectorizable_function(&res.context, parameters, return_type, body);
             res.context = res.context.register_vectorizable_fn(&var.get_name(), vectorizable);
         }

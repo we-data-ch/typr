@@ -1,0 +1,4 @@
+type Frame <- list { x: int };
+let as <- fn(a: Frame): int { 2 };
+let fr <- Frame:{ x: 41 };
+print(paste0("x=", fr$x));

@@ -13,7 +13,7 @@ right <- position$right
 Scene <- scene$Scene
 new_scene <- scene$new_scene
 add <- scene$add
-`c1` <- new_circle(2L |> as.Integer())
+`c1` <- new_circle(2L |> typr_as_Integer())
 
 `sc` <- new_scene()
 

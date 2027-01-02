@@ -1,0 +1,8 @@
+title = "`xs * 2.0` garde la classe du scalaire quand `xs` a un seul élément"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

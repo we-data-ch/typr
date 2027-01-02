@@ -28,14 +28,15 @@ Scene <- function(animations, background, fps, height, objects, time, width, .sp
   if (!missing(time)) explicit[["time"]] <- time
   if (!missing(width)) explicit[["width"]] <- width
   x <- typr_spread_record(explicit, .spread)
-  as.Scene(x)
+  typr_as_Scene(x)
 }
-as.Scene <- function(x) {
+typr_as_Scene <- function(x) {
   if (!inherits(x, "Scene")) class(x) <- c("Scene", "Snapshot", "list")
   x <- validate_Scene(x)
   x <- validate(x)
   x
 }
+as.Scene <- typr_as_Scene
 validate_Scene <- function(x) {
   required_fields <- c("animations", "background", "fps", "height", "objects", "time", "width")
   missing_fields <- setdiff(required_fields, names(x))
@@ -72,8 +73,8 @@ validate_Scene <- function(x) {
 }
 
 `new_scene` <- (function() {
-Scene(width = 1920L |> as.Integer(), height = 1080L |> as.Integer(), background = "#000000" |> as.Character(), fps = 60L |> as.Integer(), time = 0L |> as.Integer(), objects = typed_vec(dim = c(0)) |> as.Array4(), animations = typed_vec(dim = c(0)) |> as.Array5())
-}) |> as.Generic()
+Scene(width = 1920L |> typr_as_Integer(), height = 1080L |> typr_as_Integer(), background = "#000000" |> typr_as_Character(), fps = 60L |> typr_as_Integer(), time = 0L |> typr_as_Integer(), objects = typed_vec(dim = c(0)) |> typr_as_Array4(), animations = typed_vec(dim = c(0)) |> typr_as_Array5())
+}) |> typr_as_Generic()
 
 #' @method add Scene
 `add.Scene` <- (function(self, ani) {
@@ -84,18 +85,18 @@ extend(self$animations, ani)
 }, time = {
 a$time
 }, .spread = self)
-}) |> as.Generic()
+}) |> typr_as_Generic()
 
 #' @method set_objects Scene
 `set_objects.Scene` <- (function(self, objects) {
 Scene(objects = objects, .spread = self)
-}) |> as.Generic()
+}) |> typr_as_Generic()
 
 #' @method render Scene
 `render.Scene` <- (function(self) {
 #@case: the R code says new_storyboard can't find implementation for self$objects
 snapshots(new_storyboard(self$objects), self$animations)
-}) |> as.Generic()
+}) |> typr_as_Generic()
 
 scene$Scene <- Scene
 scene$new_scene <- new_scene

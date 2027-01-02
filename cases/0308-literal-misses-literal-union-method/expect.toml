@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "color=green"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"desc\""

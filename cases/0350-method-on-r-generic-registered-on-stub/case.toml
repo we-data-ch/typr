@@ -1,0 +1,8 @@
+title = "Une méthode S3 pour `seq` doit être enregistrée sur `base::seq`"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

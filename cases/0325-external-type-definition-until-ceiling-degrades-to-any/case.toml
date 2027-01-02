@@ -1,0 +1,7 @@
+title = "a locked external Type Definition above its manifest's `until` ceiling degrades to Any, never a hard error"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2027-01-01"
+origin = "perso"
+tags = ["external-definitions", "soundness"]

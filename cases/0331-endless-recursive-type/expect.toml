@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "No value of type `Bad` can be built"
+[[rule]]
+file = "@run"
+must_contain = "No value of type `Loop` can be built"

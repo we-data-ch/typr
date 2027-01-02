@@ -1,0 +1,8 @@
+title = "`nrow`, `ncol` et `t` ne marchent pas sur un tableau imbriqué"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

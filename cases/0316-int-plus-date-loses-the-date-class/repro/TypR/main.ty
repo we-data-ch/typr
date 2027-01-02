@@ -1,0 +1,4 @@
+let five <- fn(a: int): int { 5 };
+@extern(r = "base::str2lang") str2lang: (x: char) -> Any;
+@extern(r = "base::eval") evalr: (x: Any) -> Any;
+print(evalr(str2lang("format(five(1L) + as.Date('2026-01-01'))")));

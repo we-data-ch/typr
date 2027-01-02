@@ -1,0 +1,6 @@
+type Meters <- num;
+type Seconds <- num;
+let unit_of <- fn(a: Meters): char { "unit-meters" };
+let unit_of <- fn(a: Seconds): char { "unit-seconds" };
+let dist: Meters <- 3.0;
+print(paste0("unit=", unit_of(dist)));

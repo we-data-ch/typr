@@ -2,15 +2,15 @@
 #' @include generic_functions.R
 #' @include types.R
 
-`_x` <- 3L |> as.Integer()
+`_x` <- 3L |> typr_as_Integer()
 
 #' @method _inc integer
 `_inc.integer` <- (function(a) {
   {
-    a + 1L |> as.Integer()
+    a + 1L |> typr_as_Integer()
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Function0()
+  typr_as_Function0()
 
 print(`_inc`(`_x`))

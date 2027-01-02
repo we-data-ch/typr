@@ -1,0 +1,8 @@
+title = "Le prélude remplace `factor` et `get` par une sémantique incompatible"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

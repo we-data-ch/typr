@@ -1,0 +1,8 @@
+title = "Un dépassement d'entier sur un vecteur donne `NA` au lieu d'une erreur"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

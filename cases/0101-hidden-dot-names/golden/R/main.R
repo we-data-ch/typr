@@ -11,9 +11,9 @@ Pt <- function(.secret, x, .spread = NULL) {
     explicit[["x"]] <- x
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Pt(x)
+  typr_as_Pt(x)
 }
-as.Pt <- function(x) {
+typr_as_Pt <- function(x) {
   if (!inherits(x, "Pt")) {
     class(x) <- c("Pt", "list")
   }
@@ -21,6 +21,7 @@ as.Pt <- function(x) {
   x <- validate(x)
   x
 }
+as.Pt <- typr_as_Pt
 validate_Pt <- function(x) {
   required_fields <- c(".secret", "x")
   missing_fields <- setdiff(required_fields, names(x))
@@ -80,22 +81,22 @@ validate_Pt <- function(x) {
   {
     p[['x']] + p[['.secret']]
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method .twice integer
 `.twice.integer` <- (function(a) {
   {
-    a * 2L |> as.Integer()
+    a * 2L |> typr_as_Integer()
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Function1()
+  typr_as_Function1()
 
-`.cache` <- 20L |> as.Integer()
+`.cache` <- 20L |> typr_as_Integer()
 
-`p` <- Pt(x = 1L |> as.Integer(), .secret = 41L |> as.Integer())
+`p` <- Pt(x = 1L |> typr_as_Integer(), .secret = 41L |> typr_as_Integer())
 
 print(.norm(p))
 print(.norm(p))
@@ -109,9 +110,9 @@ Seg <- function(a, b, .spread = NULL) {
     explicit[["b"]] <- b
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Seg(x)
+  typr_as_Seg(x)
 }
-as.Seg <- function(x) {
+typr_as_Seg <- function(x) {
   if (!inherits(x, "Seg")) {
     class(x) <- c("Seg", "list")
   }
@@ -119,6 +120,7 @@ as.Seg <- function(x) {
   x <- validate(x)
   x
 }
+as.Seg <- typr_as_Seg
 validate_Seg <- function(x) {
   required_fields <- c("a", "b")
   missing_fields <- setdiff(required_fields, names(x))
@@ -178,8 +180,8 @@ validate_Seg <- function(x) {
   {
     s[['b']] - s[['a']]
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-print(.norm(Seg(a = 2L |> as.Integer(), b = 9L |> as.Integer())))
+print(.norm(Seg(a = 2L |> typr_as_Integer(), b = 9L |> typr_as_Integer())))

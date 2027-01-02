@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "No signature of function 'set'"
+[[rule]]
+file = "@run"
+must_not_contain = "State type mismatch"

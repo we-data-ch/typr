@@ -22,9 +22,11 @@ extern (x: int, y: char) -> char r#"paste0(x, y)"#;   # raw R body, typed input/
 
 ```typr
 let add <- function(x, y) { x + y };   # raw R function (RFunction), body captured as-is
+
+add(3, 7)
 ```
 
-Any `function(...)` expression is captured as an untyped R function — no type checking on the body.
+Any `function(...)` expression is captured as an untyped R function — its body is never type-checked, but it is callable: TypR checks the call's arity against the parsed parameter list (here, `add(3, 7)` is accepted because `add` takes 2 parameters) and types the result `Any`. To use the result as a concrete type, cast it explicitly with `as!`.
 
 ---
 
@@ -40,22 +42,7 @@ R {
 
 `R { ... }` captures its body verbatim (balanced braces, like `function(...)`), and transpiles to a plain R block `{ ... }` — which already evaluates to the value of its last instruction, so no wrapper or call is emitted.
 
-Use `R { ... }` only as a **last resort for the smallest unavoidable interop fragment** (dplyr NSE, formulas `~`, a package call with no typed signature yet). Keep a typed TypR signature around it, and convert inputs/outputs at the boundary. Before reaching for `R { ... }`, look for a typed TypR or `typr://stdlib` equivalent.
-
-**Do not** wrap an entire function body in `R { ... }` when the logic can be written in TypR:
-
-```typr
-// Avoid: typed shell, untyped body
-fn mean_pos(xs: [num]): num {
-  R { mean(xs[xs > 0]) }
-}
-
-// Prefer: typed TypR body; use R { } only for the untyped fragment
-fn mean_pos(xs: [num]): num {
-  let pos <- xs |> filter(fn(x: num): bool { x > 0.0 });
-  mean(pos)
-}
-```
+This is the preferred form for idiomatic R that is difficult to type (pipes `%>%`/`|>`, dplyr NSE, formulas `~`, etc.) when you just want a value without worrying about the type system.
 
 ---
 
@@ -94,8 +81,8 @@ Vectorial blocks are re-parsed as a sequence of TypR elements (literals, calls, 
 | Form | Type-checked? | Use case |
 |------|--------------|----------|
 | `extern` | signature yes, body no | Typed interop with existing R functions |
-| `function(...)` | no | Untyped R functions |
-| `R { }` | no | Smallest unavoidable untyped fragment (NSE, formulas, missing typed binding); not a whole function body |
+| `function(...)` | arity only, result: `Any` | Untyped R functions |
+| `R { }` | no | Idiomatic R values (pipes, NSE, formulas) |
 | `JS { }` | no | JavaScript target |
 | `@{ }@` | partially (TypR elements only) | Lightweight vectorial expressions |
 | `Class(...)` | naming only | Referencing existing R classes |

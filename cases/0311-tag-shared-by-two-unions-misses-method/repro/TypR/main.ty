@@ -1,0 +1,6 @@
+type Shape <- .Circle(num) | .Square(num);
+type Blob <- .Circle(num) | .Drop(int);
+let area <- fn(s: Shape): char { "a shape" };
+let kind <- fn(s: Blob): char { "a blob" };
+print(paste0("area=", area(.Circle(1.0))));
+print(paste0("kind=", kind(.Circle(1.0))));

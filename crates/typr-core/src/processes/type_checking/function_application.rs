@@ -92,7 +92,11 @@ fn build_success(
     TypeContext::new(return_type, new_expr, context.clone()).with_errors(param_errors)
 }
 
-fn filter_by_first_param(signatures: &[FunctionType], first_arg_type: &Type, context: &Context) -> Vec<FunctionType> {
+pub(crate) fn filter_by_first_param(
+    signatures: &[FunctionType],
+    first_arg_type: &Type,
+    context: &Context,
+) -> Vec<FunctionType> {
     let reduced_arg = reduce_type(context, first_arg_type);
     // Reduce each candidate's first param exactly once — this used to be
     // recomputed a second time for every signature that fell through to the
@@ -140,6 +144,15 @@ fn filter_by_first_param(signatures: &[FunctionType], first_arg_type: &Type, con
         .chain(unifiable)
         .map(|(sig, _, _)| sig.clone())
         .collect()
+}
+
+fn is_array_of_records(typ: &Type, context: &Context) -> bool {
+    match typ.reduce(context) {
+        Type::Vec(kind, _, elem, _) => {
+            !matches!(kind, VecType::DataFrame) && facets::record_facet(context, &elem.reduce(context)).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// `#N` in a parameter stands for whatever length the caller has, an unknown
@@ -1627,6 +1640,11 @@ fn match_call_types(
     var: &Var,
     context: &Context,
 ) -> Option<MatchedCall> {
+    let signatures: &[FunctionType] = &signatures
+        .iter()
+        .filter(|sig| opaque_arguments_agree(sig, types, context))
+        .cloned()
+        .collect::<Vec<_>>();
     // Second attempt (refined types, plan Phase 5): when no signature accepts
     // the arguments as typed, retry with each argument that only fails to
     // *prove* a refinement (`[int]` given for `[3, int]`) standing in as the
@@ -1688,6 +1706,139 @@ fn match_call_types(
         }
     }
     None
+}
+
+/// `set: (State<T>, T)`: `counter: State<int>` settles `T`, and the other
+/// arguments must fit it. Unification keeps one binding per generic and does not
+/// compare it with the next one, which let `set(counter, "wrong")` through.
+/// Only opaque types settle a generic here: their argument is all the checker
+/// knows of their content.
+fn opaque_arguments_agree(declared: &FunctionType, types: &[Type], context: &Context) -> bool {
+    let params = declared.get_param_types();
+    let mut settled: Vec<(String, Type)> = Vec::new();
+    for (param, arg) in params.iter().zip(types) {
+        let (Type::Alias(name, param_args, _, _), Type::Alias(arg_name, arg_args, _, _)) = (param, arg) else {
+            continue;
+        };
+        if name != arg_name || !matches!(reduce_type(context, arg), Type::Alias(_, _, true, _)) {
+            continue;
+        }
+        for (generic, value) in param_args.iter().zip(arg_args) {
+            if let Type::Generic(id, _) = generic {
+                let open = value.has_generic() || matches!(value, Type::Any(_));
+                if !open && !settled.iter().any(|(known, _)| known == id) {
+                    settled.push((id.clone(), value.clone().generalize()));
+                }
+            }
+        }
+    }
+    if settled.is_empty() {
+        return true;
+    }
+    params.iter().zip(types).all(|(param, arg)| {
+        let expected = signature_normalization::rewrite(param, &mut |t| match t {
+            Type::Generic(id, _) => settled.iter().find(|(known, _)| known == id).map(|(_, v)| v.clone()),
+            _ => None,
+        });
+        expected == *param
+            || expected.has_generic()
+            || matches!(expected, Type::Function(..))
+            || matches!(arg, Type::Any(_) | Type::Generic(..))
+            || arg.is_subtype_raw(&expected, context)
+    })
+}
+
+/// The arguments of a call that names some of them, in the order of the
+/// parameters.
+pub struct ArrangedArguments {
+    /// One value per parameter, up to the last one given. A parameter left out
+    /// holds its default value.
+    pub values: Vec<Lang>,
+    /// For each value, the name of its parameter, and whether the call gives it.
+    pub given: Vec<(String, bool)>,
+}
+
+/// Put `f(beta = 3, alpha = 1)` in the order of the parameters of `f`: names
+/// first, then the other values in the parameters left, as R does.
+///
+/// `None` when no argument is named, or when `f` is an R function, whose own
+/// argument matching applies. `Some(Err(signatures))` when no definition of `f`
+/// has parameters with these names.
+pub fn arrange_named_arguments(
+    context: &Context,
+    var: &Var,
+    values: &[Lang],
+) -> Option<Result<ArrangedArguments, Vec<String>>> {
+    let name = var.get_name();
+    if !values.iter().any(|v| matches!(v, Lang::KeyValue { .. }))
+        || context.is_extern_fn(&name)
+        || context.is_import_from_fn(&name)
+    {
+        return None;
+    }
+    let signatures: Vec<Vec<ArgumentType>> = context
+        .get_functions_from_name(&name)
+        .into_iter()
+        .filter_map(|(_, typ)| match typ {
+            Type::Function(params, _, _) => Some(params),
+            _ => None,
+        })
+        .collect();
+    // Extra names may go to a variadic parameter.
+    if signatures.is_empty() || signatures.iter().flatten().any(|p| p.is_variadic()) {
+        return None;
+    }
+    let mut arranged: Vec<ArrangedArguments> = signatures.iter().filter_map(|p| arrange_for(p, values)).collect();
+    if arranged.len() > 1 {
+        let matching = arranged
+            .iter()
+            .position(|a| chosen_parameters(context, var, &a.values).is_some());
+        return Some(Ok(arranged.swap_remove(matching.unwrap_or(0))));
+    }
+    // The declared names of a standard function may not be R's (`digits`).
+    if arranged.is_empty() && !context.definitions.iter().any(|d| d.name == name) {
+        return None;
+    }
+    Some(arranged.pop().ok_or_else(|| {
+        signatures
+            .iter()
+            .map(|params| {
+                let params: Vec<String> = params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.get_argument_str(), p.get_type().pretty()))
+                    .collect();
+                format!("({})", params.join(", "))
+            })
+            .collect()
+    }))
+}
+
+fn arrange_for(params: &[ArgumentType], values: &[Lang]) -> Option<ArrangedArguments> {
+    let mut slots: Vec<Option<Lang>> = vec![None; params.len()];
+    for value in values {
+        if let Lang::KeyValue { key, value, .. } = value {
+            let index = params.iter().position(|p| p.get_argument_str() == key.trim())?;
+            if slots[index].replace((**value).clone()).is_some() {
+                return None;
+            }
+        }
+    }
+    for value in values.iter().filter(|v| !matches!(v, Lang::KeyValue { .. })) {
+        *slots.iter_mut().find(|slot| slot.is_none())? = Some(value.clone());
+    }
+    let last = slots.iter().rposition(|slot| slot.is_some())?;
+    let mut arranged = ArrangedArguments {
+        values: Vec::new(),
+        given: Vec::new(),
+    };
+    for (slot, param) in slots.into_iter().zip(params).take(last + 1) {
+        arranged.given.push((param.get_argument_str(), slot.is_some()));
+        arranged.values.push(match slot {
+            Some(value) => value,
+            None => param.get_default()?.clone(),
+        });
+    }
+    Some(arranged)
 }
 
 /// The signature shared by the functions of `var`, when `var` is an array of
@@ -1835,7 +1986,16 @@ fn apply_from_variable_inner(var: Var, context: &Context, parameters: &[Lang], h
     let (expanded_parameters, types, param_errors, arg_context) =
         get_expanded_parameters_with_their_types(context, parameters);
     let context = &arg_context;
-    let declared_signatures = var.get_functions_from_name(context);
+    let mut declared_signatures = var.get_functions_from_name(context);
+    if var.get_name().starts_with('`') && types.iter().any(|t| is_array_of_records(t, context)) {
+        // `+: (Vec[#M, T], Vec[#M, T])` is R's own operator, on atomic vectors.
+        // `intervals + intervals` is the `+` of `Interval`, lifted.
+        declared_signatures.retain(|sig| {
+            !sig.get_param_types()
+                .iter()
+                .any(|p| matches!(p, Type::Vec(_, _, elem, _) if matches!(**elem, Type::Generic(..))))
+        });
+    }
     let (all_signatures, id_clashes) = instantiate_signatures(&declared_signatures, &types, context);
 
     // A closure first takes the parameter types the signature expects.
@@ -2164,6 +2324,23 @@ fn build_function_lang(h: &HelpData, new_values: Vec<Lang>, fun_typ: &FunctionTy
     }
 }
 
+/// The parameter types, as declared, of the signature a call to `var` with
+/// `arguments` resolves to. The matching is the checker's own.
+pub fn chosen_parameters(context: &Context, var: &Var, arguments: &[Lang]) -> Option<Vec<Type>> {
+    let (parameters, types, _, context) = get_expanded_parameters_with_their_types(context, arguments);
+    let declared = var.get_functions_from_name(&context);
+    let (signatures, _) = instantiate_signatures(&declared, &types, &context);
+    let chosen = match_call(&signatures, FILTERS, &types, &parameters, var, &context)?.signature;
+    if declared.iter().any(|d| d.get_param_types() == chosen.get_param_types()) {
+        return Some(chosen.get_param_types());
+    }
+    // The signature was instantiated: find the declaration it comes from.
+    declared.iter().find_map(|signature| {
+        let (one, _) = instantiate_signatures(std::slice::from_ref(signature), &types, &context);
+        match_call(&one, FILTERS, &types, &parameters, var, &context).map(|_| signature.get_param_types())
+    })
+}
+
 pub fn apply_from_expression(context: &Context, fn_var_name: &Lang, values: &[Lang], h: &HelpData) -> TypeContext {
     // Collect errors from parameters but return Any type
     let (_expanded_parameters, _types, param_errors, _) = get_expanded_parameters_with_their_types(context, values);
@@ -2200,7 +2377,28 @@ pub fn function_application(context: &Context, fn_var_name: &Lang, values: &[Lan
             // validation has to run explicitly on this path too — see
             // `validate_forced_dispatch`.
             let forced_dispatch_error = crate::processes::type_checking::validate_forced_dispatch(context, &var);
-            let tc = apply_from_variable(var, context, values, h);
+            let tc = match arrange_named_arguments(context, &var, values) {
+                None => apply_from_variable(var, context, values, h),
+                Some(Ok(arranged)) => {
+                    let mut tc = apply_from_variable(var, context, &arranged.values, h);
+                    // The names stay in the program: the transpiler needs to
+                    // know which parameters were left out.
+                    if let Lang::FunctionApp { arguments, .. } = &mut tc.lang {
+                        *arguments = values.to_vec();
+                    }
+                    tc
+                }
+                Some(Err(signatures)) => {
+                    let (_, types, mut errors, _) = get_expanded_parameters_with_their_types(context, values);
+                    errors.push(TypRError::Type(TypeError::NoMatchingSignature(
+                        var.get_name(),
+                        types,
+                        signatures,
+                        h.clone(),
+                    )));
+                    TypeContext::new(builder::any_type(), Lang::Empty(h.clone()), context.clone()).with_errors(errors)
+                }
+            };
             match forced_dispatch_error {
                 Some(err) => tc.with_errors(vec![err]),
                 None => tc,
@@ -2433,9 +2631,9 @@ mod tests {
         assert_eq!(
             res.iter().cloned().collect::<Vec<_>>(),
             vec![
-                "`f3.Union0` <- (function(a) {\n\"hello\" |> as.Character()\n} |> as.Character()) |> as.Function0()\n"
+                "`f3.character` <- (function(a) {\n\"hello\" |> typr_as_Character()\n} |> typr_as_Character()) |> typr_as_Function0()\n"
                     .to_string(),
-                "f3(\"h1\" |> as.Character())".to_string(),
+                "f3(\"h1\" |> typr_as_Character())".to_string(),
             ]
         );
     }
@@ -3296,7 +3494,7 @@ mod tests {
     #[test]
     fn test_forced_dispatch_with_matching_implementation_type_checks() {
         let src = "type Personne <- list{ name: char };\n\
-                   type Animal <- list{ name: char };\n\
+                   type Animal <- list{ name: char, legs: int };\n\
                    let greet <- fn(x: Personne, y: Personne): Personne { x };\n\
                    let greet <- fn(x: Animal, y: Animal): Animal { x };\n\
                    let p1 <- Personne:{ name = \"a\" };\n\

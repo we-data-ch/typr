@@ -1,0 +1,3 @@
+let qty: int <- 3;
+let pri: num <- 1.5;
+print(qty * pri);

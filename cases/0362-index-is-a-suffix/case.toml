@@ -1,0 +1,8 @@
+title = "an index applies to the whole expression on its left"
+cmd = "run"
+layer = "parse"
+status = "fixed"
+created = "2027-01-02"
+origin = "session"
+checked = false
+test = false

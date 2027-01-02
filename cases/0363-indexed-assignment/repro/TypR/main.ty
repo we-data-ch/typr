@@ -1,0 +1,12 @@
+let vals <- [10, 20, 30];
+vals[1] = 51;
+vals[-1] <- 73;
+print(vals);
+let rec <- list(xs = [1, 2, 3]);
+rec$xs[2] <- 92;
+print(rec$xs);
+let recs <- [list(age = 3), list(age = 4)];
+recs[1] <- list(age = 77);
+print(recs[1]$age);
+let edit <- fn(env: Any, val: Any): Any { env[["k"]] <- val; env[["k"]] };
+print(edit(list(k = 1), 88));

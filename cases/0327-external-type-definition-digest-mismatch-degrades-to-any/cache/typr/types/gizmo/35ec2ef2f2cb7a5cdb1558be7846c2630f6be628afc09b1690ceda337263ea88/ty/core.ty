@@ -1,0 +1,3 @@
+@spin_gizmo: (int) -> int;
+
+# corrupted after the lock was written

@@ -1,0 +1,8 @@
+title = "Type arguments of a generic interface are substituted in its methods"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "perso"
+checked = false
+test = false

@@ -6,76 +6,76 @@
 #' @method dist numeric
 `dist.numeric` <- (function(p) {
   {
-    0 |> as.Number()
+    0 |> typr_as_Number()
   } |>
-    as.Number()
+    typr_as_Number()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
-#' @method pos default
-`pos.default` <- (function(x) {
+#' @method pos integer
+`pos.integer` <- (function(x) {
   {
     x
   } |>
-    as.Integer()
+    typr_as_Integer()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 #' @method f numeric
 `f.numeric` <- (function(v, n) {
   {
-    if (length(v) == 2L |> as.Integer()) {
+    if (length(v) == 2L |> typr_as_Integer()) {
       dist(v)
     } else {
-      0 |> as.Number()
+      0 |> typr_as_Number()
     }
-    if (2L |> as.Integer() == length(v)) {
+    if (2L |> typr_as_Integer() == length(v)) {
       dist(v)
     } else {
-      0 |> as.Number()
+      0 |> typr_as_Number()
     }
     if (
       {
-        length(v) > 1L |> as.Integer()
+        length(v) > 1L |> typr_as_Integer()
       } &&
         {
-          length(v) < 3L |> as.Integer()
+          length(v) < 3L |> typr_as_Integer()
         }
     ) {
       dist(v)
     } else {
-      0 |> as.Number()
+      0 |> typr_as_Number()
     }
-    if (n > 0L |> as.Integer()) {
+    if (n > 0L |> typr_as_Integer()) {
       pos(n)
     } else {
-      0L |> as.Integer()
+      0L |> typr_as_Integer()
     }
-    if (n <= 0L |> as.Integer()) {
-      0L |> as.Integer()
+    if (n <= 0L |> typr_as_Integer()) {
+      0L |> typr_as_Integer()
     } else {
       pos(n)
     }
     if (
       !{
-        n < 1L |> as.Integer()
+        n < 1L |> typr_as_Integer()
       }
     ) {
       pos(n)
     } else {
-      0L |> as.Integer()
+      0L |> typr_as_Integer()
     }
-    if (length(v) == 2L |> as.Integer()) {
-      if (n > 0L |> as.Integer()) {
+    if (length(v) == 2L |> typr_as_Integer()) {
+      if (n > 0L |> typr_as_Integer()) {
         dist(v)
       } else {
-        0 |> as.Number()
+        0 |> typr_as_Number()
       }
     } else {
-      0 |> as.Number()
+      0 |> typr_as_Number()
     }
-    0 |> as.Number()
+    0 |> typr_as_Number()
   } |>
-    as.Number()
+    typr_as_Number()
 }) |>
-  as.Generic()
+  typr_as_Generic()

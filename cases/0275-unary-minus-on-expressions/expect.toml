@@ -6,16 +6,16 @@ file = "R/main.R"
 must_contain = "-x"
 [[rule]]
 file = "R/main.R"
-must_contain = "`*`(-n, 3L |> as.Integer())"
+must_contain = "`*`(-n, 3L |> typr_as_Integer())"
 [[rule]]
 file = "R/main.R"
-must_contain = "`-`(3L |> as.Integer(), -n)"
+must_contain = "`-`(3L |> typr_as_Integer(), -n)"
 [[rule]]
 file = "R/main.R"
-must_contain = "print(-(sq(3 |> as.Number())))"
+must_contain = "print(-(sq(3 |> typr_as_Number())))"
 [[rule]]
 file = "R/main.R"
-must_contain = "seq(-n, 2L |> as.Integer(), 1L |> as.Integer())"
+must_contain = "seq(-n, 2L |> typr_as_Integer(), 1L |> typr_as_Integer())"
 [[rule]]
 file = "R/main.R"
 must_contain = "v[[length(v) + 1L - n]]"

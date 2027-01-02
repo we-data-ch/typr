@@ -1,0 +1,8 @@
+title = "`null` ou `na` en premier argument ne trouve pas la méthode de `T | null` ou `T | na`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

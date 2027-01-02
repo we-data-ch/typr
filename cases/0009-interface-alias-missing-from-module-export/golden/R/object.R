@@ -11,14 +11,15 @@ Id <- function(id, .spread = NULL) {
   explicit <- list()
   if (!missing(id)) explicit[["id"]] <- id
   x <- typr_spread_record(explicit, .spread)
-  as.Id(x)
+  typr_as_Id(x)
 }
-as.Id <- function(x) {
+typr_as_Id <- function(x) {
   if (!inherits(x, "Id")) class(x) <- c("Id", "list")
   x <- validate_Id(x)
   x <- validate(x)
   x
 }
+as.Id <- typr_as_Id
 validate_Id <- function(x) {
   required_fields <- c("id")
   missing_fields <- setdiff(required_fields, names(x))
@@ -36,14 +37,15 @@ Object <- function(id, .spread = NULL) {
   explicit <- list()
   if (!missing(id)) explicit[["id"]] <- id
   x <- typr_spread_record(explicit, .spread)
-  as.Object(x)
+  typr_as_Object(x)
 }
-as.Object <- function(x) {
+typr_as_Object <- function(x) {
   if (!inherits(x, "Object")) class(x) <- c("Object", "list")
   x <- validate_Object(x)
   x <- validate(x)
   x
 }
+as.Object <- typr_as_Object
 validate_Object <- function(x) {
   required_fields <- c("id")
   missing_fields <- setdiff(required_fields, names(x))
@@ -60,7 +62,7 @@ validate_Object <- function(x) {
 #' @method get_object_by_id Array0
 `get_object_by_id.Array0` <- (function(objects) {
 NA
-} |> as.Object()) |> as.Generic()
+} |> typr_as_Object()) |> typr_as_Generic()
 
 object$Id <- Id
 object$Object <- Object

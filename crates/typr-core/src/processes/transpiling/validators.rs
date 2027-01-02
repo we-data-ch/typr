@@ -23,6 +23,7 @@ use crate::processes::transpiling::refinement_checks::wrap_set;
 use crate::processes::transpiling::{escape_r_string, escape_r_string_content};
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
+use crate::processes::type_checking::indexing;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::unification::type_substitution;
 use std::collections::HashSet;
@@ -43,6 +44,17 @@ pub(crate) fn resolve_alias(context: &Context, name: &str, params: &[Type]) -> O
     Some(type_substitution(&target, &substitutions))
 }
 
+/// How generated R reads the field `name` of `x`, of type `type_name`. Where the
+/// program defines `[[` for that type, `x[["name"]]` would call it.
+fn field_read(context: &Context, type_name: &str, name: &str) -> String {
+    let typ = Type::Alias(type_name.to_string(), vec![], false, Default::default());
+    if indexing::defines(context, &typ, indexing::ELEMENT) {
+        format!(".subset2(x, \"{name}\")")
+    } else {
+        format!("x[[\"{name}\"]]")
+    }
+}
+
 /// R statements checking every field of the record (or every column of the
 /// data frame) `type_name`. Fields whose type has no runtime shape (generics,
 /// functions, tagged unions…) produce nothing: only their presence is checked.
@@ -58,7 +70,7 @@ pub fn field_checks(context: &Context, type_name: &str, fields: &[&ArgumentType]
     for field in fields {
         let name = r_name_string(&field.get_argument_str());
         let target = Target {
-            accessor: format!("x[[\"{name}\"]]"),
+            accessor: field_read(context, type_name, &name),
             path: name,
             nullable: false,
             in_column: column,
@@ -178,6 +190,7 @@ fn coercion_base(context: &Context, typ: &Type, visited: &mut HashSet<String>) -
 }
 
 fn coerce_field(context: &Context, type_name: &str, name: &str, typ: &Type, lines: &mut Vec<String>) {
+    let read = field_read(context, type_name, name);
     if let Type::Vec(_, _, element, _) = typ {
         let mut visited = HashSet::new();
         if let Some(base) = coercion_base(context, element, &mut visited) {
@@ -189,8 +202,8 @@ fn coerce_field(context: &Context, type_name: &str, name: &str, typ: &Type, line
                     CoercionBase::Char => unreachable!(),
                 };
                 lines.push(format!(
-                    "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- typr_coerce_each(x[[\"{}\"]], {}, \"{}\", \"{}\")",
-                    name, name, name, name, helper, escape_r_string_content(type_name), name
+                    "  if (!is.null({read}) && !is.na({read}[1])) x[[\"{}\"]] <- typr_coerce_each({read}, {}, \"{}\", \"{}\")",
+                    name, helper, escape_r_string_content(type_name), name
                 ));
                 return;
             }
@@ -206,12 +219,9 @@ fn coerce_field(context: &Context, type_name: &str, name: &str, typ: &Type, line
             CoercionBase::Char => return,
         };
         lines.push(format!(
-            "  if (!is.null(x[[\"{}\"]]) && !is.na(x[[\"{}\"]][1])) x[[\"{}\"]] <- {}(x[[\"{}\"]], \"{}\", \"{}\")",
-            name,
-            name,
+            "  if (!is.null({read}) && !is.na({read}[1])) x[[\"{}\"]] <- {}({read}, \"{}\", \"{}\")",
             name,
             helper,
-            name,
             escape_r_string_content(type_name),
             name
         ));
@@ -398,8 +408,17 @@ impl Checker<'_> {
     }
 
     fn check_union(&mut self, typ: &Type, target: &Target, out: &mut Vec<String>) {
+        // The aliases looked through count as being expanded: `type Node <-
+        // list{ next: Node | null }` would be unrolled forever otherwise.
+        let mut seen = self.expanding.clone();
         let mut members = Vec::new();
-        self.flatten_members(typ, &mut HashSet::new(), &mut members);
+        self.flatten_members(typ, &mut seen, &mut members);
+        let outer = std::mem::replace(&mut self.expanding, seen);
+        self.check_members(typ, members, target, out);
+        self.expanding = outer;
+    }
+
+    fn check_members(&mut self, typ: &Type, mut members: Vec<Type>, target: &Target, out: &mut Vec<String>) {
         let has_na = members.iter().any(|m| matches!(m, Type::NA(_)));
         let has_null = members.iter().any(|m| matches!(m, Type::Null(_)));
         members.retain(|m| !matches!(m, Type::NA(_) | Type::Null(_)));

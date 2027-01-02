@@ -21,6 +21,7 @@ use crate::components::language::ModulePosition;
 use crate::components::language::TargetAttr;
 use crate::components::r#type::vector_type::ConstructorCategory;
 use crate::components::r#type::Type;
+use crate::processes::parsing::elements::array;
 use crate::processes::parsing::elements::break_exp;
 use crate::processes::parsing::elements::chars;
 use crate::processes::parsing::elements::next_exp;
@@ -988,7 +989,7 @@ fn assign(s: Span) -> IResult<Span, Vec<Lang>> {
 
 /// Left-hand side of a reassignment: a variable, optionally followed by a
 /// `$field` chain (`d$b <- true;`, `d$b$c <- 1;`) to update a list field in
-/// place. Built as nested `Op::Dollar` nodes with the same operand roles as an
+/// place, and by one index (`d$b[1] <- 1;`). Built as nested `Op::Dollar` nodes with the same operand roles as an
 /// ordinary `$` access (`rhs` = receiver, `lhs` = field name).
 fn assign_target(s: Span) -> IResult<Span, (Lang, Case)> {
     let (s, (var, case)) = variable(s)?;
@@ -999,6 +1000,20 @@ fn assign_target(s: Span) -> IResult<Span, (Lang, Case)> {
         rhs: Box::new(receiver),
         lhs: Box::new(field),
     });
+    let (s, index) = opt(array).parse(s)?;
+    let target = match index {
+        Some(index) => {
+            let mut indexed = Lang::ArrayIndexing {
+                help_data: target.get_help_data(),
+                identifier: Box::new(target),
+                indexing: Box::new(index),
+            };
+            // `v[1]` and `v` start together: only their ends tell their types apart.
+            indexed.set_help_data_end(s.location_offset());
+            indexed
+        }
+        None => target,
+    };
     Ok((s, (target, case)))
 }
 

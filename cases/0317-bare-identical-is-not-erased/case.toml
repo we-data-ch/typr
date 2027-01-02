@@ -1,0 +1,8 @@
+title = "Un `identical` ordinaire est émis sans `erase`"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

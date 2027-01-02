@@ -1,0 +1,1 @@
+RFC 0055. `v[i] <- x` replaces one element (`set_at`, so an index out of range is an error and never grows the array with `NA`). `v[1] = 5;` used to be read as a comparison: it compiled and changed nothing.

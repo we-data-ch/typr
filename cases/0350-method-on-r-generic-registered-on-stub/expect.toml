@@ -1,0 +1,9 @@
+[[rule]]
+file = "R/main.R"
+must_contain = "S3method(base::seq, \"hms\")"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "#' @export\nseq <-"
+[[rule]]
+file = "R/main.R"
+must_not_contain = "base::scale"

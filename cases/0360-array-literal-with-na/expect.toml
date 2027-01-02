@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = "[1]  2 NA"
+[[rule]]
+file = "@run"
+must_contain = "[1] NA  5  6"
+[[rule]]
+file = "@run"
+must_contain = "[1] NA NA"
+[[rule]]
+file = "@run"
+must_contain = "[1] \"a\" NA"
+[[rule]]
+file = "@run"
+must_not_contain = "doesn't type-check"

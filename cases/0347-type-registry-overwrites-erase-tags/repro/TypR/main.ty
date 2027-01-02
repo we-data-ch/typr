@@ -1,0 +1,1 @@
+@export let bare <- fn(x: Any): Any { R { erase(x) } };

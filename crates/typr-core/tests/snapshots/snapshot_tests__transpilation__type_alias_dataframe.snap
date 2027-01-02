@@ -7,14 +7,15 @@ Df <- function(id, name, .spread = NULL) {
   if (!missing(id)) explicit[["id"]] <- id
   if (!missing(name)) explicit[["name"]] <- name
   x <- typr_spread_record(explicit, .spread)
-  as.Df(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))
+  typr_as_Df(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))
 }
-as.Df <- function(x) {
+typr_as_Df <- function(x) {
   if (!inherits(x, "Df")) class(x) <- c("Df", "data.frame", "list")
   x <- validate_Df(x)
   x <- validate(x)
   x
 }
+as.Df <- typr_as_Df
 validate_Df <- function(x) {
   if (!is.data.frame(x)) typr_fail("Df", "", "wrong_class", "data.frame", class(x)[1], "Validation failed for type Df: expected a data.frame")
   required_fields <- c("id", "name")

@@ -1,0 +1,1 @@
+@export let vec_cast__hms__character <- fn(x: [char]): int { 1 };

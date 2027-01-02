@@ -1,7 +1,7 @@
 - **Status:** accepted
 - **RFC PR:** we-data-ch/typr#31
 - **Tracking issue:** we-data-ch/typr#32
-- **Implemented in:** not yet
+- **Implemented in:** v0.6.0 (manifest format PR #33; loading/registry commits 8840af9, 02782cb)
 - **Start date:** 2026-09-12
 
 # External type definitions
@@ -502,16 +502,19 @@ Explicitly out of scope here, deferred to `registry.md`'s later milestones:
       verification, `~/.cache/typr/types/<pkg>/<digest>/`
       (`crates/typr-cli/src/type_registry.rs`; see `typR/registry.md` §13 J2
       for detail)
-- [ ] `cases/`: missing definition, tier below `trust`, version below `since`,
+- [x] `cases/`: missing definition, tier below `trust`, version below `since`,
       version above `until`, unreachable repository, digest mismatch — each
-      asserting *no hard error*, only degradation. Covered so far only by
-      Rust unit/integration tests
-      (`standard_library.rs::tests`, `type_registry.rs::tests`) and a manual
-      end-to-end smoke test through the real `typr` binary — not yet by a
-      `cases/NNNN-…` entry replayed through `typr case run`, since that
-      would need a portable way to pre-populate `~/.cache/typr/types/` for a
-      sandboxed `repro/` (the cache lives outside the project directory by
-      design, §7.4). See `typR/registry.md` §13 J2 for detail.
+      asserting *no hard error*, only degradation. End-to-end cases:
+      `0066` (tier below `trust`), `0067` (version below `since`),
+      `0325` (version above `until`), `0326` (missing cache) and `0327`
+      (digest mismatch); `0066`/`0067` also use non-resolving
+      `github:test/...` repositories with valid cached copies, covering the
+      unreachable-repository-with-cache path. Each case bundles the cache under
+      `cache/` and points `$XDG_CACHE_HOME` at it. The cases pin fail-open
+      resolution (warning, build success); they do not call a name from a
+      definition that could not be loaded as a whole, because that name is then
+      an unknown symbol (see the known-gap note in the how-to). Rust unit tests
+      still cover the version/tier/degradation helpers.
 - [x] `[capabilities]` gate enforced at fetch time (reject undeclared R;
       confirm-or-`--allow-r` for declared)
       (`crates/typr-cli/src/type_registry.rs::check_capabilities`, enforced
@@ -521,7 +524,10 @@ Explicitly out of scope here, deferred to `registry.md`'s later milestones:
       warning, never a blocking confirmation)
 - [x] `syntaxe.md` — no lexeme changes were made throughout this RFC's
       implementation
-- [ ] Documentation PR on `we-data-ch/typr.github.io` (a How-to page for
-      consuming an external definition; a Reference page for the manifest and
-      `#!` keys), landing in the same release
-- [ ] `Implemented in:` filled in above
+- [x] Documentation on `we-data-ch/typr.github.io`: `docs/howto/external-type-definitions.md`
+      (how to add/update/vendor, trust, version floors, degradation, capabilities,
+      troubleshooting) and `docs/reference/type-definition-manifest.md` (manifest,
+      `#!` keys, tiers/trust, lock entries, digest/cache layout, capabilities),
+      added to the sidebars.
+- [x] `Implemented in:` filled in above — v0.6.0 (manifest format PR #33;
+      loading/registry commits 8840af9 and 02782cb).

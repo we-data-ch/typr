@@ -129,6 +129,7 @@ pub fn format(ty: &Type) -> String {
             _,
         ) => format!("{}{}{}", a, op, b),
         Type::UnknownFunction(_) => "UnknownFunction".to_string(),
+        Type::NA(_) => "na".to_string(),
         Type::RClass(elem, _) => format!("class({})", elem.iter().cloned().collect::<Vec<_>>().join(", ")),
         // Written order, not that of `IntersectionType`'s `HashSet`.
         Type::Operator(TypeOperator::Intersection, left, right, _) => {

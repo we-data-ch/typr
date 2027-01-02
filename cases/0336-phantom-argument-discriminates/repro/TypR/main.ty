@@ -1,0 +1,6 @@
+type Patient <- list { name: char };
+type Treatment <- list { dose: num };
+opaque Id<E> <- int;
+let show_patient <- fn(pid: Id<Patient>): char { "patient" };
+let tid: Id<Treatment> <- 1 as! Id<Treatment>;
+print(show_patient(tid));

@@ -14,6 +14,8 @@
 //! * `x <op> c`          ->  measure `Value` (scalars only)
 //! * `a && b` (then-branch) and `a || b` (else-branch), `!c`
 //!
+//! * `is_na(x)` when it is false  ->  `x` is no longer `| na`
+//!
 //! The else-branch uses the negated comparison; `==` says nothing when
 //! false, and neither does `!=` when true.
 
@@ -23,10 +25,57 @@ use crate::components::language::var::Var;
 use crate::components::language::Lang;
 use crate::components::r#type::refinement::{Interval, Measure, RefinementSet};
 use crate::components::r#type::Type;
+use crate::processes::type_checking::missing_values::without_na;
 use crate::processes::type_checking::type_arithmetic::apply_refinements;
 use crate::processes::type_checking::type_comparison::reduce_type;
 
 type Fact = (String, Measure, Interval);
+
+/// The variables `is_na()` was false for when `cond` evaluates to `holds`.
+fn present(cond: &Lang, holds: bool, out: &mut Vec<String>) {
+    match cond {
+        Lang::Scope { body, .. } if body.len() == 1 => present(&body[0], holds, out),
+        Lang::Not { value, .. } => present(value, !holds, out),
+        Lang::Operator { operator, lhs, rhs, .. }
+            if (holds && matches!(operator, Op::And(_) | Op::And2(_)))
+                || (!holds && matches!(operator, Op::Or(_) | Op::Or2(_))) =>
+        {
+            present(lhs, holds, out);
+            present(rhs, holds, out);
+        }
+        Lang::FunctionApp {
+            identifier, arguments, ..
+        } => match (&**identifier, arguments.as_slice()) {
+            (Lang::Variable { name: f, .. }, [Lang::Variable { name, .. }]) if f == "is_na" && !holds => {
+                out.push(name.clone());
+            }
+            (Lang::Variable { name: f, .. }, [left, right])
+                if matches!((f.trim_matches('`'), holds), ("&&" | "&", true) | ("||" | "|", false)) =>
+            {
+                present(left, holds, out);
+                present(right, holds, out);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// `is_na(v)` on a vector is a vector, never a condition: only a scalar is narrowed.
+fn narrow_present(context: Context, name: &str) -> Context {
+    let mut entries = context.typing_context.entries_named(name);
+    if entries.len() != 1 {
+        return context;
+    }
+    let (var, declared) = entries.remove(0);
+    match without_na(&context, &declared) {
+        Some(typ) if !matches!(typ, Type::Vec(..)) => {
+            let snapshot = context.clone();
+            context.replace_or_push_var_type(var, typ, &snapshot)
+        }
+        _ => context,
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Cmp {
@@ -174,6 +223,11 @@ fn facts(cond: &Lang, holds: bool, out: &mut Vec<Fact>) {
 
 /// `context` as it is inside the branch entered when `cond` is `holds`.
 pub fn narrow(context: &Context, cond: &Lang, holds: bool) -> Context {
+    let mut not_na = Vec::new();
+    present(cond, holds, &mut not_na);
+    let context = &not_na
+        .iter()
+        .fold(context.clone(), |ctx, name| narrow_present(ctx, name));
     let mut found = Vec::new();
     facts(cond, holds, &mut found);
     // One narrowing per variable, from the meet of all its facts

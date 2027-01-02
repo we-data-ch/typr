@@ -1,0 +1,8 @@
+title = "Le registre des types écrase l'environnement des tags : `erase()` ne fait rien dans un package installé"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

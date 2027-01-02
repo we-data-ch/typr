@@ -22,7 +22,8 @@ A side-by-side comparison of R and TypR.
 | Pattern matching | `switch()`, barely typed | `match` with tag/type/record/tuple/wildcard patterns |
 | Modules | packages / `local()` / ad-hoc environments | `module M { ... }` → R environment, explicit `@pub` visibility |
 | Generics | none (dynamic S3 dispatch) | type parameters `T`, kind sigils (`%R @I ^S ?B #N`) |
-| Mutation | `x <- f(x)` explicit | `expr!;` sugar + `State` for real shared mutation |
+| Mutation | `x <- f(x)` explicit | `expr!;` sugar + [`State<T>`](bindings-mutation.md#shared-mutable-state) for real shared mutation |
+| Split a string | `strsplit(x, ",")[[1]]` (regex by default, returns a list) | `"a,b".split(",")` → `[char]`, literal separator, lifts element-wise |
 | Output | R directly executed | transpiles to idiomatic R (`R/*.R`) — 100% of generated R is readable and executable as-is |
 
 ---

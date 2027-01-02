@@ -1,0 +1,16 @@
+type Indexed <- interface { `[[`: (Self, int) -> int };
+type Stack <- list { items: [int] };
+let `[[` <- fn(stk: Stack, pos: int): int { let elems <- stk$items; elems[pos] + 100 };
+let `[[<-` <- fn(stk: Stack, pos: int, val: int): Stack { Stack:{ items = set_at(stk$items, pos, val) } };
+let `[` <- fn(stk: Stack, pos: [int]): Stack { Stack:{ items = stk$items[pos] } };
+let first <- fn(src: Indexed): int { src[1] };
+let stk <- Stack:{ items = [1, 2, 3] };
+print(stk[1]);
+print(stk[[2]]);
+stk[1] <- 50;
+print(first(stk));
+print(stk[2:3].items);
+opaque Token <- [int];
+let `[[` <- fn(tok: Token, pos: int): int { 777 };
+let tok <- [1, 2] as! Token;
+print(tok[1]);

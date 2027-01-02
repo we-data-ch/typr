@@ -9,14 +9,15 @@ Object <- function(a, b, .spread = NULL) {
   if (!missing(a)) explicit[["a"]] <- a
   if (!missing(b)) explicit[["b"]] <- b
   x <- typr_spread_record(explicit, .spread)
-  as.Object(x)
+  typr_as_Object(x)
 }
-as.Object <- function(x) {
+typr_as_Object <- function(x) {
   if (!inherits(x, "Object")) class(x) <- c("Object", "list")
   x <- validate_Object(x)
   x <- validate(x)
   x
 }
+as.Object <- typr_as_Object
 validate_Object <- function(x) {
   required_fields <- c("a", "b")
   missing_fields <- setdiff(required_fields, names(x))
@@ -36,7 +37,7 @@ validate_Object <- function(x) {
 #' @method do Object
 `do.Object` <- (function(self) {
 self$b
-} |> as.Boolean()) |> as.Generic()
+} |> typr_as_Boolean()) |> typr_as_Generic()
 
 truc$Object <- Object
 truc$do.Object <- do.Object

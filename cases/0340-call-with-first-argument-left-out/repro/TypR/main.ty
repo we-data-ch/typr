@@ -1,0 +1,7 @@
+let conf <- fn(alpha: num & (> 0) & (< 1) = 0.05, label: char = "welch"): char { label };
+print(conf());
+print(conf(0.1));
+print(conf(0.1, "paired"));
+let conf2 <- fn(alpha: num = 0.05, label: char = "welch"): char { label };
+print(conf2(label = "student"));
+print(conf2(label = "student", alpha = 0.2));

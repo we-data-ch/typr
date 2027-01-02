@@ -71,6 +71,25 @@ fn mentions_rigid(typ: &Type) -> bool {
     found
 }
 
+thread_local! {
+    /// The comparisons of aliases in progress. A recursive type (`type Tree <-
+    /// .Leaf | .Node(list{l: Tree, r: Tree})`) meets itself again while it is
+    /// expanded: the answer is then the one being computed, assumed `true`.
+    static ALIASES_IN_PROGRESS: RefCell<Vec<(Type, Type)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Compare `left <: right`, where one of them is an alias, through `expand`.
+fn compare_alias(left: &Type, right: &Type, expand: impl FnOnce() -> bool) -> bool {
+    let seen = ALIASES_IN_PROGRESS.with(|p| p.borrow().iter().any(|(l, r)| l == left && r == right));
+    if seen {
+        return true;
+    }
+    ALIASES_IN_PROGRESS.with(|p| p.borrow_mut().push((left.clone(), right.clone())));
+    let result = expand();
+    ALIASES_IN_PROGRESS.with(|p| p.borrow_mut().pop());
+    result
+}
+
 pub fn clear_subtype_cache() {
     SUBTYPE_CACHE.with(|c| c.borrow_mut().clear());
 }
@@ -246,9 +265,13 @@ impl TypeSystem for Type {
             return (result, None);
         }
         let result = self.is_subtype_raw(other, context);
-        SUBTYPE_CACHE.with(|c| {
-            c.borrow_mut().insert(key, result);
-        });
+        // An answer found while an alias is being compared may rest on what was
+        // assumed of that alias.
+        if ALIASES_IN_PROGRESS.with(|p| p.borrow().is_empty()) {
+            SUBTYPE_CACHE.with(|c| {
+                c.borrow_mut().insert(key, result);
+            });
+        }
         (result, None)
     }
 
@@ -380,6 +403,16 @@ impl TypeSystem for Type {
             (Type::Operator(TypeOperator::Union, t1, t2, _), typ) => {
                 t1.is_subtype_raw(typ, context) && t2.is_subtype_raw(typ, context)
             }
+            // An alias is expanded before the members of the union are looked at:
+            // `type Bit <- .On | .Off` fits `.On | .Off` without being either.
+            (Type::Alias(_, _, false, _), Type::Operator(TypeOperator::Union, t1, t2, _)) => {
+                self.is_subtype_raw(t1, context)
+                    || self.is_subtype_raw(t2, context)
+                    || compare_alias(self, other, || {
+                        let reduced = self.reduce(context);
+                        reduced != *self && reduced.is_subtype_raw(other, context)
+                    })
+            }
             (typ, Type::Operator(TypeOperator::Union, t1, t2, _)) => {
                 typ.is_subtype_raw(t1, context) || typ.is_subtype_raw(t2, context)
             }
@@ -406,23 +439,24 @@ impl TypeSystem for Type {
             }
             // Opaque alias is subtype of original alias (e.g., Addable_ -> Addable)
             (Type::Alias(name1, _, true, _), Type::Alias(name2, _, false, _)) => name1 == &format!("{}_", name2),
+            // Two uses of one opaque type: the arguments tell them apart. An
+            // argument left out (`Plot`) accepts any.
+            (Type::Alias(name1, args1, true, _), Type::Alias(name2, args2, true, _)) => {
+                name1 == name2
+                    && (args1.is_empty()
+                        || args2.is_empty()
+                        || (args1.len() == args2.len()
+                            && args1.iter().zip(args2).all(|(a, b)| a.is_subtype_raw(b, context))))
+            }
             // Reduce non-opaque aliases before comparing
-            (_, Type::Alias(_, _, false, _)) => {
+            (_, Type::Alias(_, _, false, _)) => compare_alias(self, other, || {
                 let reduced = other.reduce(context);
-                if reduced != *other {
-                    self.is_subtype_raw(&reduced, context)
-                } else {
-                    false
-                }
-            }
-            (Type::Alias(_, _, false, _), _) => {
+                reduced != *other && self.is_subtype_raw(&reduced, context)
+            }),
+            (Type::Alias(_, _, false, _), _) => compare_alias(self, other, || {
                 let reduced = self.reduce(context);
-                if reduced != *self {
-                    reduced.is_subtype_raw(other, context)
-                } else {
-                    false
-                }
-            }
+                reduced != *self && reduced.is_subtype_raw(other, context)
+            }),
             _ => false,
         }
     }
@@ -1430,27 +1464,7 @@ impl From<Vec<Type>> for HelpData {
 
 impl From<Type> for HelpData {
     fn from(val: Type) -> Self {
-        match val {
-            Type::Empty(h) => h,
-            Type::Generic(_, h) => h,
-            Type::IndexGen(_, h) => h,
-            Type::Operator(_, _, _, h) => h,
-            Type::Tag(_, _, h) => h,
-            Type::Function(_, _, h) => h,
-            Type::Char(_, h) => h,
-            Type::Integer(_, h) => h,
-            Type::Record(_, h) => h,
-            Type::Boolean(_, h) => h,
-            Type::Vec(_, _, _, h) => h,
-            Type::Number(_, h) => h,
-            Type::Any(h) => h,
-            Type::UnknownFunction(h) => h,
-            Type::Null(h) => h,
-            Type::NA(h) => h,
-            Type::KindedGen(_, _, h) => h,
-            e => panic!("The type element {:?} is not yet implemented", e),
-        }
-        .clone()
+        val.get_help_data()
     }
 }
 

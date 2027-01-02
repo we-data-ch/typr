@@ -1,0 +1,7 @@
+let make_counter <- fn(): State<int> { state(1000) };
+let increment <- fn(cnt: State<int>): Empty { update(cnt, fn(num1: int): int { num1 + 1 }) };
+let current <- fn(cnt: State<int>): int { get(cnt) };
+let counter <- make_counter();
+increment(counter);
+increment(counter);
+print(current(counter));

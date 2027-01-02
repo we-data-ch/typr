@@ -6,11 +6,11 @@
 `f.default` <- (function(x) {
   {
     base::get0(
-      erase(to_native("a" |> as.Character())),
+      erase(to_native("a" |> typr_as_Character())),
       envir = erase(to_native(x)),
-      inherits = erase(to_native(FALSE |> as.Boolean()))
+      inherits = erase(to_native(FALSE |> typr_as_Boolean()))
     )
   } |>
     identity()
 }) |>
-  as.Generic()
+  typr_as_Generic()

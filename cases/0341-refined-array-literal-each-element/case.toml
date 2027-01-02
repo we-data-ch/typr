@@ -1,0 +1,8 @@
+title = "Each element of a refined array literal is checked"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "perso"
+checked = false
+test = false

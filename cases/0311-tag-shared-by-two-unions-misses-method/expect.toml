@@ -1,0 +1,9 @@
+[[rule]]
+file = "@run"
+must_contain = "area=a shape"
+[[rule]]
+file = "@run"
+must_contain = "kind=a blob"
+[[rule]]
+file = "@run"
+must_not_contain = "UseMethod(\"area\""

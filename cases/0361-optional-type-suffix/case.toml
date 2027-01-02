@@ -1,0 +1,8 @@
+title = "the suffixes `T?`, `T~` and `T~?` expand to null and na unions"
+cmd = "check"
+layer = "type"
+status = "fixed"
+created = "2027-01-02"
+origin = "session"
+checked = false
+tags = ["parser", "type-system"]

@@ -770,7 +770,7 @@
 #! example: # noplayground: cor(c(1, 2, 3), c(2, 4, 6))   # -> 1
 #! example: # noplayground: cor(c(1, 2, 3), c(3, 2, 1))   # -> -1
 #! seealso: cor.test, cov, cov2cor
-@cor: (x: [#N, num], y: [#N, num], method: char) -> num;
+@cor: (x: [#N, num], y: [#N, num], method?: char) -> num;
 
 #! pkg: stats
 #! tier: T2

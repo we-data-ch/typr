@@ -388,6 +388,45 @@
 @tail: (x: Any, n: int) -> Any;
 @tail: (x: Any, n: Any) -> Any;
 
+#! pkg: stats
+#! tier: T1
+#! param x: numeric vector
+#! ret: sample standard deviation (n-1 denominator)
+#! example: sd([1.0, 2.0, 3.0])   # -> 1
+@sd: (x: [#N, num]) -> num;
+#! pkg: stats
+#! tier: T1
+#! param x: numeric vector
+#! ret: sample variance (n-1 denominator)
+#! example: var([1.0, 2.0, 3.0])   # -> 1
+@var: (x: [#N, num]) -> num;
+#! pkg: stats
+#! tier: T1
+#! param x: numeric vector
+#! ret: median value
+#! example: median([1.0, 2.0, 4.0])   # -> 2
+@median: (x: [#N, num]) -> num;
+#! pkg: stats
+#! tier: T1
+#! param x: numeric vector
+#! param y: numeric vector of the same length
+#! ret: Pearson correlation coefficient
+#! example: cor([1.0, 2.0, 3.0], [2.0, 4.0, 6.0])   # -> 1
+@cor: (x: [#N, num], y: [#N, num]) -> num;
+#! pkg: utils
+#! tier: T1
+#! param x: data frame to write
+#! param file: path of the file
+#! ret: nothing
+#! example: # noplayground: write_csv(people, "people.csv")
+@extern(r = "write.csv") write_csv: (x: Any, file: char) -> Empty;
+#! pkg: utils
+#! tier: T1
+#! param file: path of the file
+#! ret: a data frame whose columns are unknown: give it a type with `as!`
+#! example: # noplayground: read_csv("people.csv") as! People
+@extern(r = "read.csv") read_csv: (file: char) -> Any;
+
 @paste0: (...values: Any) -> char;
 @paste: (...values: Any) -> char;
 @structure: (...values: Any) -> Any;

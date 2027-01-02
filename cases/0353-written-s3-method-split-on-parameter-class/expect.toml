@@ -1,0 +1,6 @@
+[[rule]]
+file = "R/main.R"
+must_not_contain = "@method vec_cast.hms"
+[[rule]]
+file = "R/main.R"
+must_contain = "`vec_cast.hms.character` <-"

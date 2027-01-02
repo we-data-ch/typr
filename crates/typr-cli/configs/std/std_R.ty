@@ -36,13 +36,9 @@ type Rem <- interface { `%%`: (Self, Self) -> Self };
 #! ret: numeric difference
 #! example: 5.0 - 3.0   # -> 2
 @`-`: (num, num) -> num;
-#! pkg: base
-#! tier: T1
-#! param a: dividend
-#! param b: divisor
-#! ret: integer quotient
-#! example: 10L / 3L   # -> 3L
-@`/`: (int, int) -> int;
+# `/` always gives a `num`, as in R. `(num, num)` makes `num` a `Div`. The mixed
+# signature is a union on both sides because two signatures with the same first
+# parameter replace each other (case 0185).
 #! pkg: base
 #! tier: T1
 #! param a: dividend
@@ -50,6 +46,27 @@ type Rem <- interface { `%%`: (Self, Self) -> Self };
 #! ret: numeric quotient
 #! example: 10.0 / 3.0   # -> 3.333...
 @`/`: (num, num) -> num;
+#! pkg: base
+#! tier: T1
+#! param a: integer or numeric dividend
+#! param b: integer or numeric divisor
+#! ret: numeric quotient, as in R
+#! example: 10 / 4   # -> 2.5
+@`/`: (int | num, int | num) -> num;
+#! pkg: base
+#! tier: T1
+#! param a: dividend
+#! param b: divisor
+#! ret: integer quotient, rounded down
+#! example: 7L %/% 2L   # -> 3L
+@`%/%`: (int, int) -> int;
+#! pkg: base
+#! tier: T1
+#! param a: dividend
+#! param b: divisor
+#! ret: quotient, rounded down
+#! example: 7.5 %/% 2.0   # -> 3
+@`%/%`: (num, num) -> num;
 #! pkg: base
 #! tier: T1
 #! param a: left operand

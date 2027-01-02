@@ -1,0 +1,15 @@
+[[rule]]
+file = "R/generic_functions.R"
+must_contain = "#' @export\nmine <-"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "#' @export\nhead <-"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "#' @export\nsum <-"
+[[rule]]
+file = "R/generic_functions.R"
+must_not_contain = "#' @export\nhidden <-"
+[[rule]]
+file = "R/generic_functions.R"
+must_contain = "#' @rawNamespace S3method(filter,default)"

@@ -1,0 +1,6 @@
+[[rule]]
+file = "@run"
+must_contain = "w=42"
+[[rule]]
+file = "@run"
+must_not_contain = "missing fields"

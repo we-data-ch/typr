@@ -1,16 +1,15 @@
 ---
 source: crates/typr-core/tests/snapshot_tests.rs
-assertion_line: 529
 expression: r
 ---
 `both.integer` <- (function(a, b) {
 if(a > b) {
 a 
 } else b
-} |> as.Integer()) |> as.Function0()
+} |> typr_as_Integer()) |> typr_as_Function0()
 
-`v` <- c(1L |> as.Integer(), 2L |> as.Integer(), 3L |> as.Integer()) |> identity()
+`v` <- c(1L |> typr_as_Integer(), 2L |> typr_as_Integer(), 3L |> typr_as_Integer()) |> identity()
 
-`w` <- c(4L |> as.Integer(), 5L |> as.Integer(), 6L |> as.Integer()) |> identity()
+`w` <- c(4L |> typr_as_Integer(), 5L |> typr_as_Integer(), 6L |> typr_as_Integer()) |> identity()
 
 `r` <- vapply(seq_along(v), function(.typr_i) both(v[[.typr_i]], w[[.typr_i]]), integer(1), USE.NAMES = FALSE)

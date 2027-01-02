@@ -1,0 +1,2 @@
+@export let seq__hms <- fn(x: Any): char { "seq of hms" };
+@export let scale <- fn(v: [num], k: num): [num] { v * k };

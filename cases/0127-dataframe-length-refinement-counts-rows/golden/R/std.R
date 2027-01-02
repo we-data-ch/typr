@@ -306,8 +306,13 @@ cat.default <- function(...) {
 # project. Argument order below mirrors each `.ty` signature (see
 # configs/std/default.ty / file.ty / system.ty), which already matches base
 # R's own argument order in every case.
-nchar.default      <- function(a, ...) base::nchar(a, ...)
-sd.default         <- function(a, ...) base::sd(a, ...)
+# `nchar` is an internal generic: on a value that still has a class it would
+# dispatch back to `nchar.default`, forever.
+nchar.default      <- function(a, ...) base::nchar(unclass(a), ...)
+sd.default         <- function(a, ...) stats::sd(a, ...)
+# `stats` has a `median.default` for its own generic only. `stats::median(a)`
+# would dispatch back here.
+median.default     <- function(a, ...) utils::getS3method("median", "default", envir = asNamespace("stats"))(a, ...)
 substr.default     <- function(a, b, e, ...) base::substr(a, b, e)
 sub.default        <- function(a, b, c, ...) base::sub(a, b, c, ...)
 gsub.default       <- function(a, b, c, ...) base::gsub(a, b, c, ...)
@@ -365,6 +370,12 @@ set_at.default <- function(a, i, val) {
   replace(a, i, val)
 }
 
+set_at.typed_vec <- function(a, i, val) {
+  if (i < 1 || i > length(a$data)) stop("subscript out of bounds")
+  a$data[i] <- list(val)
+  a
+}
+
 get.data <- function(a, name) {
   a$data[[1]]
 }
@@ -397,7 +408,7 @@ Boolean <- function(x) {
   struct(x, c("Boolean", "logical", "Any", "Generic"), typed_dim = dim)
 }
 
-as.Generic <- function(x) x |> struct(c('Generic', 'Any'))
+typr_as_Generic <- function(x) x |> struct(c('Generic', 'Any'))
 
 # Opérateur de coalescence nulle utilitaire
 `%||%` <- function(a, b) if (!is.null(a)) a else b
@@ -416,7 +427,11 @@ print.Number    <- function(x, ...) { cat(unclass(x), fill = TRUE); invisible(x)
 # into `NA` with a warning, which would break that invariant, so the arithmetic
 # of `Integer` is checked here. An `NA` in the result that was in neither operand
 # can only come from an overflow. Other warnings (recycling...) are re-signalled.
+#
+# `/` always gives a `num`: the `Integer` class of the operands must not stay on
+# the quotient, or it would be dispatched and validated as an `int`.
 Ops.Integer <- function(e1, e2) {
+  if (.Generic == "/") return(struct(unclass(e1) / unclass(e2), c("Number", "numeric", "Any")))
   if (!(.Generic %in% c("+", "-", "*"))) return(NextMethod())
   warns <- list()
   r <- withCallingHandlers(
@@ -502,13 +517,16 @@ apply.typed_vec <- function(X, FUN, ...) {
 
 vec_apply <- function(f, ...) {
   args <- list(...)
+  # An operator (`+`) finds its methods from where it is called.
+  caller <- parent.frame()
   
   # Normalisation en typed_vec
   args <- lapply(args, function(x) {
     if (!inherits(x, "typed_vec")) typed_vec(x) else x
   })
 
-  lengths <- vapply(args, length, integer(1))
+  # lambda wrapper: see `to_native.typed_vec`, `length.typed_vec` is not found otherwise
+  lengths <- vapply(args, function(x) length(x), integer(1))
   n <- max(lengths)
 
   if (any(lengths == 0)) {
@@ -527,7 +545,7 @@ vec_apply <- function(f, ...) {
   results <- vector("list", n)
   for (i in seq_len(n)) {
     elements <- lapply(recycled, `[[`, i)
-    results[[i]] <- do.call(f, elements)
+    results[[i]] <- do.call(f, elements, envir = caller)
   }
 
   # Si tous les résultats sont des typed_vec, on les combine
@@ -556,7 +574,7 @@ vec_apply_fun <- function(fun_vec, ...) {
     if (!inherits(x, "typed_vec")) typed_vec(x) else x
   })
 
-  lengths <- c(length(fun_vec), vapply(args, length, integer(1)))
+  lengths <- c(length(fun_vec), vapply(args, function(x) length(x), integer(1)))
   n <- max(lengths)
 
   if (any(lengths == 0)) return(typed_vec(dim = 0))
@@ -1076,15 +1094,16 @@ to_native.State <- function(x, ...) to_native(get.State(x))
 # erase: removes TypR's own S3 tags and `typed_dim`, recursively in lists, and keeps every
 # other class (factor, data.frame, Date, R6, S4...). It only removes tags, it never changes the
 # shape: unwrapping Option / typed_vec stays the job of `to_native`.
-# `.typr_registry` is a registry: the base tags are declared here, the generated types.R appends
-# the project's own.
+# `.typr_tags` holds these tags: the base ones are declared here, the generated types.R appends
+# the project's own. It is not `.typr_registry`, the type registry of R/typr_registry.R, which is
+# loaded last in a package.
 # The registry lives in an environment: `load_module` evaluates each file in its own environment
 # and copies bindings across, so a plain vector extended by types.R would stay invisible to `erase`.
-.typr_registry <- new.env(parent = emptyenv())
-.typr_registry$tags <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
+.typr_tags <- new.env(parent = emptyenv())
+.typr_tags$names <- c("Integer", "Number", "Character", "Boolean", "Any", "Generic",
                          "Tag", "Tuple", "Option", "Some", "None")
 .typr_register_tags <- function(tags) {
-  .typr_registry$tags <- union(.typr_registry$tags, tags)
+  .typr_tags$names <- union(.typr_tags$names, tags)
   invisible(NULL)
 }
 
@@ -1100,7 +1119,7 @@ erase <- function(x) {
     return(x)
   }
   attr(x, "typed_dim") <- NULL
-  cl <- cl[!(cl %in% .typr_registry$tags)]
+  cl <- cl[!(cl %in% .typr_tags$names)]
   # what is left may be the implicit class ("integer", "list"...): drop it
   if (length(cl) && all(cl %in% c(typeof(x), mode(x), "list", "numeric"))) cl <- NULL
   oldClass(x) <- cl

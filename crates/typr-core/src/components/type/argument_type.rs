@@ -137,7 +137,13 @@ impl ArgumentType {
     }
 
     pub fn to_var(self, context: &Context) -> Var {
-        let new_type = reduce_type(context, &self.get_type()).for_var();
+        // A function received as a parameter is a plain R variable, like a local
+        // closure: the type of its first parameter here would make it look like
+        // an S3 method (`pred.integer`, case 0296).
+        let new_type = match reduce_type(context, &self.get_type()) {
+            Type::Function(params, _, h) if !params.is_empty() => Type::Empty(h),
+            other => other.for_var(),
+        };
         Var::from_type(self.get_argument())
             .expect("The arg_typ should have been label function")
             .set_type(new_type)

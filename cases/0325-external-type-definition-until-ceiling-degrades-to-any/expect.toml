@@ -1,0 +1,15 @@
+[[rule]]
+file = "@run"
+must_contain = "successful"
+
+[[rule]]
+file = "@run"
+must_not_contain = "Type errors found"
+
+[[rule]]
+file = "@run"
+must_not_contain = "not in the local cache"
+
+[[rule]]
+file = "@run"
+must_not_contain = "no longer matches typr.lock"

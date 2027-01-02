@@ -1,0 +1,8 @@
+title = "Arithmétique et comparaisons sur `[num | na]`"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

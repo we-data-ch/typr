@@ -1,0 +1,2 @@
+let flip <- fn(d: num): num { if (d >= 0.0) { -d } else { d } };
+print(flip(3.0));

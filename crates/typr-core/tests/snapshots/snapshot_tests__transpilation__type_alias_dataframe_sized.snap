@@ -7,9 +7,9 @@ Df3 <- function(id, score, .spread = NULL) {
   if (!missing(id)) explicit[["id"]] <- id
   if (!missing(score)) explicit[["score"]] <- score
   x <- typr_spread_record(explicit, .spread)
-  as.Df3(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))
+  typr_as_Df3(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))
 }
-as.Df3 <- function(x) {
+typr_as_Df3 <- function(x) {
   if (!inherits(x, "Df3")) class(x) <- c("Df3", "data.frame", "list")
   x <- validate_Df3(x)
   x <- validate(x)

@@ -1,0 +1,2 @@
+type Hms <- Foreign<Any>;
+@export let show_it <- fn(x: Hms): char { "hms" };

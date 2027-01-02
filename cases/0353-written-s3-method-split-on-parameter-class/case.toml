@@ -1,0 +1,8 @@
+title = "`vec_cast__hms__character` sur `[char]` est rattachée à `vec_cast.hms`"
+cmd = "build"
+layer = "transpile"
+status = "fixed"
+created = "2027-01-02"
+origin = "hms"
+checked = false
+test = false

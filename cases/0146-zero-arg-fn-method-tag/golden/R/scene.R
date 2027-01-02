@@ -7,14 +7,15 @@ Scene <- function(kind, .spread = NULL) {
   explicit <- list()
   if (!missing(kind)) explicit[["kind"]] <- kind
   x <- typr_spread_record(explicit, .spread)
-  as.Scene(x)
+  typr_as_Scene(x)
 }
-as.Scene <- function(x) {
+typr_as_Scene <- function(x) {
   if (!inherits(x, "Scene")) class(x) <- c("Scene", "list")
   x <- validate_Scene(x)
   x <- validate(x)
   x
 }
+as.Scene <- typr_as_Scene
 validate_Scene <- function(x) {
   required_fields <- c("kind")
   missing_fields <- setdiff(required_fields, names(x))
@@ -29,8 +30,8 @@ validate_Scene <- function(x) {
 }
 
 `new` <- (function() {
-Scene(kind = "scene" |> as.Character())
-}) |> as.Generic()
+Scene(kind = "scene" |> typr_as_Character())
+}) |> typr_as_Generic()
 
 scene$Scene <- Scene
 scene$new <- new

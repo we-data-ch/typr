@@ -1,0 +1,3 @@
+let describe <- fn(x: Any): Any { R { UseMethod("describe") } };
+let describe__foo <- fn(x: Any): char { "a foo" };
+print(describe(R { structure(1, class = "foo") }));

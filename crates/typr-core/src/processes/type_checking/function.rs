@@ -484,6 +484,7 @@ pub fn function(
     // as the constraint, so `facets::record_facet` can still recover the
     // record side of a mixed intersection through the rigid generic.
     let mut sub_context = context.clone();
+    sub_context.scope_depth += 1;
     // D4: one rigid per `I@Id` identifier (a bare `I` being `I@I`), so two
     // parameters sharing an id share their rigid, and distinct ids stay distinct.
     let mut rigid_of_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();

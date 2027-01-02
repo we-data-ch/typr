@@ -10,9 +10,9 @@
 //!
 //! It also serves read-only **resources**, kept in-process the same way
 //! `STD_R` is: a vendored snapshot (`data/*.md`, `include_str!`'d below), not
-//! a live fetch from the docs site. **These snapshots must be refreshed by
-//! hand** (`cp` from `typr.github.io/docs/...`) whenever the source page
-//! changes — there is no CI check tying the two repos together yet.
+//! a live fetch from the docs site. These snapshots must be refreshed by hand
+//! from `typr.github.io/docs/...` whenever the source page changes; a full
+//! checkout test catches drift when both repositories are present.
 //!
 //! `typr://lexicon` and `typr://operators` are the generated reference
 //! tables published at `typr.github.io/docs/reference/{lexicon,operators}.md`
@@ -1238,7 +1238,9 @@ const SERVER_INSTRUCTIONS: &str = "TypR compiler tools. `check` type-checks TypR
      gotchas, the sanctioned ways to drop out of the type system, and a side-by-side \
      R/TypR comparison (including refined types such as `int & (> 0)` and data \
      validation) — read these to write idiomatic TypR instead of R with type \
-     annotations bolted on. When writing TypR, prefer typed TypR and functions from \
+     annotations bolted on. When writing TypR, prefer the concise `T?` for \
+     `T | null`, `T~` for `T | na` and `T~?` for `T | na | null`, and use `[T]` for an arbitrary-length array; write `[#N, T]` \
+     when a symbolic length must be named or related across a signature. Prefer typed TypR and functions from \
      `typr://stdlib`; before reaching for `R { ... }`, look for a typed stdlib or \
      TypR equivalent. Do not wrap a whole function body in `R { ... }`: keep a typed \
      signature, write the body in TypR when possible, and use `R { ... }`/`extern` \
@@ -1407,6 +1409,25 @@ mod tests {
     }
 
     #[test]
+    fn documentation_snapshots_match_the_site_when_checked_out() {
+        let site = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../typr.github.io/docs");
+        let snapshots = [
+            ("reference/lexicon.md", super::LEXICON_MD),
+            ("reference/operators.md", super::OPERATORS_MD),
+            ("concepts/known-pitfalls.md", super::PITFALLS_MD),
+            ("reference/escape-hatches.md", super::ESCAPE_HATCHES_MD),
+            ("reference/cheatsheet.md", super::CHEATSHEET_MD),
+        ];
+        for (relative, embedded) in snapshots {
+            let path = site.join(relative);
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                return;
+            };
+            assert_eq!(embedded, source, "MCP snapshot is stale: {}", path.display());
+        }
+    }
+
+    #[test]
     fn workflow_resource_and_instructions() {
         let r = read_syntax_resource("typr://workflow").unwrap();
         let ResourceContents::TextResourceContents { text, .. } = &r.contents[0] else {
@@ -1414,6 +1435,9 @@ mod tests {
         };
         assert!(text.contains("Never write the state"));
         assert!(SERVER_INSTRUCTIONS.contains("typr://workflow"));
+        assert!(SERVER_INSTRUCTIONS.contains("`T?` for `T | null`"));
+        assert!(SERVER_INSTRUCTIONS.contains("`T~` for `T | na`"));
+        assert!(SERVER_INSTRUCTIONS.contains("`[#N, T]`"));
         assert_eq!(syntax_resources().len(), 9);
     }
 

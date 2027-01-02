@@ -1,0 +1,6 @@
+[[rule]]
+file = "R/std.R"
+must_not_contain = ".typr_registry <- new.env"
+[[rule]]
+file = "R/std.R"
+must_contain = ".typr_tags <- new.env"

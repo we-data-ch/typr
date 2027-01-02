@@ -1,0 +1,2 @@
+let counter <- state(0);
+set(counter, "wrong");

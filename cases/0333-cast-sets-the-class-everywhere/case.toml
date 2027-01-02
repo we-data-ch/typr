@@ -1,0 +1,8 @@
+title = "`as!` sets the S3 class outside an annotated let"
+cmd = "run"
+layer = "r-run"
+status = "fixed"
+created = "2027-01-02"
+origin = "perso"
+checked = false
+test = false

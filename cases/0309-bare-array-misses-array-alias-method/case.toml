@@ -1,0 +1,8 @@
+title = "Un tableau sans tag ne trouve pas la méthode écrite pour son alias"
+cmd = "run"
+layer = "r-run"
+status = "open"
+created = "2027-01-01"
+origin = "perso"
+checked = false
+test = false

@@ -4,6 +4,7 @@ pub mod translatable;
 pub mod validators;
 
 use crate::components::context::config::Environment;
+use crate::components::context::vartype::is_generated_union;
 use crate::components::context::Context;
 use crate::components::error_message::help_data::HelpData;
 use crate::components::language::argument_value::ArgumentValue;
@@ -24,9 +25,14 @@ use crate::components::r#type::vector_type::VecType;
 use crate::components::r#type::Type;
 use crate::processes::transpiling::translatable::Translatable;
 use crate::processes::type_checking::closure_inference;
+use crate::processes::type_checking::definitions;
 use crate::processes::type_checking::facets;
 use crate::processes::type_checking::flatten_operator_union;
+use crate::processes::type_checking::function_application::arrange_named_arguments;
 use crate::processes::type_checking::function_application::array_of_functions;
+use crate::processes::type_checking::function_application::chosen_parameters;
+use crate::processes::type_checking::indexing::{self, Index};
+use crate::processes::type_checking::missing_values;
 use crate::processes::type_checking::resolve_module_member_type;
 use crate::processes::type_checking::type_comparison::reduce_type;
 use crate::processes::type_checking::typing;
@@ -97,6 +103,38 @@ fn escape_r_string_content(s: &str) -> String {
 /// value entirely).
 /// The R name a module member is bound under, as its own definition emits it
 /// (`Lang::Variable` arm): `__` → `.` (`my__v` → `my.v`), and `_x` quoted.
+/// The R name of the definition a call resolves to, when `name.Suffix` does not
+/// tell the definitions of `name` apart (`UseMethod` cannot choose then).
+fn chosen_definition(cont: &Context, var: &Var, args: &[Lang]) -> Option<String> {
+    let name = var.get_name();
+    if !definitions::has_collision(cont, &name) {
+        return None;
+    }
+    let parameters = chosen_parameters(cont, var, args)?;
+    definitions::unique_name_for(cont, &name, &parameters)
+}
+
+/// A function passed as a value names the definition the parameter expects,
+/// when `name.Suffix` does not tell the definitions apart.
+fn name_function_arguments(cont: &Context, vals: &[Lang], new_vals: Vec<Lang>, expected: &[Type]) -> Vec<Lang> {
+    new_vals
+        .into_iter()
+        .enumerate()
+        .map(|(i, new_val)| {
+            let chosen = match (vals.get(i), expected.get(i).map(|t| reduce_type(cont, t))) {
+                (Some(Lang::Variable { name, .. }), Some(Type::Function(params, _, _)))
+                    if definitions::has_collision(cont, name) =>
+                {
+                    let params: Vec<Type> = params.iter().map(|p| p.get_type()).collect();
+                    definitions::unique_name_for(cont, name, &params)
+                }
+                _ => None,
+            };
+            chosen.map_or(new_val, |name| Var::from_name(&name).to_language())
+        })
+        .collect()
+}
+
 fn module_member_name(v: &Var) -> String {
     r_symbol(v.get_name().replace("__", "."))
 }
@@ -104,6 +142,9 @@ fn module_member_name(v: &Var) -> String {
 /// Same, with the S3 class suffix a typed function's definition carries
 /// (`f.Pt`). A `__` name gets none, exactly like its definition.
 fn module_member_binding(v: &Var, cont: &Context) -> String {
+    if let Some(name) = definitions::unique_name_at(cont, &v.get_name(), &v.get_help_data()) {
+        return format_backtick(name);
+    }
     if v.contains("__") {
         module_member_name(v)
     } else {
@@ -400,7 +441,74 @@ fn is_polymorphic_param(typ: &Type, cont: &Context) -> bool {
 fn retag_fn(typ: &Type, cont: &Context) -> Option<String> {
     let annotation = cont.get_type_anotation(typ);
     let name = annotation.strip_suffix("()")?;
-    (name != "identity" && name != "as.Generic").then(|| name.to_string())
+    (name != "identity" && name != "typr_as_Generic").then(|| name.to_string())
+}
+
+/// The `typr_as_T()` that `as! T` applies after validation. `validate_T` only
+/// checks: a value that comes from R has no TypR class yet, and S3 would find no
+/// method for it. `None` when `T` dispatches on the class R already gives.
+fn cast_label(type_name: &str, cont: &Context) -> Option<String> {
+    let alias = Type::Alias(type_name.to_string(), vec![], false, HelpData::default());
+    let labelled = match reduce_type(cont, &alias) {
+        Type::Record(_, _) | Type::Alias(_, _, _, _) | Type::Vec(VecType::DataFrame, _, _, _) => true,
+        ref typ @ Type::Vec(ref vec_type, _, _, _) => !vec_type.is_vector() && cont.atomic_array_elem(typ).is_none(),
+        typ => facets::record_facet(cont, &typ).is_some(),
+    };
+    let annotation = cont.get_type_anotation(&alias);
+    (labelled && annotation != "identity()").then_some(annotation)
+}
+
+/// The classes R gives to the bare values of a union that holds primitives
+/// (`int | null`), or of an array of such a union with `na`. No value carries
+/// the class of the union itself.
+fn bare_member_classes(typ: &Type, cont: &Context) -> Vec<&'static str> {
+    let reduced = reduce_type(cont, typ);
+    // `[(num | na)]` is a bare vector for R: its class is the one of `[num]`,
+    // or `logical` when it holds nothing but `NA`.
+    if let Type::Vec(kind, _, elem, _) = &reduced {
+        let members = flatten_operator_union(&reduce_type(cont, elem));
+        let has_na = members.iter().any(|m| matches!(m, Type::NA(_)));
+        let classes = bare_member_classes(elem, cont);
+        let is_bare =
+            has_na && classes.len() <= 2 && members.iter().all(|m| m.is_primitive() || matches!(m, Type::NA(_)));
+        return if is_bare && !matches!(kind, VecType::DataFrame) {
+            classes
+        } else {
+            Vec::new()
+        };
+    }
+    if !matches!(reduced, Type::Operator(TypeOperator::Union, _, _, _)) {
+        return Vec::new();
+    }
+    let mut classes: Vec<&'static str> = flatten_operator_union(&reduced)
+        .iter()
+        .filter_map(|member| match member {
+            Type::Refined(base, _, _) => Some((**base).clone()),
+            other => Some(other.clone()),
+        })
+        .filter_map(|member| match member {
+            Type::Integer(_, _) => Some("integer"),
+            Type::Number(_, _) => Some("numeric"),
+            Type::Char(_, _) => Some("character"),
+            Type::Boolean(_, _) | Type::NA(_) => Some("logical"),
+            Type::Null(_) => Some("NULL"),
+            _ => None,
+        })
+        .collect();
+    classes.sort_unstable();
+    classes.dedup();
+    classes
+}
+
+/// Whether a function body is one `R { ... }` block and nothing else.
+fn is_r_block_body(body: &Lang) -> bool {
+    match body {
+        Lang::RBlock { .. } => true,
+        Lang::Scope { body, .. } | Lang::Lines { value: body, .. } => {
+            matches!(body.as_slice(), [only] if is_r_block_body(only))
+        }
+        _ => false,
+    }
 }
 
 /// Rule 2: the R function returns a value typed by a type variable of its signature that this call
@@ -502,7 +610,7 @@ fn dispatch_cast(callee: &Var, args: &[Lang], cont: &Context) -> Option<String> 
     if reduce_type(cont, param).has_generic() {
         return None;
     }
-    let cast = format!("as.{}()", cont.get_class_unquoted(param));
+    let cast = format!("typr_as_{}()", cont.get_class_unquoted(param));
     let is_classed = match first {
         Lang::Function { .. } => true,
         // A function defined with `fn` is named after its method (`f.integer`).
@@ -625,9 +733,11 @@ fn array_supertype_class_str(name: &str, typ: &Type, cont: &Context) -> String {
 /// `tag_name`. Used by the `Lang::Tag` literal to enrich its runtime class
 /// with the union name (canonical representation, see
 /// `validation_variant_d_union.md` §2). Returns `None` for standalone tags
-/// (no declared union).
+/// (no declared union). A union the program names is preferred to the
+/// `Union0` the compiler makes for an unnamed one: methods are registered
+/// under the declared name.
 fn find_union_for_tag(tag_name: &str, cont: &Context) -> Option<String> {
-    cont.aliases().find_map(|(var, typ)| {
+    let mut names = cont.aliases().filter_map(|(var, typ)| {
         let is_union = matches!(
             typ,
             Type::Operator(crate::components::r#type::type_operator::TypeOperator::Union, _, _, _)
@@ -638,12 +748,13 @@ fn find_union_for_tag(tag_name: &str, cont: &Context) -> Option<String> {
         let declares_tag = flatten_operator_union(typ)
             .iter()
             .any(|m| matches!(m, Type::Tag(n, _, _) if n == tag_name));
-        if declares_tag {
-            Some(var.get_name())
-        } else {
-            None
-        }
-    })
+        declares_tag.then(|| var.get_name())
+    });
+    let first = names.next()?;
+    if !is_generated_union(&first) {
+        return Some(first);
+    }
+    Some(names.find(|name| !is_generated_union(name)).unwrap_or(first))
 }
 
 /// Build the structural body-validation block for a tag's payload, shared by
@@ -701,22 +812,22 @@ fn tag_body_validation(name: &str, inner_type: &Type) -> String {
 /// variant `V` of union `U`, in the canonical representation
 /// (`structure(list("V", body = p), class = c("V", "U", "Tag", "list"))`).
 /// Mirrors the record pipeline (see `Lang::Alias` / `Type::Record`).
-fn tag_variant_pipeline(variant_name: &str, union_name: &str, inner_type: &Type) -> String {
+fn tag_variant_pipeline(variant_name: &str, union_name: &str, inner_type: &Type, cont: &Context) -> String {
     let is_empty = matches!(inner_type, Type::Empty(_));
     // Constructor: build the raw value, then delegate entirely to the
     // annotator. It neither sets the class nor validates.
     let constructor = if is_empty {
-        format!("{variant_name} <- function() {{\n  x <- list(\"{variant_name}\")\n  as.{variant_name}(x)\n}}")
+        format!("{variant_name} <- function() {{\n  x <- list(\"{variant_name}\")\n  typr_as_{variant_name}(x)\n}}")
     } else {
         format!(
-            "{variant_name} <- function(x) {{\n  v <- list(\"{variant_name}\", body = x)\n  as.{variant_name}(v)\n}}"
+            "{variant_name} <- function(x) {{\n  v <- list(\"{variant_name}\", body = x)\n  typr_as_{variant_name}(v)\n}}"
         )
     };
     // Annotator: single entry point. Sets the class idempotently, then runs
     // the internal validator and the user validator (`validate` S3 generic,
     // which dispatches to `validate.{variant_name}` then `validate.{union_name}`).
     let annotator = format!(
-        "as.{variant_name} <- function(x) {{\n  if (!inherits(x, \"{variant_name}\")) class(x) <- c(\"{variant_name}\", \"{union_name}\", \"Tag\", \"list\")\n  x <- validate_{variant_name}(x)\n  x <- validate(x)\n  x\n}}"
+        "typr_as_{variant_name} <- function(x) {{\n  if (!inherits(x, \"{variant_name}\")) class(x) <- c(\"{variant_name}\", \"{union_name}\", \"Tag\", \"list\")\n  x <- validate_{variant_name}(x)\n  x <- validate(x)\n  x\n}}{public}", public = cont.public_coercer(variant_name)
     );
     // Internal validator: pure structural invariants (tag identity + payload).
     let body_validation = tag_body_validation(variant_name, inner_type);
@@ -1114,6 +1225,11 @@ impl Lang {
                         Lang::Variable { name, .. } => r_name_string(name),
                         _ => unreachable!(),
                     };
+                    // R's own read, where the program redefines `[[`.
+                    if indexing::defines(cont, &typing(cont, &e1).value, indexing::ELEMENT) {
+                        let (receiver, _) = e1.to_r(cont);
+                        return (format!(".subset2({receiver}, '{field}')"), cont.clone());
+                    }
                     Translatable::from(cont.clone())
                         .to_r(&e1)
                         .add(&format!("[['{}']]", field))
@@ -1269,10 +1385,22 @@ impl Lang {
                 .unwrap_or(false),
             _ => false,
         };
+        let annotation = cont.get_type_anotation(&return_type);
         let output_conversion = if is_record_alias_return {
             "".to_string()
+        } else if annotation == "identity()" && matches!(reduce_type(cont, &return_type), Type::Vec(..)) {
+            // R keeps the class of a scalar operand on a vector of length 1:
+            // `xs * 2` would be a `Number` when `xs` has one element.
+            match cont.atomic_array_elem(&reduce_type(cont, &return_type)) {
+                Some(_) => "erase()".to_string(),
+                None => annotation,
+            }
+        } else if annotation == "identity()" && is_r_block_body(body) {
+            // `UseMethod()`, `missing()`, `parent.frame()`… need the frame of the
+            // function itself, not the one of a piped argument.
+            "".to_string()
         } else {
-            cont.get_type_anotation(&return_type)
+            annotation
         };
 
         let has_variadic = params.last().map(|p| p.is_variadic()).unwrap_or(false);
@@ -1340,6 +1468,16 @@ impl Lang {
         };
         //Here we only keep the variable name, the path and the type
         let var = Var::from_language(self.clone()).unwrap();
+        // An `@extern`/`@importFrom` function used as a value is the R function itself.
+        let r_function = match cont.get_functions_from_name(&var.get_name()).is_empty() {
+            true => None,
+            false => cont
+                .get_extern_r_name(&var.get_name())
+                .or_else(|| cont.get_import_from_r_name(&var.get_name())),
+        };
+        if let Some(r_function) = r_function {
+            return (r_function, cont.clone());
+        }
         let name = if var.contains("__") {
             var.replace("__", ".").get_name()
         } else {
@@ -1375,6 +1513,8 @@ impl Lang {
                 return ControlFlow::Break(retyped.to_r(cont));
             }
             let var = Var::try_from(exp.clone()).unwrap();
+            let arranged = arrange_named_arguments(cont, &var, vals).and_then(Result::ok);
+            let vals = arranged.as_ref().map_or(vals, |a| &a.values);
 
             // `fs(10)` on an array of functions (rfcs/0000-call-array-of-functions.md).
             if cont.get_functions_from_name(&var.get_name()).is_empty() {
@@ -1424,6 +1564,33 @@ impl Lang {
                         .collect::<Vec<_>>()
                 }
                 None => vals.clone(),
+            };
+            let new_vals = match &fn_t_opt {
+                Some(fn_t) => name_function_arguments(&cont1, vals, new_vals, &fn_t.get_param_types()),
+                None => new_vals,
+            };
+            // A parameter left out keeps the default of its definition; the ones
+            // after it are then passed by name.
+            let first_is_given = arranged.as_ref().is_none_or(|a| a.given[0].1);
+            let new_vals = match &arranged {
+                Some(a) => {
+                    let gap = a.given.iter().position(|(_, given)| !given).unwrap_or(a.given.len());
+                    new_vals
+                        .into_iter()
+                        .zip(a.given.iter())
+                        .enumerate()
+                        .filter(|(_, (_, (_, given)))| *given)
+                        .map(|(i, (value, (name, _)))| match i < gap {
+                            true => value,
+                            false => Lang::KeyValue {
+                                key: name.clone(),
+                                help_data: value.get_help_data(),
+                                value: Box::new(value),
+                            },
+                        })
+                        .collect()
+                }
+                None => new_vals,
             };
             let cont1_fallback = cont1.clone();
             Var::from_language(*exp.clone())
@@ -1494,9 +1661,10 @@ impl Lang {
                             Type::Any(_) => format!("{}.default", new_name),
                             ty => format!("{}.{}", new_name, cont1.get_class_unquoted(&ty)),
                         };
-                        let cast = matches!(var.get_type(), Type::Empty(_))
+                        let cast = (first_is_given && matches!(var.get_type(), Type::Empty(_)))
                             .then(|| dispatch_cast(&var, vals, &cont1))
                             .flatten();
+                        let forced_name = chosen_definition(&cont1, &var, vals).unwrap_or(forced_name);
                         let (args, current_cont) = match cast {
                             Some(cast) => {
                                 let (first, cont2) = new_vals[0].to_r(&cont1);
@@ -1534,6 +1702,7 @@ impl Lang {
         };
         let var = Var::try_from(exp.clone()).unwrap();
         let name = var.get_name();
+        let chosen = chosen_definition(cont, &var, vals);
         let str_vals = vals.iter().map(|x| x.to_r(cont).0).collect::<Vec<_>>().join(", ");
         // Step ③ (unification_arrays.md): primitive-element arrays
         // share the bare-atomic-vector representation with `Vec`, so
@@ -1593,7 +1762,8 @@ impl Lang {
                         (acc, c2)
                     },
                 );
-                let dotted = name.replace("__", ".");
+                // The lift calls the function on one element at a time.
+                let dotted = chosen.clone().unwrap_or_else(|| name.replace("__", "."));
                 let new_name = if &dotted[0..1] == "%" {
                     format!("`{}`", dotted)
                 } else {
@@ -1688,7 +1858,9 @@ impl Lang {
                 Var::from_language(*exp.clone())
                     .map(|var| {
                         let name = var.get_name();
-                        let new_name = if &name[0..1] == "%" {
+                        let new_name = if let Some(chosen) = &chosen {
+                            r_symbol(chosen.clone())
+                        } else if &name[0..1] == "%" {
                             format!("`{}`", name.replace("__", "."))
                         } else {
                             r_symbol(name.replace("__", "."))
@@ -1757,53 +1929,53 @@ impl Lang {
         else {
             unreachable!("to_r_array_indexing: called on a non-matching expression")
         };
+        let receiver_type = typing(cont, exp).value;
+        let Some(index) = Index::of(val) else {
+            unreachable!("to_r_array_indexing: an index is always a list of members")
+        };
+        // A record or data frame: the same R as `x$name`, which no method of
+        // `[[` can intercept.
+        if let Some(field) = indexing::as_field(cont, exp, &receiver_type, &index) {
+            return field.to_r(cont);
+        }
         let (exp_str, _) = exp.to_r(cont);
-        // v[-n] → v[[length(v) + (1 - n)]] (count from end)
-        let negative_idx = val.get_members_if_array().and_then(|members| {
-            if members.len() == 1 {
-                if let Lang::Integer { value: i, .. } = &members[0] {
-                    if *i < 0 {
-                        Some(*i)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        let res = if let Some(neg) = negative_idx {
-            let offset = 1 + neg; // e.g. -1 → 0, -2 → -1
-            if offset == 0 {
-                format!("{}[[length({})]]", exp_str, exp_str)
-            } else if offset < 0 {
-                format!("{}[[length({}) - {}L]]", exp_str, exp_str, -offset)
-            } else {
-                format!("{}[[length({}) + {}L]]", exp_str, exp_str, offset)
-            }
-        } else if let Some(offset) = val.get_members_if_array().and_then(|members| match members.as_slice() {
-            // `v[-i]` counts from the end too, like `v[-1]`.
+        // `f(x) |> g()[[1]]` would index the last call only.
+        let simple = matches!(
+            &**exp,
+            Lang::Variable { .. } | Lang::Operator { .. } | Lang::ArrayIndexing { .. } | Lang::Scope { .. }
+        );
+        let exp_str = if simple { exp_str } else { format!("({exp_str})") };
+        let members: Vec<String> = index.members.iter().map(|m| m.to_simple_r(cont).0).collect();
+        if let Some(operator) = indexing::user_operator(cont, &receiver_type, &index) {
+            let members = members.join(", ");
+            let res = match operator {
+                indexing::SELECTION => format!("{exp_str}[{members}]"),
+                _ => format!("{exp_str}[[{members}]]"),
+            };
+            return (res, cont.clone());
+        }
+        let is_array = matches!(reduce_type(cont, &receiver_type), Type::Vec(..) | Type::Refined(..));
+        // `v[-i]` counts from the end: `v[[length(v) + 1L - i]]`.
+        let from_the_end = match index.members.as_slice() {
+            [Lang::Integer { value, .. }] if *value == -1 => Some(String::new()),
+            [Lang::Integer { value, .. }] if *value < 0 => Some(format!(" - {}L", -value - 1)),
             [Lang::Neg { value, .. }] if matches!(reduce_type(cont, &typing(cont, value).value), Type::Integer(..)) => {
-                Some(value.to_r(cont).0)
+                Some(format!(" + 1L - {}", value.to_r(cont).0))
             }
             _ => None,
-        }) {
-            format!("{}[[length({}) + 1L - {}]]", exp_str, exp_str, offset)
-        } else {
-            let (val_str, _) = val.to_simple_r(cont);
+        };
+        let res = match (from_the_end, members.as_slice()) {
+            (Some(offset), _) if simple => format!("{exp_str}[[length({exp_str}){offset}]]"),
+            // The array is computed once.
+            (Some(offset), _) => format!("(function(x) x[[length(x){offset}]])({exp_str})"),
             // `v[1:3]` / `v[mask]` select a sub-vector: single bracket
             // (`v[[1:3]]` would index recursively in R).
-            let selects_subvector = matches!(reduce_type(cont, &typing(cont, exp).value), Type::Vec(..))
-                && matches!(val.get_members_if_array().as_deref(), Some([m])
-                    if !matches!(m, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. })
-                        && matches!(reduce_type(cont, &typing(cont, m).value), Type::Vec(..)));
-            if selects_subvector {
-                format!("{}[{}]", exp_str, val_str)
-            } else {
-                format!("{}[[{}]]", exp_str, val_str)
+            (None, [member]) if is_array && !index.double && index.is_vector(cont) => {
+                format!("{exp_str}[{member}]")
             }
+            // An array of arrays is not an R matrix: one `[[` per dimension.
+            (None, members) if is_array => members.iter().fold(exp_str, |place, m| format!("{place}[[{m}]]")),
+            (None, members) => format!("{exp_str}[[{}]]", members.join(", ")),
         };
         (res, cont.clone())
     }
@@ -1814,7 +1986,7 @@ impl Lang {
             variable: expr,
             r#type: ttype,
             expression: body,
-            is_public: _,
+            is_public,
             is_testable: _,
             is_export,
             help_data,
@@ -1835,7 +2007,29 @@ impl Lang {
             let what = format!("let {}", Var::try_from(expr).map(|v| v.get_name()).unwrap_or_default());
             checked_assertions::wrap_checked(&new_cont, body_str, ttype, help_data, &what)
         };
-        let new_name = format_backtick(expr.clone().to_r(cont).0);
+        // The definition's own R name when `name.Suffix` is taken by another.
+        let unique_name = Var::try_from(expr)
+            .ok()
+            .and_then(|v| definitions::unique_name_at(cont, &v.get_name(), &v.get_help_data()));
+        let new_name = match &unique_name {
+            Some(name) => format_backtick(name.clone()),
+            None => format_backtick(expr.clone().to_r(cont).0),
+        };
+
+        // `vec_cast__hms__character` is a whole S3 method name: no class is
+        // appended to it, so none can be split off.
+        let is_written_method = Var::try_from(expr).is_ok_and(|v| v.get_name().contains("__"));
+        // A public function is exported, and so is every S3 method it is emitted
+        // as: an exported generic without its methods cannot be called from
+        // outside the package.
+        let is_function = Function::try_from((**body).clone()).is_ok();
+        let is_exported = *is_export
+            || (*is_public && is_function && unique_name.is_none() && cont.get_environment() == Environment::Project);
+        let method_export = if is_exported && cont.get_environment() == Environment::Project {
+            "#' @export\n"
+        } else {
+            ""
+        };
 
         let (r_code, _new_name2) = Function::try_from((**body).clone())
             .map(|func| {
@@ -1859,17 +2053,20 @@ impl Lang {
                     // roxygen2 also rejects `@method` with fewer than two
                     // words, so the tag is only emitted when both a generic
                     // and a class are known.
-                    Environment::Project if arity_zero => "".to_string(),
+                    // A longer name is no S3 method of anything.
+                    Environment::Project if arity_zero || unique_name.is_some() => "".to_string(),
                     Environment::Project => {
                         let bare = new_name.replace("`", "");
                         let suffix = cont.get_class_unquoted(&related_type);
                         match bare.strip_suffix(&format!(".{}", suffix)) {
-                            Some(generic) if !generic.is_empty() => {
+                            Some(generic) if !generic.is_empty() && !is_written_method => {
                                 format!("#' @method {} {}\n", generic, suffix)
                             }
                             _ => {
                                 let words = bare.replace(".", " ");
-                                if words.split_whitespace().count() >= 2 {
+                                // roxygen2 takes two words; it finds the
+                                // generic of a longer name by itself.
+                                if words.split_whitespace().count() == 2 {
                                     format!("#' @method {}\n", words)
                                 } else {
                                     "".to_string()
@@ -1936,6 +2133,8 @@ impl Lang {
                         let is_foreign_dispatch =
                             matches!(&related_type, Type::Alias(name, _, _, _) if cont.resolves_to_foreign_alias(name));
                         if suffix != "default"
+                            && unique_name.is_none()
+                            && !is_written_method
                             && (is_foreign_dispatch
                                 || (facets::interface_facet(cont, &related_type).is_some()
                                     && facets::record_facet(cont, &related_type).is_none()))
@@ -1946,7 +2145,7 @@ impl Lang {
                             if let Some(base) = new_name.trim_matches('`').strip_suffix(&format!(".{}", suffix)) {
                                 let default_method = match cont.get_environment() {
                                     Environment::Project => {
-                                        format!("#' @method {} default\n", base)
+                                        format!("{}#' @method {} default\n", method_export, base)
                                     }
                                     _ => "".to_string(),
                                 };
@@ -1959,6 +2158,23 @@ impl Lang {
                                 );
                             }
                         }
+                        if unique_name.is_none() && !is_written_method {
+                            let bare = new_name.trim_matches('`');
+                            if let Some(base) = bare.strip_suffix(&format!(".{}", suffix)) {
+                                for class in bare_member_classes(&related_type, cont) {
+                                    if class == suffix || definitions::has_method(cont, base, class) {
+                                        continue;
+                                    }
+                                    let tag = match cont.get_environment() {
+                                        Environment::Project => {
+                                            format!("{}#' @method {} {}\n", method_export, base, class)
+                                        }
+                                        _ => "".to_string(),
+                                    };
+                                    code = format!("{}\n{}`{}.{}` <- {}", code, tag, base, class, new_name);
+                                }
+                            }
+                        }
                         (code, new_name.clone())
                     }
                 }
@@ -1966,12 +2182,19 @@ impl Lang {
             .unwrap_or((format!("{} <- {}", new_name, body_str), new_name));
         let code = if !ttype.is_empty() {
             let type_annotation = new_cont.get_type_anotation(ttype);
-            format!("{} |> {}\n", r_code, type_annotation)
+            // `as! T` already applies it.
+            let already_applied = matches!(body.as_ref(), Lang::ValidatingCast { literal_type: None, type_name, .. }
+                if cast_label(type_name, cont).as_ref() == Some(&type_annotation));
+            if already_applied {
+                format!("{}\n", r_code)
+            } else {
+                format!("{} |> {}\n", r_code, type_annotation)
+            }
         } else {
             r_code + "\n"
         };
         // RFC-TR-032: @export prepends `#' @export` for R package API
-        let code = if *is_export {
+        let code = if is_exported {
             format!("#' @export\n{}", code)
         } else {
             code
@@ -2130,6 +2353,9 @@ impl Lang {
         else {
             unreachable!("to_r_assign: called on a non-matching expression")
         };
+        if let Some(indexing::Write::As(assign) | indexing::Write::Element(assign)) = indexing::write(cont, var, exp) {
+            return assign.to_r(cont);
+        }
         Translatable::from(cont.clone()).to_r(var).add(" <- ").to_r(exp).into()
     }
 
@@ -2326,7 +2552,7 @@ impl Lang {
                 // kept), then delegate entirely to the annotator. It neither
                 // adds classes nor validates.
                 let constructor = format!(
-                    "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  as.{name}(x)\n}}"
+                    "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  typr_as_{name}(x)\n}}"
                 );
                 // Structural supertypes: any record alias whose fields are a
                 // strict subset of this alias's fields. They are included in
@@ -2415,7 +2641,7 @@ impl Lang {
                 // (idempotently), runs the internal validator, then the
                 // user validator (`validate` S3 generic, default = identity).
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "typr_as_{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}{public}", public = cont.public_coercer(&name)
                 );
                 let fields_quoted = sorted_fields
                     .iter()
@@ -2433,7 +2659,7 @@ impl Lang {
                 );
                 let coercer = if has_coerce_annotation(help_data) {
                     let coerce_checks = validators::coerce_fields(cont, &name, &sorted_fields);
-                    format!("coerce_{name} <- function(x) {{\n{coerce_checks}  as.{name}(x)\n}}\n")
+                    format!("coerce_{name} <- function(x) {{\n{coerce_checks}  typr_as_{name}(x)\n}}\n")
                 } else {
                     String::new()
                 };
@@ -2474,12 +2700,12 @@ impl Lang {
                 // merge them over `.spread`, assemble into a
                 // `data.frame`, then delegate to the annotator.
                 let constructor = format!(
-                    "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  as.{name}(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))\n}}"
+                    "{name} <- function({params}, .spread = NULL) {{\n  explicit <- list()\n{explicit_lines}\n  x <- typr_spread_record(explicit, .spread)\n  typr_as_{name}(do.call(data.frame, c(x, list(stringsAsFactors = FALSE))))\n}}"
                 );
                 // Annotator: adds the class (idempotently), runs the
                 // internal validator, then the user validator.
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\", \"data.frame\", \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "typr_as_{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\", \"data.frame\", \"list\")\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}{public}", public = cont.public_coercer(&name)
                 );
                 let fields_quoted = sorted_fields
                     .iter()
@@ -2549,23 +2775,32 @@ impl Lang {
                 if cont.atomic_array_elem(typ).is_some() =>
             {
                 use crate::components::r#type::tint::Tint;
-                let constructor = format!("{name} <- function(x) {{\n  as.{name}(x)\n}}");
+                let constructor = format!("{name} <- function(x) {{\n  typr_as_{name}(x)\n}}");
                 let supertype_class_str = array_supertype_class_str(&name, typ, cont);
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "typr_as_{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}{public}", public = cont.public_coercer(&name)
                 );
+                // A vector that holds nothing but `NA` is `logical` for R.
+                let holds_na = missing_values::without_na(cont, typ).is_some();
+                let all_na = if holds_na { " || all(is.na(x))" } else { "" };
+                let (open, close) = if holds_na {
+                    ("!(", " || all(is.na(x)))")
+                } else {
+                    ("!", "")
+                };
+                let na_rm = if holds_na { ", na.rm = TRUE" } else { "" };
                 let elem_check = match cont.atomic_array_elem(typ) {
                     Some(Type::Integer(_, _)) => format!(
-                        "  if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x))))) stop(\"Validation failed for type {name}: expected an integer vector\")\n"
+                        "  if (!(is.integer(x) || (is.numeric(x) && all(x == trunc(x){na_rm})){all_na})) stop(\"Validation failed for type {name}: expected an integer vector\")\n"
                     ),
                     Some(Type::Char(_, _)) => format!(
-                        "  if (!is.character(x)) stop(\"Validation failed for type {name}: expected a character vector\")\n"
+                        "  if ({}is.character(x){}) stop(\"Validation failed for type {name}: expected a character vector\")\n", open, close
                     ),
                     Some(Type::Boolean(_, _)) => format!(
                         "  if (!is.logical(x)) stop(\"Validation failed for type {name}: expected a logical vector\")\n"
                     ),
                     _ => format!(
-                        "  if (!is.numeric(x)) stop(\"Validation failed for type {name}: expected a numeric vector\")\n"
+                        "  if ({}is.numeric(x){}) stop(\"Validation failed for type {name}: expected a numeric vector\")\n", open, close
                     ),
                 };
                 let size_check = if let Some(Type::Integer(Tint::Val(n), _)) = typ_for_dispatch.vec_length() {
@@ -2581,11 +2816,11 @@ impl Lang {
             Type::Vec(VecType::S3, _, elem_type, _) | Type::Vec(VecType::Array, _, elem_type, _) => {
                 use crate::components::r#type::tint::Tint;
                 let constructor = format!(
-                    "{name} <- function(x) {{\n  if (!inherits(x, \"typed_vec\")) x <- typed_vec(x)\n  as.{name}(x)\n}}"
+                    "{name} <- function(x) {{\n  if (!inherits(x, \"typed_vec\")) x <- typed_vec(x)\n  typr_as_{name}(x)\n}}"
                 );
                 let supertype_class_str = array_supertype_class_str(&name, typ, cont);
                 let annotator = format!(
-                    "as.{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}"
+                    "typr_as_{name} <- function(x) {{\n  if (!inherits(x, \"{name}\")) class(x) <- c(\"{name}\"{supertype_class_str}, class(x))\n  x <- validate_{name}(x)\n  x <- validate(x)\n  x\n}}{public}", public = cont.public_coercer(&name)
                 );
                 let elem_check = record_field_class(elem_type.as_ref(), cont).map(|cls| {
                     format!(
@@ -2631,6 +2866,7 @@ impl Lang {
                             variant_name,
                             union_name,
                             inner.as_ref(),
+                            cont,
                         )),
                         Type::Alias(alias_name, _, _, _) => {
                             // Look up the record fields for this alias
@@ -2970,7 +3206,31 @@ impl Lang {
 
         let body_content = runtime_langs
             .iter()
-            .map(|lang| lang.to_r(&inner_cont).0)
+            .map(|lang| match (*lang).clone() {
+                // A member of a module is exported through its module, below.
+                Lang::Let {
+                    variable,
+                    r#type,
+                    expression,
+                    is_testable,
+                    is_export,
+                    help_data,
+                    ..
+                } => {
+                    Lang::Let {
+                        variable,
+                        r#type,
+                        expression,
+                        is_public: false,
+                        is_testable,
+                        is_export,
+                        help_data,
+                    }
+                    .to_r(&inner_cont)
+                    .0
+                }
+                other => other.to_r(&inner_cont).0,
+            })
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -3010,7 +3270,9 @@ impl Lang {
 
                     // For typed functions: register as S3 method and create generic
                     let var_type = v.get_type();
-                    if !var_type.is_empty() && typed_name != raw_name {
+                    let is_overload =
+                        definitions::unique_name_at(&inner_cont, &v.get_name(), &v.get_help_data()).is_some();
+                    if !var_type.is_empty() && typed_name != raw_name && !is_overload {
                         let class_name = inner_cont.get_class_unquoted(&var_type);
                         exports.push(format!(
                             "registerS3method(\"{}\", \"{}\", {})",
@@ -3076,7 +3338,9 @@ impl Lang {
                     let raw_name = module_member_name(&v);
                     let typed_name = module_member_binding(&v, &inner_cont);
                     let var_type = v.get_type();
-                    if !var_type.is_empty() && typed_name != raw_name {
+                    let is_overload =
+                        definitions::unique_name_at(&inner_cont, &v.get_name(), &v.get_help_data()).is_some();
+                    if !var_type.is_empty() && typed_name != raw_name && !is_overload {
                         let class_name = inner_cont.get_class_unquoted(&var_type);
                         let generic_def = format!(
                             "{} <- function(x, ...) UseMethod(\"{}\")",
@@ -3536,7 +3800,14 @@ impl Lang {
             // `Context::get_type_anotations`) registered for it at
             // typing time, instead of a named `validate_<name>`.
             Some(t) => (format!("{} |> {}", expr_r, cont.get_type_anotation(t)), cont.clone()),
-            None => (format!("validate_{}({})", type_name, expr_r), cont.clone()),
+            None => {
+                let validated = format!("validate_{}({})", type_name, expr_r);
+                let code = match cast_label(type_name, cont) {
+                    Some(label) => format!("{validated} |> {label}"),
+                    None => validated,
+                };
+                (code, cont.clone())
+            }
         }
     }
 }
@@ -3666,7 +3937,7 @@ mod tests {
             ));
             let emitted = r.rsplit("on_int(").next().unwrap_or_default();
             assert!(
-                emitted.contains("|> as.Function"),
+                emitted.contains("|> typr_as_Function"),
                 "{call}: no class for `UseMethod`, got: {r}"
             );
         }
@@ -3674,7 +3945,7 @@ mod tests {
         let r = transpile("let feed <- fn(val: int, fun: (int) -> int): int { fun(val) }; feed(3, { a * a });");
         let emitted = r.rsplit("feed(").next().unwrap_or_default();
         assert!(
-            !emitted.contains("|> as.Function"),
+            !emitted.contains("|> typr_as_Function"),
             "no cast on a second argument, got: {r}"
         );
     }
@@ -3683,7 +3954,7 @@ mod tests {
     fn test_generic_function_own_type_has_no_self_cast() {
         // soundness_plan.md D.3 (cases/0042): a top-level generic function's
         // own type (e.g. `(T) -> T`) still contains an unresolved generic,
-        // so `Context::get_type_anotations()` never emits an `as.FunctionN`
+        // so `Context::get_type_anotations()` never emits an `typr_as_FunctionN`
         // definition for its auto-registered structural alias. The transpile
         // site must not call that never-emitted cast either.
         let r_code = FluentParser::new()
@@ -3695,8 +3966,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            !r_code.contains("as.Function"),
-            "generic function must not reference an unemitted as.FunctionN self-cast: {}",
+            !r_code.contains("typr_as_Function"),
+            "generic function must not reference an unemitted typr_as_FunctionN self-cast: {}",
             r_code
         );
     }
@@ -3785,7 +4056,7 @@ mod tests {
     #[test]
     fn test_validating_cast_literal_array_type() {
         // Step ③ (unification_arrays.md): `[Any, int]` is an
-        // atomic-representation array — no `as.ArrayN` class is applied.
+        // atomic-representation array — no `typr_as_ArrayN` class is applied.
         let r_code = FluentParser::new().check_transpiling("c() as! [Any, int]");
         let r_str = r_code.iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(
@@ -3811,7 +4082,7 @@ mod tests {
     #[test]
     fn test_validating_cast_array_literal_single_annotation() {
         // `[] as! [T]`: the literal's own annotation (its inferred type
-        // `[0, Empty]` has no registered alias → `as.Generic()`) must be
+        // `[0, Empty]` has no registered alias → `typr_as_Generic()`) must be
         // suppressed; the cast provides the only annotation. Step ③: the
         // atomic cast target drives the empty literal to the typed empty
         // vector (`integer(0)`), never `typed_vec`/`c()` (`c()` is NULL).
@@ -3823,8 +4094,8 @@ mod tests {
             r_str
         );
         assert!(
-            !r_str.contains("as.Generic"),
-            "no as.Generic() should be emitted, got: {}",
+            !r_str.contains("typr_as_Generic"),
+            "no typr_as_Generic() should be emitted, got: {}",
             r_str
         );
     }
@@ -3834,7 +4105,7 @@ mod tests {
         // The ArrayN alias registered by an `as!` cast inside a constructor
         // call field must survive to transpile time (the ConstructorCall
         // typing arm used to drop the field-typing sub-context, so the
-        // lookup fell back to as.Generic()).
+        // lookup fell back to typr_as_Generic()).
         let r_code = FluentParser::new()
             .push("type Truc <- list { options: [Option] };")
             .run()
@@ -3843,13 +4114,13 @@ mod tests {
             .get_r_code();
         let r_str = r_code.iter().cloned().collect::<Vec<_>>().join("\n");
         assert!(
-            r_str.contains("typed_vec(dim = c(0)) |> as.Array0()"),
-            "expected the cast to resolve to as.Array0(), got: {}",
+            r_str.contains("typed_vec(dim = c(0)) |> typr_as_Array0()"),
+            "expected the cast to resolve to typr_as_Array0(), got: {}",
             r_str
         );
         assert!(
-            !r_str.contains("as.Generic"),
-            "no as.Generic() should be emitted, got: {}",
+            !r_str.contains("typr_as_Generic"),
+            "no typr_as_Generic() should be emitted, got: {}",
             r_str
         );
     }
@@ -3932,7 +4203,7 @@ mod tests {
             r_str
         );
         assert!(
-            r_str.contains("as.Animator <- function(x)"),
+            r_str.contains("typr_as_Animator <- function(x)"),
             "expected an annotator, got:\n{}",
             r_str
         );
@@ -3967,7 +4238,7 @@ mod tests {
             r_str
         );
         assert!(
-            r_str.contains("as.Combo <- function(x)"),
+            r_str.contains("typr_as_Combo <- function(x)"),
             "expected an annotator, got:\n{}",
             r_str
         );
@@ -4469,9 +4740,9 @@ mod tests {
             "record alias output conversion should not be added: {}",
             r_code
         );
-        // The method should still be wrapped by as.Generic() or as.FunctionN() for S3 dispatch
+        // The method should still be wrapped by typr_as_Generic() or typr_as_FunctionN() for S3 dispatch
         assert!(
-            r_code.contains("|> as.Generic()") || r_code.contains("|> Function"),
+            r_code.contains("|> typr_as_Generic()") || r_code.contains("|> Function"),
             "function type annotation should still be applied: {}",
             r_code
         );
@@ -4635,12 +4906,12 @@ mod tests {
         assert!(
             r_str.contains("Circle <- function(x) {")
                 && r_str.contains("v <- list(\"Circle\", body = x)")
-                && r_str.contains("as.Circle(v)"),
+                && r_str.contains("typr_as_Circle(v)"),
             "expected Circle constructor, got: {r_str}"
         );
         // Annotator sets the enriched class idempotently and validates.
         assert!(
-            r_str.contains("as.Circle <- function(x) {")
+            r_str.contains("typr_as_Circle <- function(x) {")
                 && r_str.contains("class(x) <- c(\"Circle\", \"Shape\", \"Tag\", \"list\")")
                 && r_str.contains("x <- validate_Circle(x)")
                 && r_str.contains("x <- validate(x)"),

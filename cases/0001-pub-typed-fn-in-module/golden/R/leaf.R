@@ -4,8 +4,8 @@
 leaf <- new.env(parent = emptyenv())
 local({
 `g` <- (function() {
-1L |> as.Integer()
-} |> as.Integer()) |> as.Function57()
+1L |> typr_as_Integer()
+} |> typr_as_Integer()) |> typr_as_Function58()
 
 leaf$g <- g
 })

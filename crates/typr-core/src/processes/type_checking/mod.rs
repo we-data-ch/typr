@@ -1,6 +1,7 @@
 #![allow(dead_code, unused_variables, unused_imports, unreachable_code, unused_assignments)]
 pub mod closure_inference;
 pub mod constructor_call;
+pub mod definitions;
 pub mod dollar_access;
 pub mod dot_pipe_access;
 pub mod embedding;
@@ -8,9 +9,11 @@ pub mod facets;
 pub mod field_access;
 pub mod function;
 pub mod function_application;
+pub mod indexing;
 pub mod interface_satisfaction;
 pub mod let_expression;
 pub mod match_expression;
+pub mod missing_values;
 pub mod module_cache;
 pub mod narrowing;
 pub mod partial_application;
@@ -340,7 +343,14 @@ fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
     // <- Meters;` when `Meters` lives in an unimported module) would
     // otherwise register silently — `Meters` reduces to `Any` wherever
     // it's later used, with no diagnostic at all. Surface it here.
-    errors.extend(let_expression::collect_undefined_aliases(context, typ));
+    // The type may mention itself (`type Tree <- .Leaf | .Node(list{l: Tree})`).
+    errors.extend(let_expression::collect_undefined_aliases(&new_context, typ));
+    if !recursion_has_base_case(&effective_var.get_name(), typ) {
+        errors.push(TypRError::Type(TypeError::EndlessRecursiveType(
+            effective_var.get_name(),
+            h.clone(),
+        )));
+    }
 
     errors.extend(validate_named_constructors(context, typ));
     errors.extend(type_arithmetic::validate_operator_kinds(context, typ));
@@ -397,6 +407,35 @@ fn eval_alias(context: &Context, expr: &Lang) -> TypeContext {
     TypeContext::new(builder::unknown_function_type(), final_lang, final_context).with_errors(errors)
 }
 
+/// Can a value of `typ`, declared under `name`, be built in a finite number of
+/// steps? `type Nat <- .Zero | .Succ(Nat)` has `.Zero`; `type Bad <- .Succ(Bad)`
+/// and `type Bad <- Bad` have nothing to start from.
+fn recursion_has_base_case(name: &str, typ: &Type) -> bool {
+    /// `name` outside of a tag, a record, an array or a function: expanding the
+    /// type would give the type itself.
+    fn is_bare(name: &str, typ: &Type) -> bool {
+        match typ {
+            Type::Alias(other, _, _, _) => other == name,
+            Type::Operator(_, a, b, _) => is_bare(name, a) || is_bare(name, b),
+            Type::Refined(inner, _, _) | Type::Exact(inner, _) => is_bare(name, inner),
+            _ => false,
+        }
+    }
+    fn can_build(name: &str, typ: &Type) -> bool {
+        match typ {
+            Type::Alias(other, _, _, _) => other != name,
+            Type::Operator(TypeOperator::Union, a, b, _) => can_build(name, a) || can_build(name, b),
+            Type::Operator(_, a, b, _) => can_build(name, a) && can_build(name, b),
+            Type::Tag(_, inner, _) | Type::Refined(inner, _, _) | Type::Exact(inner, _) => can_build(name, inner),
+            Type::Record(fields, _) => fields.iter().all(|f| can_build(name, &f.get_type())),
+            Type::Tuple(types, _) => types.iter().all(|t| can_build(name, t)),
+            // An array may be empty, and a function or a method is not run.
+            _ => true,
+        }
+    }
+    !is_bare(name, typ) && can_build(name, typ)
+}
+
 #[inline(never)]
 fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     let Lang::Assign {
@@ -408,6 +447,20 @@ fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     else {
         unreachable!("eval_assign: called on a non-matching expression")
     };
+    match indexing::write(context, left_expr, right_expr) {
+        Some(indexing::Write::As(assign)) => {
+            let tc = eval_assign(context, &assign);
+            return TypeContext::new(tc.value, expr.clone(), tc.context).with_errors(tc.errors);
+        }
+        Some(indexing::Write::Refused) => {
+            let mut errors = typing(context, left_expr).errors;
+            if errors.is_empty() {
+                errors.push(TypRError::Type(TypeError::IndexedWriteRefused(h.clone())));
+            }
+            return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+        }
+        _ => {}
+    }
     let left_tc = typing(context, left_expr);
     let right_tc = typing(context, right_expr);
     let mut errors = left_tc.errors;
@@ -428,7 +481,10 @@ fn eval_assign(context: &Context, expr: &Lang) -> TypeContext {
     // cases/0017-char-if-widening uses for `if` branches — leaving
     // non-literal types (aliases, records, functions, unions...)
     // untouched, so occurrence narrowing onto those still works.
-    let widened_left_type = reduced_left_type.clone().generalize();
+    let widened_left_type = match **left_expr {
+        Lang::ArrayIndexing { .. } => indexing::widened_element(reduced_left_type.clone()),
+        _ => reduced_left_type.clone().generalize(),
+    };
     let widened_right_type = right_type.clone().generalize();
 
     if reduced_right_type.is_subtype(&widened_left_type, context).0 {
@@ -543,10 +599,11 @@ fn eval_module(context: &Context, expr: &Lang) -> TypeContext {
     // same file are visible from inside the module), with opaque
     // aliases made transparent — module-internal functions see through
     // them.
-    let internal_context = context
+    let mut internal_context = context
         .clone()
         .set_in_module_body()
         .mark_module_in_progress(module_name);
+    internal_context.scope_depth += 1;
     let typing_context = typing(&internal_context, &module_expr);
 
     // Collect opaque alias names declared in this module so we can
@@ -850,9 +907,15 @@ pub fn match_types_to_generic(ctx: &Context, type1: &Type, type2: &Type) -> Opti
     }
     // Fall back to reduced types (handles cases where aliases must be expanded
     // to discover compatibility, e.g. opaque aliases vs primitives).
-    let type1 = reduce_type(ctx, type1);
-    let type2 = reduce_type(ctx, type2);
-    get_gen_type(&type1, &type2).and_then(collect)
+    let reduced1 = reduce_type(ctx, type1);
+    let reduced2 = reduce_type(ctx, type2);
+    get_gen_type(&reduced1, &reduced2).and_then(collect).or_else(|| {
+        // A union without generics binds nothing: unification only looks for the
+        // first member with the same tag, and stops at a payload that names the
+        // union itself (`.Node(list{l: Tree, r: Tree})`).
+        let closed_union = matches!(reduced2, Type::Operator(TypeOperator::Union, ..)) && !reduced2.has_generic();
+        (closed_union && type1.is_subtype_raw(type2, ctx)).then(Vec::new)
+    })
 }
 
 /// Do these element types agree well enough to share one element type?
@@ -982,8 +1045,8 @@ pub enum LiteralVerdict {
 /// literal cannot tell: it only describes the first element.
 ///
 /// `None` when this has nothing to add: not an array literal, a scalar element
-/// type (homogeneity already covers it), an element with an error of its own,
-/// or one that needs a runtime check.
+/// type without refinement (homogeneity already covers it), an element with an
+/// error of its own, or one that needs a runtime check.
 pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> Option<LiteralVerdict> {
     use crate::processes::type_checking::refinement_check::{coerce_to, field_obligations, Coercion};
 
@@ -993,8 +1056,11 @@ pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> 
     let Type::Vec(kind, _, elem, _) = annotation.reduce(context) else {
         return None;
     };
+    // `[Positive]`: whether an element fits depends on its value, and the
+    // elements of one literal differ in that.
+    let refined = matches!(*elem, Type::Refined(..));
     let is_open_or_scalar = matches!(
-        elem.unrefined(),
+        *elem,
         Type::Any(_)
             | Type::Generic(..)
             | Type::Empty(_)
@@ -1039,14 +1105,19 @@ pub fn check_array_literal(context: &Context, exp: &Lang, annotation: &Type) -> 
             }
         }
     }
-    decided.then(|| {
-        LiteralVerdict::Fits(Type::vec(
-            kind,
-            builder::integer_type(exprs.len() as i32),
-            (*elem).clone(),
-            exp.get_help_data(),
-        ))
-    })
+    let element = match decided {
+        true => (*elem).clone(),
+        // `[clamp(1), 0 - 2]`: the second element may not be positive. The type
+        // of the first one would hide it, so only the base type is claimed.
+        false if refined => elem.unrefined().clone(),
+        false => return None,
+    };
+    Some(LiteralVerdict::Fits(Type::vec(
+        kind,
+        builder::integer_type(exprs.len() as i32),
+        element,
+        exp.get_help_data(),
+    )))
 }
 
 trait WithLang2 {
@@ -1135,6 +1206,8 @@ fn typing_container(
             .parse::<Type>()
             .unwrap()
             .set_help_data(h.clone())
+    } else if let Some(elem) = missing_values::element_with_na(context, &raw_types).filter(|_| generalize) {
+        Type::vec(VecType::S3, builder::integer_type(exprs.len() as i32), elem, h.clone())
     } else if are_homogenous_types(context, &raw_types) && (reduce || share_nominal_type(&raw_types)) {
         // `reduce` exists so a *mixed* nominal/anonymous-record literal
         // (`[Point:{...}, :{x=1,y=2}]`) still unifies once both sides reduce
@@ -1735,13 +1808,15 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
     // Reduce both sides first, then accept exact (reduced) equality, a
     // numeric int/num mix, or either side being a subtype of the other
     // (covers e.g. a record alias vs. its structural literal).
-    let reduced1 = reduce_type(context, &tc1.value);
-    let reduced2 = reduce_type(context, &tc2.value);
+    let (reduced1, na1) = missing_values::split_na(context, &tc1.value);
+    let (reduced2, na2) = missing_values::split_na(context, &tc2.value);
+    // A comparison with a missing value is itself missing.
+    let result = |typ: Type| if na1 || na2 { missing_values::with_na(typ) } else { typ };
     // R compares element-wise: `v > 2` is a vector of booleans as long
     // as `v`, and a vector may be compared to a scalar of its element
     // type (refined_types_plan.md, phase 7 — `v[v > 2]`).
     if let Some(shape) = vectorized_comparison(context, &reduced1, &reduced2) {
-        return TypeContext::new(shape, expr.clone(), context.clone()).with_errors(errors);
+        return TypeContext::new(result(shape), expr.clone(), context.clone()).with_errors(errors);
     }
     let both_numeric = matches!(reduced1, Type::Integer(_, _) | Type::Number(_, _))
         && matches!(reduced2, Type::Integer(_, _) | Type::Number(_, _));
@@ -1750,8 +1825,9 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
         || reduced1.is_subtype(&reduced2, context).0
         || reduced2.is_subtype(&reduced1, context).0;
 
-    if comparable {
-        TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
+    let is_na = |t: &Type| matches!(t, Type::NA(_));
+    if comparable || is_na(&reduced1) || is_na(&reduced2) {
+        TypeContext::new(result(builder::boolean_type()), expr.clone(), context.clone()).with_errors(errors)
     } else {
         errors.push(TypRError::Type(TypeError::WrongExpression(expr.get_help_data())));
         TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors)
@@ -1760,6 +1836,17 @@ fn typing_comparison(context: &Context, expr: &Lang) -> TypeContext {
 
 #[inline(never)]
 fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
+    if let Lang::Operator {
+        operator: op @ (Op::And2(_) | Op::Or2(_)),
+        rhs: left,
+        lhs: right,
+        ..
+    } = expr
+    {
+        if let Some(tc) = typing_short_circuit(context, expr, matches!(op, Op::And2(_)), left, right) {
+            return tc;
+        }
+    }
     let Lang::Operator {
         operator: op,
         rhs: e1,
@@ -1777,7 +1864,38 @@ fn typing_operator_call(context: &Context, expr: &Lang) -> TypeContext {
         arguments: vec![(**e1).clone(), (**e2).clone()],
         help_data: h.clone(),
     };
-    typing(context, &fun_app)
+    let tc = typing(context, &fun_app);
+    match op {
+        Op::Add(_) | Op::Minus(_) | Op::Mul(_) | Op::Div(_) | Op::Modulo(_) | Op::NotEq(_) => {
+            missing_values::retry_without_na(context, expr, op, h, tc)
+        }
+        Op::Custom(name, _) if name.contains("%/%") => missing_values::retry_without_na(context, expr, op, h, tc),
+        _ => tc,
+    }
+}
+
+/// `a && b`, `a || b` on two conditions. `b` is only evaluated when `a` is true
+/// (false for `||`), so it is typed knowing that: `!is_na(x) && x > 0`. `None`
+/// when the operands are not conditions.
+fn typing_short_circuit(
+    context: &Context,
+    expr: &Lang,
+    is_and: bool,
+    left: &Lang,
+    right: &Lang,
+) -> Option<TypeContext> {
+    let left_tc = typing(context, left);
+    let right_tc = typing(&narrowing::narrow(context, left, is_and), right);
+    let mut errors = left_tc.errors;
+    errors.extend(right_tc.errors);
+    for (operand, typ) in [(left, &left_tc.value), (right, &right_tc.value)] {
+        if missing_values::is_maybe_bool(context, typ) {
+            errors.push(missing_values::condition_error(context, operand, typ));
+        } else if !reduce_type(context, typ).is_boolean() {
+            return None;
+        }
+    }
+    Some(TypeContext::new(builder::boolean_type(), expr.clone(), context.clone()).with_errors(errors))
 }
 
 #[inline(never)]
@@ -1891,7 +2009,7 @@ fn typing_if(context: &Context, expr: &Lang) -> TypeContext {
             .absorb_obligations(&false_tc.context);
         TypeContext::new(result_type, expr.clone(), context).with_errors(errors)
     } else {
-        errors.push(TypRError::Type(TypeError::WrongExpression(cond.get_help_data())));
+        errors.push(missing_values::condition_error(context, cond, &cond_tc.value));
         TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
     }
 }
@@ -2109,20 +2227,59 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
         }
         _ => tc.value,
     };
+    let Some(index) = indexing::Index::of(index).filter(|i| !i.members.is_empty()) else {
+        errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+    };
+    if let Some(field) = indexing::as_field(context, arr_exp, &typ1, &index) {
+        let field_tc = typing(context, &field);
+        return TypeContext::new(field_tc.value, expr.clone(), context.clone()).with_errors(field_tc.errors);
+    }
+    if let Some(operator) = indexing::user_operator(context, &typ1, &index) {
+        let arguments = std::iter::once((**arr_exp).clone())
+            .chain(index.members.iter().cloned())
+            .collect();
+        let mut call = typing(context, &indexing::call(operator, arguments, h));
+        if matches!(call.value, Type::Any(_))
+            && call.errors.is_empty()
+            && !indexing::declares_any(context, &typ1, operator)
+        {
+            let index_type = typing(context, &index.members[0]).value;
+            call.errors.push(TypRError::Type(TypeError::WrongIndexing(
+                typ1.set_help_data((**arr_exp).clone().into()),
+                index_type.set_help_data(index.members[0].get_help_data()),
+            )));
+        }
+        return TypeContext::new(call.value, expr.clone(), context.clone()).with_errors(call.errors);
+    }
+    let reduced = reduce_type(context, &typ1);
+    if matches!(reduced, Type::Any(_)) {
+        errors.extend(index.members.iter().flat_map(|m| typing(context, m).errors));
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+    }
+    // An array has as many indices as dimensions, `[[ ]]` never selects, and a
+    // record or an opaque type without `[[` has no elements.
+    let dimensions = typ1.clone().linearize().len().saturating_sub(1).max(1);
+    let indexable = match &reduced {
+        Type::Record(..) | Type::Interface(..) | Type::Function(..) | Type::Alias(..) => false,
+        Type::Vec(..) => index.members.len() <= dimensions && !(index.double && index.is_vector(context)),
+        _ => true,
+    };
+    if !indexable {
+        let index_type = typing(context, &index.members[0]).value;
+        errors.push(TypRError::Type(TypeError::WrongIndexing(
+            typ1.set_help_data((**arr_exp).clone().into()),
+            index_type.set_help_data(index.members[0].get_help_data()),
+        )));
+        return TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors);
+    }
 
     // Scalar indexing on a Tuple: list(a, b, c)[2] → element type at position 2
     if let Type::Tuple(types, _) = &typ1 {
-        let scalar_idx = index.get_members_if_array().and_then(|members| {
-            if members.len() == 1 {
-                if let Lang::Integer { value: i, .. } = &members[0] {
-                    Some(*i)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
+        let scalar_idx = match index.members.as_slice() {
+            [Lang::Integer { value: i, .. }] => Some(*i),
+            _ => None,
+        };
         if let Some(i) = scalar_idx {
             let i = i as usize;
             return if i >= 1 && i <= types.len() {
@@ -2138,22 +2295,7 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
     }
 
     // v[-n] means "count from the end": v[-1] = last, v[-2] = second-to-last, etc.
-    let negative_idx = index.get_members_if_array().and_then(|members| {
-        if members.len() == 1 {
-            if let Lang::Integer { value: i, .. } = &members[0] {
-                if *i < 0 {
-                    Some(*i)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    });
-    if negative_idx.is_some() {
+    if matches!(index.members.as_slice(), [Lang::Integer { value, .. }] if *value < 0) {
         let element_type = match &typ1 {
             Type::Vec(_, _, t2, _) => *t2.clone(),
             _ => builder::any_type(),
@@ -2165,13 +2307,15 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
     // sub-vector, not an element (refined_types_plan.md, phase 7). The
     // result keeps the element type; its length is known only when the
     // index is a literal range (`a:b`) — `mask` selections give `[int]`.
-    if let (Type::Vec(_, _, elem, _), Some([member])) = (&typ1, index.get_members_if_array().as_deref()) {
+    if let (Type::Vec(_, _, elem, _), [member]) = (&typ1, index.members.as_slice()) {
         let dynamic = !matches!(member, Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. });
         if dynamic && !matches!(**elem, Type::Vec(..)) {
             let idx_tc = typing(context, member);
             let idx_type = reduce_type(context, &idx_tc.value);
             if let (Type::Vec(_, _, ie, _), Some(n)) = (&idx_type, idx_type.vec_length()) {
-                let len = match reduce_type(context, ie) {
+                // `NA` in a mask selects an `NA`.
+                let (index_elem, na) = missing_values::split_na(context, ie);
+                let len = match index_elem {
                     Type::Integer(..) if !matches!(member, Lang::Neg { .. }) => {
                         Some(literal_range_len(member).map_or_else(|| n.clone(), builder::integer_type))
                     }
@@ -2187,6 +2331,7 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
                     };
                     errors.extend(idx_tc.errors);
                     let typ2 = typ1.with_vec_length(len);
+                    let typ2 = if na { missing_values::with_na(typ2) } else { typ2 };
                     return TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors);
                 }
             }
@@ -2195,68 +2340,61 @@ fn typing_array_indexing(context: &Context, expr: &Lang) -> TypeContext {
 
     let args_target = typ1.clone().linearize();
 
-    match index.get_members_if_array() {
-        Some(members) => {
-            // I2 (audit_type_checking.md): `Lang::len()` only knows
-            // Integer/Array/Vector shapes and panics on anything else
-            // — a dynamic index (`v[i]`, `v[f(x)]`, …) used to crash
-            // the whole compiler here instead of being type-checked.
-            // Type-check non-literal members and require `int`; the
-            // size-probe machinery below only needs *some*
-            // `Type::Integer`, so a dynamic index degrades to
-            // `Tint::Unknown` (skipping the static bounds check for
-            // that dimension, since its value isn't known at
-            // compile time) rather than a concrete `Val`.
-            let args_index: Vec<_> = members
-                .iter()
-                .map(|x| match x {
-                    Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. } => {
-                        builder::integer_type(x.len()).set_help_data(x.clone().into())
-                    }
-                    _ => {
-                        let idx_tc = typing(context, x);
-                        errors.extend(idx_tc.errors);
-                        if !matches!(reduce_type(context, &idx_tc.value), Type::Integer(_, _)) {
-                            errors.push(TypRError::Type(TypeError::WrongIndexing(
-                                typ1.clone(),
-                                idx_tc.value.clone(),
-                            )));
-                        }
-                        builder::integer_type_default().set_help_data(x.clone().into())
-                    }
-                })
-                .collect();
-            let is_indexable = args_target
-                .iter()
-                .zip(args_index.iter())
-                .all(|(target, idx)| idx <= target);
-            // I3 (audit_type_checking.md): `Type::to_array2(args_index)`
-            // rebuilt the result type from the *index* values (always
-            // ending in a hardcoded `int`), never from `typ1`'s real
-            // element type. `args_target` is `[dim1, .., dimN, base]`
-            // (via `linearize`); once the index covers every real
-            // dimension, the result is that real `base`, not a shape
-            // derived from how the index was written. A partial index
-            // (fewer members than dimensions) still yields a sub-array
-            // over the untouched trailing dimensions.
-            let typ2 = if args_index.len() >= args_target.len().saturating_sub(1) {
-                args_target.last().cloned().unwrap_or_else(builder::any_type)
-            } else {
-                Type::from_linear(args_target[args_index.len()..].to_vec())
+    // I2 (audit_type_checking.md): `Lang::len()` only knows
+    // Integer/Array/Vector shapes and panics on anything else
+    // — a dynamic index (`v[i]`, `v[f(x)]`, …) used to crash
+    // the whole compiler here instead of being type-checked.
+    // Type-check non-literal members and require `int`; the
+    // size-probe machinery below only needs *some*
+    // `Type::Integer`, so a dynamic index degrades to
+    // `Tint::Unknown` (skipping the static bounds check for
+    // that dimension, since its value isn't known at
+    // compile time) rather than a concrete `Val`.
+    let args_index: Vec<_> = index
+        .members
+        .iter()
+        .map(|x| match x {
+            Lang::Integer { .. } | Lang::Array { .. } | Lang::Vector { .. } => {
+                builder::integer_type(x.len()).set_help_data(x.clone().into())
             }
-            .set_help_data((**arr_exp).clone().into());
+            _ => {
+                let idx_tc = typing(context, x);
+                errors.extend(idx_tc.errors);
+                if !matches!(reduce_type(context, &idx_tc.value), Type::Integer(_, _)) {
+                    errors.push(TypRError::Type(TypeError::WrongIndexing(
+                        typ1.clone(),
+                        idx_tc.value.clone(),
+                    )));
+                }
+                builder::integer_type_default().set_help_data(x.clone().into())
+            }
+        })
+        .collect();
+    let is_indexable = args_target
+        .iter()
+        .zip(args_index.iter())
+        .all(|(target, idx)| idx <= target);
+    // I3 (audit_type_checking.md): `Type::to_array2(args_index)`
+    // rebuilt the result type from the *index* values (always
+    // ending in a hardcoded `int`), never from `typ1`'s real
+    // element type. `args_target` is `[dim1, .., dimN, base]`
+    // (via `linearize`); once the index covers every real
+    // dimension, the result is that real `base`, not a shape
+    // derived from how the index was written. A partial index
+    // (fewer members than dimensions) still yields a sub-array
+    // over the untouched trailing dimensions.
+    let typ2 = if args_index.len() >= args_target.len().saturating_sub(1) {
+        args_target.last().cloned().unwrap_or_else(builder::any_type)
+    } else {
+        Type::from_linear(args_target[args_index.len()..].to_vec())
+    }
+    .set_help_data((**arr_exp).clone().into());
 
-            if is_indexable {
-                TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
-            } else {
-                errors.push(TypRError::Type(TypeError::WrongIndexing(typ1, typ2.clone())));
-                TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
-            }
-        }
-        None => {
-            errors.push(TypRError::Type(TypeError::WrongExpression(h.clone())));
-            TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
-        }
+    if is_indexable {
+        TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
+    } else {
+        errors.push(TypRError::Type(TypeError::WrongIndexing(typ1, typ2.clone())));
+        TypeContext::new(typ2, expr.clone(), context.clone()).with_errors(errors)
     }
 }
 
@@ -2455,7 +2593,7 @@ fn typing_not(context: &Context, expr: &Lang) -> TypeContext {
         )
         .with_errors(errors),
         _ => {
-            errors.push(TypRError::Type(TypeError::WrongExpression(not_exp.get_help_data())));
+            errors.push(missing_values::condition_error(context, not_exp, &tc.value));
             TypeContext::new(builder::any_type(), expr.clone(), context.clone()).with_errors(errors)
         }
     }
@@ -2474,6 +2612,11 @@ fn typing_neg(context: &Context, expr: &Lang) -> TypeContext {
             Type::Integer(..) => Some(builder::integer_type_default()),
             Type::Number(..) => Some(builder::number_type()),
             any @ Type::Any(_) => Some(any),
+            Type::Refined(base, _, _) => negated(context, &base),
+            union @ Type::Operator(TypeOperator::Union, ..) => Some(missing_values::with_na(negated(
+                context,
+                &missing_values::without_na(context, &union)?,
+            )?)),
             Type::Vec(kind, len, elem, h) => Some(Type::Vec(kind, len, Box::new(negated(context, &elem)?), h)),
             _ => None,
         }
@@ -2878,7 +3021,7 @@ fn typing_while_loop(context: &Context, expr: &Lang) -> TypeContext {
     let cond_tc = typing(context, condition);
     let mut errors = cond_tc.errors;
     if !reduce_type(context, &cond_tc.value).is_boolean() {
-        errors.push(TypRError::Type(TypeError::WrongExpression(condition.get_help_data())));
+        errors.push(missing_values::condition_error(context, condition, &cond_tc.value));
     }
     let body_tc = typing(&context.clone().set_in_loop(true), body);
     errors.extend(body_tc.errors);
@@ -4157,12 +4300,12 @@ p"#;
             r_code
         );
         assert!(
-            r_code.contains("as.Point(x)"),
-            "Expected constructor to delegate to the annotator as.Point, got:\n{}",
+            r_code.contains("typr_as_Point(x)"),
+            "Expected constructor to delegate to the annotator typr_as_Point, got:\n{}",
             r_code
         );
         assert!(
-            r_code.contains("as.Point <- function(x)"),
+            r_code.contains("typr_as_Point <- function(x)"),
             "Expected annotator function for Point, got:\n{}",
             r_code
         );
@@ -5839,7 +5982,10 @@ p"#;
         // carry `Any` in the *length slot* of `Type::Vec` — that is TypR's
         // "length unknown" marker (`[int]` is `Vec(_, Any, int)`), not a
         // degraded element type.
-        const BASELINE: usize = 23;
+        //
+        // 23 -> 26 (RFC 0055): an index on an `Any` value is `Any` (RFC 0042),
+        // and a refused index or indexed assignment carries its `TypeError`.
+        const BASELINE: usize = 26;
         let count = production_source().matches("any_type()").count();
         assert!(
             count <= BASELINE,

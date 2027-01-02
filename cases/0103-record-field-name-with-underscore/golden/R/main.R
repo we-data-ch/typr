@@ -8,9 +8,9 @@ Pt <- function(x_y, .spread = NULL) {
     explicit[["x_y"]] <- x_y
   }
   x <- typr_spread_record(explicit, .spread)
-  as.Pt(x)
+  typr_as_Pt(x)
 }
-as.Pt <- function(x) {
+typr_as_Pt <- function(x) {
   if (!inherits(x, "Pt")) {
     class(x) <- c("Pt", "list")
   }
@@ -18,6 +18,7 @@ as.Pt <- function(x) {
   x <- validate(x)
   x
 }
+as.Pt <- typr_as_Pt
 validate_Pt <- function(x) {
   required_fields <- c("x_y")
   missing_fields <- setdiff(required_fields, names(x))
@@ -52,8 +53,8 @@ validate_Pt <- function(x) {
   x
 }
 
-`p` <- Pt(x_y = 1L |> as.Integer())
+`p` <- Pt(x_y = 1L |> typr_as_Integer())
 
-`r` <- list(a_b = 2L |> as.Integer()) |> as.Record0()
+`r` <- list(a_b = 2L |> typr_as_Integer()) |> typr_as_Record0()
 
 print(`+`(p[['x_y']], r[['a_b']]))

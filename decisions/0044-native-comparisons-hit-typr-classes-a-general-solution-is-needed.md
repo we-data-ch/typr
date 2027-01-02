@@ -49,3 +49,4 @@ This entry is reopened (moving to `accepted` with the adopted option) as soon as
 
 - 2026-12-02: Status proposed -> accepted: Adopted: RFC-0033 (erasure at the native boundary). Rules 1 to 4 implemented on develop, cases 0149-0152 frozen.
 - 2026-12-02: Link to the adopted RFC
+- 2027-01-01: Reopened with the maintainer's agreement, together with RFC-0033. The rule that values keep their TypR classes inside TypR is under review: classes on primitives and transparent aliases survive arithmetic with a wrong meaning (case 0314), clash with R methods (case 0316), and leave a bare identical() unerased (case 0317). Direction to specify in an RFC: primitives and transparent aliases are bare R values, and erase() only concerns values that still carry a class. Until then RFC-0033 stays in force as implemented.

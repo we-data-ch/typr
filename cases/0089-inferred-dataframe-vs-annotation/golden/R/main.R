@@ -7,14 +7,18 @@
   {
     sum(sales$units * sales$price)
   } |>
-    as.Number()
+    typr_as_Number()
 }) |>
-  as.Generic()
+  typr_as_Generic()
 
 `sales` <- data.frame(
-  units = c(1 |> as.Number(), 2 |> as.Number(), 3 |> as.Number()),
-  price = c(5 |> as.Number(), 6 |> as.Number(), 7 |> as.Number())
+  units = c(
+    1 |> typr_as_Number(),
+    2 |> typr_as_Number(),
+    3 |> typr_as_Number()
+  ),
+  price = c(5 |> typr_as_Number(), 6 |> typr_as_Number(), 7 |> typr_as_Number())
 ) |>
-  as.Array0()
+  typr_as_Array0()
 
 total(sales)

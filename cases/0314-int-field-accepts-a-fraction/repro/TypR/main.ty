@@ -1,0 +1,4 @@
+type Cell <- list { k: int };
+let half <- 7 / 2;
+let cc <- Cell:{ k: half };
+print(cc$k);
